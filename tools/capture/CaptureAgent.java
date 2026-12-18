@@ -87,7 +87,8 @@ public class CaptureAgent {
         } catch (Throwable e) {
           e.printStackTrace();
         }
-        cmd.delete();
+        // 消せないと同じ台本を繰り返すので、XEiJ ごと終わる。capture.sh は XEiJ の終了を失敗とみなす
+        if (!cmd.delete()) Runtime.getRuntime().halt(1);
       }
     }, "capture-agent");
     t.setDaemon(true);
