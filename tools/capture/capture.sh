@@ -4,10 +4,11 @@
 # HDS は毎回写しを作って使うので、元のファイルは変わらない。
 set -euo pipefail
 [ $# -ge 4 ] || { sed -n 2,4p "$0"; exit 2; }
-abs() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
+unset CDPATH
+abs() { local d; d=$(cd "$(dirname "$1")" && pwd) || return 1; echo "$d/$(basename "$1")"; }
 here=$(cd "$(dirname "$0")" && pwd)
 xeij=$(abs "$1"); hds=$(abs "$2"); mkdir -p "$3"; out=$(abs "$3"); shift 3
-scripts=(); for s in "$@"; do scripts+=("$(abs "$s")"); done
+scripts=(); for s in "$@"; do p=$(abs "$s"); scripts+=("$p"); done
 [ -z "${JAVA_HOME:-}" ] || PATH=$JAVA_HOME/bin:$PATH
 javac -version >/dev/null 2>&1 || { echo "JDK が見つからない。JAVA_HOME を設定する" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); work=$(cd "$work" && pwd); pid=
