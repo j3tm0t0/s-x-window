@@ -18,7 +18,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); work=$(cd "$work" && pwd); pid
 move() { if mv --version >/dev/null 2>&1; then mv -fT "$1" "$2"; else mv -fh "$1" "$2"; fi; }
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
-  [ ! -e "$work/log.txt" ] || move "$work/log.txt" "$out/log.txt" || true
+  if [ -e "$work/log.txt" ] && ! move "$work/log.txt" "$out/log.txt"; then
+    rm -f "$work/sx.hds"
+    echo "ログを出力先に保存できない。$work/log.txt に残した" >&2
+    exit 1
+  fi
   rm -rf "$work"
 }
 trap cleanup EXIT
