@@ -52,6 +52,8 @@ public class CaptureAgent {
   }
 
   static void run(String[] a) throws Exception {
+    int args = a[0].equals("m") ? 2 : a[0].equals("pal") ? 0 : 1;
+    if (a.length - 1 != args) throw new IllegalArgumentException("wrong number of arguments: " + String.join(" ", a));
     switch (a[0]) {
       case "m": move(Integer.parseInt(a[1]), Integer.parseInt(a[2])); break;
       case "b":
