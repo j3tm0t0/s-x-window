@@ -7,6 +7,8 @@ from PIL import Image
 
 f, x0, y0, w, h = sys.argv[1], *map(int, sys.argv[2:6])
 im = Image.open(f).convert("RGB")
+if min(x0, y0) < 0 or min(w, h) < 1 or x0 + w > im.width or y0 + h > im.height:
+    sys.exit(f"範囲が画像 ({im.width}x{im.height}) の外に出ている")
 cols = sorted({c for _, c in im.getcolors(1 << 24)}, key=sum)
 name = {c: "KGDLW"[i] if len(cols) == 5 else str(i) for i, c in enumerate(sorted(cols, key=lambda c: (sum(c), c)))}
 print({v: "#%02x%02x%02x" % k for k, v in name.items()})
