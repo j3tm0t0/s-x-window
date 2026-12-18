@@ -1,0 +1,45 @@
+# ウィンドウ枠、メニュー、ダイアログ
+pal
+shot desktop.png
+# X68000 のアイコンを右クリックして「文書編集」「コンソール」「コントロールパネル」を開く
+m 22 45
+b 2
+w 500
+m 60 62
+b 0
+w 6000
+m 22 45
+b 2
+w 500
+shot menu-x68000.png
+m 60 78
+shot menu-selected.png
+b 0
+w 6000
+m 700 480
+shot active.png
+m 22 45
+b 2
+w 500
+m 60 142
+b 0
+w 6000
+m 700 480
+shot panel.png
+# 背景を左クリック
+b 1
+b 0
+w 1000
+shot background-click.png
+# 背景のメニュー (画面の下端)
+m 700 480
+b 2
+w 800
+shot menu-corner.png
+# メニューの外で離す
+m 400 440
+w 300
+shot menu-outside.png
+b 0
+w 1000
+shot menu-cancel.png

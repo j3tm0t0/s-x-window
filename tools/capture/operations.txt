@@ -1,0 +1,61 @@
+# ウィンドウの移動、重なり順、最大化、サイズ変更、クローズ。frames.txt の後に続けて実行する
+# コントロールパネルのタイトルをドラッグする
+m 300 101
+b 1
+m 250 250
+w 400
+shot drag-move.png
+b 0
+w 1500
+shot moved.png
+# 後ろのウィンドウのタイトルをクリックする
+m 150 71
+b 1
+b 0
+w 1500
+shot raised.png
+# サイズ変更ボタンをドラッグする
+m 670 412
+b 1
+m 600 370
+w 400
+shot drag-size.png
+b 0
+w 1500
+shot resized.png
+# サイズ変更ボタンをダブルクリックする
+b 1
+b 0
+b 1
+b 0
+w 2000
+shot maximized.png
+# 左端の左矢印 (一番後ろを前へ)、右矢印 (一番前を後ろへ)
+m 12 77
+b 1
+b 0
+w 1500
+shot order-left.png
+m 33 77
+b 1
+b 0
+w 1500
+shot order-right.png
+# 元の大きさに戻す
+m 757 501
+b 1
+b 0
+b 1
+b 0
+w 2000
+shot restored.png
+# クローズボタンを押し、外に出して離す
+m 600 69
+b 1
+w 400
+shot close-pressed.png
+m 560 200
+w 300
+b 0
+w 1000
+shot close-cancelled.png
