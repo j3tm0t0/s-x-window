@@ -1,0 +1,125 @@
+.TH S-X-WINDOW 1 2026-12-19 "s-x-window 0.1.0" "User Commands"
+.SH NAME
+s-x-window \- window manager that looks and works like SX-Window on the X68000
+.SH SYNOPSIS
+.B s-x-window
+.RB [ \-display
+.IR name ]
+.RB [ \-scale
+.IR n ]
+.RB [ \-config
+.IR file ]
+.RB [ \-replace ]
+.RB [ \-version ]
+.RB [ \-help ]
+.SH DESCRIPTION
+.B s-x-window
+is an X11 window manager that recreates the look and the operation of
+SX-Window, the GUI of the SHARP X68000. Titles may contain Japanese text.
+Messages and menus are in Japanese.
+.PP
+Choose \(lqS-X-Window\(rq on the login screen, or run it from a console:
+.PP
+.RS
+.EX
+startx /etc/X11/Xsession s\-x\-window
+.EE
+.RE
+.SH OPTIONS
+.TP
+.BI \-display " name"
+Connect to this X server instead of
+.BR $DISPLAY .
+.TP
+.BI \-scale " n"
+Magnify frames, text and icons
+.I n
+times (1\(en8). By default the value follows
+.B Xft.dpi
+when that is above 96, and the pixel density of the monitor otherwise.
+.TP
+.BI \-config " file"
+Read this file instead of the default configuration file.
+.TP
+.B \-replace
+Take over from the window manager that is running.
+.TP
+.B \-version
+Print the version and exit.
+.TP
+.B \-help
+Print a short usage message and exit.
+.SH MOUSE AND TOUCH
+Drag the title bar to move a window, and the button at the bottom right to
+resize it. Double-click that button to maximize or restore.
+The right button opens a menu on the frame, on the background and on the icons
+at the top left. Holding the left button, or a finger, for 0.6 seconds does the
+same, except on the close button and the resize button.
+.SH KEYS
+.TP
+.BR Alt+Tab ", " Alt+Shift+Tab
+Choose a window from a list. Release Alt to bring it to the front.
+.TP
+.B Alt+F4
+Close the window.
+.TP
+.BR Alt+F7 ", " Alt+F8
+Move or resize the window with the arrow keys. Shift makes the steps finer.
+Enter finishes, Escape cancels.
+.TP
+.BR Alt+F10 ", " Alt+F11
+Maximize, full screen.
+.TP
+.B Alt+Space
+Menu of the window.
+.TP
+.BR Alt+F1 ", " Alt+F2 ", " Alt+F3
+Applications menu, system menu, background menu.
+.SH CONFIGURATION
+One setting per line. Lines that start with # are ignored. Wrong lines are
+reported on standard error and skipped. Choose \(lq再起動\(rq (restart) in the
+system menu to apply changes.
+.TP
+.BI scale " auto | 1\fR\(en\fP8"
+.TQ
+.BI color " black | dark | light | white | green  #RRGGBB"
+.TQ
+.BI font " path"
+BDF font, at most 12 dots high, that is used before the built-in font. May be
+repeated.
+.TP
+.BI menu " apps | desktop  \(dqlabel\(dq command"
+Add an item. A label of \- without a command adds a separator. Any
+.B menu apps
+line replaces the whole default applications menu.
+.TP
+.BI startup " command"
+Run at the start of the session, but not after a restart.
+.TP
+.BI bind " key action"
+The modifiers are Shift, Ctrl, Alt and Super, joined with +. The actions are
+.BR next ", " prev ", " raise\-last ", " lower\-first ", " close ", " maximize ,
+.BR fullscreen ", " move ", " resize ", " window\-menu ", " system\-menu ,
+.BR apps\-menu ", " desktop\-menu ", " none " and " exec
+followed by a command.
+.TP
+.BI maximize\-beside\-icons " yes | no"
+Keep maximized windows clear of the icons at the left. The default is
+.BR no .
+.TP
+.BI announce\-scale " yes | no"
+Tell applications the scale through XSETTINGS and
+.BR Xft.dpi .
+The default is
+.BR yes .
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/s\-x\-window/config
+The configuration file.
+.B XDG_CONFIG_HOME
+is
+.I \(ti/.config
+when it is not set.
+.SH SEE ALSO
+.BR startx (1),
+.BR X (7)

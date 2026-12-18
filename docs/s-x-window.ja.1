@@ -1,0 +1,118 @@
+.TH S-X-WINDOW 1 2026-12-19 "s-x-window 0.1.0" "ユーザーコマンド"
+.na
+.SH 名前
+s-x-window \- X68000 の SX-Window の見た目と操作を再現するウィンドウマネージャ
+.SH 書式
+.B s-x-window
+.RB [ \-display
+.IR 名前 ]
+.RB [ \-scale
+.IR 倍率 ]
+.RB [ \-config
+.IR ファイル ]
+.RB [ \-replace ]
+.RB [ \-version ]
+.RB [ \-help ]
+.SH 説明
+SHARP X68000 の GUI「SX-Window」の見た目と操作を再現する、X11 用のウィンドウマネージャ。
+.PP
+ログイン画面で「S-X-Window」を選ぶか、コンソールから次のように起動する。
+.PP
+.RS
+.EX
+startx /etc/X11/Xsession s\-x\-window
+.EE
+.RE
+.SH オプション
+.TP
+.BI \-display " 名前"
+.B $DISPLAY
+の代わりに、この X サーバーに接続する。
+.TP
+.BI \-scale " 倍率"
+枠、文字、アイコンを拡大する倍率 (1\(en8)。省くと、
+.B Xft.dpi
+が 96 より大きければその値から、そうでなければ画面の ppi から決める。
+.TP
+.BI \-config " ファイル"
+既定の設定ファイルの代わりに、このファイルを読む。
+.TP
+.B \-replace
+動いているウィンドウマネージャを終了させ、代わりに動く。
+.TP
+.B \-version
+バージョンを表示して終了する。
+.TP
+.B \-help
+使い方の概要を表示して終了する。
+.SH マウスとタッチ
+タイトルバーをドラッグするとウィンドウが動き、右下のボタンをドラッグすると大きさが変わる。
+右下のボタンをダブルクリックすると画面全体に広がり、もう一度ダブルクリックすると元に戻る。
+枠、背景、左上のアイコンを右クリックするとメニューが開く。左ボタンか指で 0.6 秒押し続けても開く
+(クローズボタンとサイズ変更ボタンは除く)。
+.SH キー
+.TP
+.BR Alt+Tab 、 Alt+Shift+Tab
+一覧からウィンドウを選ぶ。Alt を離すと、選んだウィンドウが最前面に出る。
+.TP
+.B Alt+F4
+ウィンドウを閉じる。
+.TP
+.BR Alt+F7 、 Alt+F8
+移動とサイズ変更。矢印キーで操作し、Shift を押しながらだと細かく変わる。Enter で確定し、Esc で取り消す。
+.TP
+.BR Alt+F10 、 Alt+F11
+最大化と全画面表示の切り替え。
+.TP
+.B Alt+Space
+枠のメニューを開く。
+.TP
+.BR Alt+F1 、 Alt+F2 、 Alt+F3
+順に、X68000 本体、SX のロゴ、背景のメニューを開く。
+.SH 設定
+設定を 1 行に 1 つずつ書く。# で始まる行は読み飛ばす。誤りのある行は、標準エラー出力に理由を表示して読み飛ばす。
+設定の変更は、SX のロゴを右クリックし、「再起動」を選ぶと反映される。
+.TP
+.BI scale " auto | 1\fR\(en\fP8"
+.TQ
+.BI color " black | dark | light | white | green  #RRGGBB"
+.TQ
+.BI font " パス"
+高さ 12 ドット以下の BDF フォント。内蔵のフォントより優先して使う。複数指定できる。
+.TP
+.BI menu " apps | desktop  \(dq項目名\(dq コマンド"
+メニューに項目を足す。項目名を \- にしてコマンドを省くと区切り線になる。
+.B menu apps
+を 1 つでも指定すると、既定の項目は出さず、指定した項目だけを並べる。
+.TP
+.BI startup " コマンド"
+起動したときに実行する。「再起動」では実行しない。
+.TP
+.BI bind " キー 操作"
+修飾キーは Shift、Ctrl、Alt、Super で、+ でつなぐ。操作は
+.BR next 、 prev 、 raise\-last 、 lower\-first 、 close 、 maximize 、
+.BR fullscreen 、 move 、 resize 、 window\-menu 、 system\-menu 、
+.BR apps\-menu 、 desktop\-menu 、 none 、
+と、後ろにコマンドを書く
+.BR exec 。
+.TP
+.BI maximize\-beside\-icons " yes | no"
+最大化するとき、左端のアイコンを避ける。既定は
+.BR no 。
+.TP
+.BI announce\-scale " yes | no"
+XSETTINGS と
+.B Xft.dpi
+で、アプリに倍率を知らせる。既定は
+.BR yes 。
+.SH ファイル
+.TP
+.I $XDG_CONFIG_HOME/s\-x\-window/config
+設定ファイル。
+.B XDG_CONFIG_HOME
+が設定されていなければ
+.I \(ti/.config
+を使う。
+.SH 関連項目
+.BR startx (1),
+.BR X (7)

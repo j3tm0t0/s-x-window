@@ -25,6 +25,9 @@ check: build/s-x-window
 
 install: build/s-x-window
 	install -D -m755 build/s-x-window $(DESTDIR)$(PREFIX)/bin/s-x-window
+	install -D -m644 data/s-x-window.desktop $(DESTDIR)$(PREFIX)/share/xsessions/s-x-window.desktop
+	install -D -m644 docs/s-x-window.1 $(DESTDIR)$(PREFIX)/share/man/man1/s-x-window.1
+	install -D -m644 docs/s-x-window.ja.1 $(DESTDIR)$(PREFIX)/share/man/ja/man1/s-x-window.1
 
 clean:
 	rm -rf build

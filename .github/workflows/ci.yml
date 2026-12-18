@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq build-essential pkgconf libx11-dev libxext-dev libxrandr-dev \
+            python3 python3-xlib python3-pil xvfb xterm x11-apps x11-utils x11-xserver-utils
+      - uses: actions/checkout@v7
+      - name: Build with sanitizers
+        run: make -j"$(nproc)" CFLAGS="-O1 -g -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
+      - name: Test
+        run: make check CFLAGS="-O1 -g -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
+
+  deb:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 20
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq build-essential debhelper lintian libx11-dev libxext-dev libxrandr-dev pkgconf python3
+      - uses: actions/checkout@v7
+      - name: Build the package
+        run: |
+          dpkg-buildpackage -us -uc -b
+          mkdir dist && mv ../s-x-window*.deb dist/
+          lintian --allow-root --fail-on error dist/*.deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: dist/*.deb
+
+  session:
+    needs: deb
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 15
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: deb
+          path: dist
+      - name: Install on a fresh system and start sessions
+        run: |
+          apt-get update -qq
+          tests/session.sh dist/*.deb

@@ -1,0 +1,16 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: s-x-window
+Source: https://github.com/j3tm0t0/s-x-window
+
+Files: *
+Copyright: 2026 j3tm0t0
+License: unpublished
+ No license has been granted yet. All rights reserved.
+
+Files: fonts/*.bdf fonts/AUTHORS.shinonome fonts/LICENSE.shinonome
+Copyright: none
+License: public-domain
+ The Shinonome fonts are provided as Public Domain by The Electronic Font
+ Open Laboratory. See LICENSE.shinonome in the source for the original text
+ and AUTHORS.shinonome for the authors, who declare that they will not
+ exercise their rights. The fonts come without any warranty.
