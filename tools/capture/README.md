@@ -13,11 +13,11 @@ SX-Window の入ったディスクと、保存した画像はリポジトリに�
 ## 使い方
 
 ```sh
-./capture.sh <XEiJ のディレクトリ> <.hds> <出力先> frames.txt operations.txt
+./capture.sh <XEiJ のディレクトリ> <.hds> <出力先> frames.txt operations.txt dialog.txt
 ./runs.py <出力先>/active.png 79 57 60 22   # (79,57) から 60×22 の範囲を、色の並びで表示する
 ```
 
-ディスクイメージは毎回写しを作って使うので、元のファイルは変わらない。JDK の場所は `JAVA_HOME`、起動を待つ秒数は `BOOT_WAIT` (既定 45) で変えられる。
+ディスクイメージは毎回写しを作って使うので、元のファイルは変わらない。JDK は `JAVA_HOME`、なければ `PATH` から探す。起動を待つ秒数は `BOOT_WAIT` (既定 45) で変えられる。台本の実行に失敗すると 0 以外で終わる。
 
 台本のコマンドは `CaptureAgent.java` の先頭にある。台本の座標は、測定に使ったディスクの画面に合わせてある。
 

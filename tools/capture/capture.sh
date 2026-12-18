@@ -8,24 +8,30 @@ abs() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
 here=$(cd "$(dirname "$0")" && pwd)
 xeij=$(abs "$1"); hds=$(abs "$2"); mkdir -p "$3"; out=$(abs "$3"); shift 3
 scripts=(); for s in "$@"; do scripts+=("$(abs "$s")"); done
-JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk}; java=$JAVA_HOME/bin
+[ -z "${JAVA_HOME:-}" ] || PATH=$JAVA_HOME/bin:$PATH
+java -version >/dev/null 2>&1 || { echo "JDK が見つからない。JAVA_HOME を設定する" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); pid=
-trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
+cleanup() {
+  if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 mkdir "$work/home" "$work/tmp" "$work/cls"
-"$java/javac" -d "$work/cls" "$here/CaptureAgent.java"
+javac -d "$work/cls" "$here/CaptureAgent.java"
 echo 'Premain-Class: CaptureAgent' > "$work/mf"
-"$java/jar" cfm "$work/agent.jar" "$work/mf" -C "$work/cls" .
+jar cfm "$work/agent.jar" "$work/mf" -C "$work/cls" .
 cp "$xeij"/XEiJ.jar "$xeij"/jSerialComm-*.jar "$work/"; cp -r "$xeij/data" "$work/data"
 cp "$hds" "$work/sx.hds"
 cd "$work"
-"$java/java" -javaagent:agent.jar="$work/cmd" -Duser.home="$work/home" -Djava.io.tmpdir="$work/tmp" \
+java -javaagent:agent.jar="$work/cmd"$'\n'"$out" -Duser.home="$work/home" -Djava.io.tmpdir="$work/tmp" \
   -jar XEiJ.jar -boot=sc0 -si0="$work/sx.hds" -flrinformed=on -usecanvas=off \
   -saveonexit=off -sound=off > "$out/log.txt" 2>&1 & pid=$!
 sleep "${BOOT_WAIT:-45}"
 for s in "${scripts[@]}"; do
-  sed "s|^shot |shot $out/|" "$s" > "$work/cmd.t"; mv "$work/cmd.t" "$work/cmd"
+  cp "$s" "$work/cmd.t"; mv "$work/cmd.t" "$work/cmd"
   while [ -e "$work/cmd" ]; do
     kill -0 "$pid" || { echo "XEiJ が終了した。$out/log.txt を参照" >&2; exit 1; }
     sleep 0.2
   done
+  [ ! -e "$work/cmd.err" ] || { echo "$s の実行に失敗した。$out/log.txt を参照" >&2; exit 1; }
 done

@@ -1,9 +1,11 @@
 // XEiJ に -javaagent で組み込み、マウス操作と画面の保存を外から行う。
+// 引数は「コマンドファイル<改行>出力先のディレクトリ」。
 // コマンドファイルに 1 行 1 コマンドを書くと、順に実行してファイルを消す。
+// 失敗したときは、ファイルを消す前に「コマンドファイル.err」を作る。
 //   m X Y      マウスカーソルを X68000 の画面の (X,Y) へ動かす
 //   b N        ボタンの状態 (0=離す 1=左 2=右)
 //   w MS       待つ
-//   shot PATH  画面を等倍の PNG で保存する
+//   shot NAME  画面を等倍の PNG で出力先のディレクトリに保存する
 //   pal        テキストパレットの 16 語を標準出力に出す
 import java.awt.image.BufferedImage;
 import java.io.File;
@@ -15,6 +17,7 @@ public class CaptureAgent {
     return Class.forName("xeij." + cls).getField(name);
   }
   static int px, py;
+  static File outDir;
 
   static void move(int x, int y) throws Exception {
     for (int k = 1; k <= 12; k++) {
@@ -28,14 +31,15 @@ public class CaptureAgent {
     Thread.sleep(400);
   }
 
-  static void shot(String path) throws Exception {
+  static void shot(String name) throws Exception {
+    File file = new File(outDir, name);
     int w = f("XEiJ", "pnlScreenWidth").getInt(null), h = f("XEiJ", "pnlScreenHeight").getInt(null);
     int stride = f("XEiJ", "PNL_BM_WIDTH").getInt(null);
     int[] bm = (int[]) f("XEiJ", "pnlBM").get(null);
     BufferedImage im = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) im.setRGB(x, y, bm[y * stride + x]);
-    javax.imageio.ImageIO.write(im, "png", new File(path));
-    System.out.println("shot " + path + " " + w + "x" + h);
+    if (!javax.imageio.ImageIO.write(im, "png", file)) throw new java.io.IOException("cannot write " + file);
+    System.out.println("shot " + file + " " + w + "x" + h);
   }
 
   static void run(String[] a) throws Exception {
@@ -55,12 +59,14 @@ public class CaptureAgent {
         System.out.println(sb);
         break;
       }
-      default: System.out.println("unknown command: " + String.join(" ", a));
+      default: throw new IllegalArgumentException("unknown command: " + String.join(" ", a));
     }
   }
 
   public static void premain(String args, Instrumentation inst) {
-    File cmd = new File(args);
+    String[] arg = args.split("\n", 2);
+    File cmd = new File(arg[0]), err = new File(arg[0] + ".err");
+    outDir = new File(arg[1]);
     Thread t = new Thread(() -> {
       while (true) {
         try {
@@ -70,6 +76,7 @@ public class CaptureAgent {
             if (!l.isBlank() && !l.startsWith("#")) run(l.trim().split("\\s+"));
         } catch (Throwable e) {
           e.printStackTrace();
+          try { err.createNewFile(); } catch (java.io.IOException x) { x.printStackTrace(); }
         }
         cmd.delete();
       }
