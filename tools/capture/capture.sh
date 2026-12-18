@@ -40,7 +40,9 @@ java -javaagent:agent.jar="$work/cmd"$'\n'"$out" -Duser.home="$work/home" -Djava
 sleep "${BOOT_WAIT:-45}"
 for s in "${scripts[@]}"; do
   cp "$s" "$work/cmd.t"; mv "$work/cmd.t" "$work/cmd"
+  t=$SECONDS
   while [ -e "$work/cmd" ]; do
+    [ $((SECONDS - t)) -lt "${SCRIPT_TIMEOUT:-300}" ] || { echo "$s が終わらない。$out/log.txt を参照" >&2; exit 1; }
     kill -0 "$pid" || { echo "XEiJ が終了した。$out/log.txt を参照" >&2; exit 1; }
     sleep 0.2
   done
