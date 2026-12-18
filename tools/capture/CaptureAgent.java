@@ -35,13 +35,19 @@ public class CaptureAgent {
     if (!name.matches("[A-Za-z0-9_-]+\\.png")) throw new IllegalArgumentException("bad file name: " + name);
     // 仮のファイルに書いてから置き換える。同じ名前のシンボリックリンクがあっても、その先には書かない
     File file = new File(outDir, name), tmp = File.createTempFile("shot", ".tmp", outDir);
-    int w = f("XEiJ", "pnlScreenWidth").getInt(null), h = f("XEiJ", "pnlScreenHeight").getInt(null);
-    int stride = f("XEiJ", "PNL_BM_WIDTH").getInt(null);
-    int[] bm = (int[]) f("XEiJ", "pnlBM").get(null);
-    BufferedImage im = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
-    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) im.setRGB(x, y, bm[y * stride + x]);
-    if (!javax.imageio.ImageIO.write(im, "png", tmp)) throw new java.io.IOException("cannot write " + tmp);
-    Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    int w, h;
+    try {
+      w = f("XEiJ", "pnlScreenWidth").getInt(null);
+      h = f("XEiJ", "pnlScreenHeight").getInt(null);
+      int stride = f("XEiJ", "PNL_BM_WIDTH").getInt(null);
+      int[] bm = (int[]) f("XEiJ", "pnlBM").get(null);
+      BufferedImage im = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+      for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) im.setRGB(x, y, bm[y * stride + x]);
+      if (!javax.imageio.ImageIO.write(im, "png", tmp)) throw new java.io.IOException("cannot write " + tmp);
+      Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    } finally {
+      Files.deleteIfExists(tmp.toPath());
+    }
     System.out.println("shot " + file + " " + w + "x" + h);
   }
 

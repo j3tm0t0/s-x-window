@@ -12,11 +12,11 @@ scripts=(); for s in "$@"; do p=$(abs "$s"); scripts+=("$p"); done
 [ -z "${JAVA_HOME:-}" ] || PATH=$JAVA_HOME/bin:$PATH
 javac -version >/dev/null 2>&1 || { echo "JDK が見つからない。JAVA_HOME を設定する" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); work=$(cd "$work" && pwd); pid=
-# 移動先がディレクトリへのシンボリックリンクでも、その中に入れずに置き換える (前が GNU、後が macOS の書き方)
-move() { mv -fT "$1" "$2" 2>/dev/null || mv -fh "$1" "$2"; }
+# 移動先がディレクトリへのシンボリックリンクでも、その中に入れずに置き換える
+move() { if mv --version >/dev/null 2>&1; then mv -fT "$1" "$2"; else mv -fh "$1" "$2"; fi; }
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
-  [ ! -e "$work/log.txt" ] || move "$work/log.txt" "$out/log.txt"
+  [ ! -e "$work/log.txt" ] || move "$work/log.txt" "$out/log.txt" || true
   rm -rf "$work"
 }
 trap cleanup EXIT
