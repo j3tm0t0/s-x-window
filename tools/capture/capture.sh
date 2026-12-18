@@ -15,7 +15,7 @@ scripts=(); for s in "$@"; do p=$(abs "$s"); scripts+=("$p"); done
 javac -version >/dev/null 2>&1 || { echo "JDK が見つからない。JAVA_HOME を設定する" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); work=$(cd "$work" && pwd); pid=
 # 移動先がディレクトリへのシンボリックリンクでも、その中に入れずに置き換える
-move() { if mv --version >/dev/null 2>&1; then mv -fT "$1" "$2"; else mv -fh "$1" "$2"; fi; }
+move() { [ -L "$2" ] || [ ! -d "$2" ] || return 1; if mv --version >/dev/null 2>&1; then mv -fT "$1" "$2"; else mv -fh "$1" "$2"; fi; }
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   if [ -e "$work/log.txt" ] && ! move "$work/log.txt" "$out/log.txt"; then
