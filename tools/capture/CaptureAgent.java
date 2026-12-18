@@ -1,7 +1,7 @@
 // XEiJ に -javaagent で組み込み、マウス操作と画面の保存を外から行う。
 // 引数は「コマンドファイル<改行>出力先のディレクトリ」。
 // コマンドファイルに 1 行 1 コマンドを書くと、順に実行してファイルを消す。
-// 失敗したときは、ファイルを消す前に「コマンドファイル.err」を作る。
+// 最後まで成功したときだけ、ファイルを消す前に「コマンドファイル.ok」を作る。
 //   m X Y      マウスカーソルを X68000 の画面の (X,Y) へ動かす
 //   b N        ボタンの状態 (0=離す 1=左 2=右)
 //   w MS       待つ
@@ -74,7 +74,7 @@ public class CaptureAgent {
 
   public static void premain(String args, Instrumentation inst) {
     String[] arg = args.split("\n", 2);
-    File cmd = new File(arg[0]), err = new File(arg[0] + ".err");
+    File cmd = new File(arg[0]), ok = new File(arg[0] + ".ok");
     outDir = new File(arg[1]);
     Thread t = new Thread(() -> {
       while (true) {
@@ -83,9 +83,9 @@ public class CaptureAgent {
           if (!cmd.exists()) continue;
           for (String l : Files.readAllLines(cmd.toPath()))
             if (!l.isBlank() && !l.startsWith("#")) run(l.trim().split("\\s+"));
+          ok.createNewFile();
         } catch (Throwable e) {
           e.printStackTrace();
-          try { err.createNewFile(); } catch (java.io.IOException x) { x.printStackTrace(); }
         }
         cmd.delete();
       }

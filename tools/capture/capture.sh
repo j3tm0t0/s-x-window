@@ -40,5 +40,5 @@ for s in "${scripts[@]}"; do
     kill -0 "$pid" || { echo "XEiJ が終了した。$out/log.txt を参照" >&2; exit 1; }
     sleep 0.2
   done
-  [ ! -e "$work/cmd.err" ] || { echo "$s の実行に失敗した。$out/log.txt を参照" >&2; exit 1; }
+  rm "$work/cmd.ok" 2>/dev/null || { echo "$s の実行に失敗した。$out/log.txt を参照" >&2; exit 1; }
 done
