@@ -42,7 +42,16 @@ public class CaptureAgent {
       w = f("XEiJ", "pnlScreenWidth").getInt(null);
       h = f("XEiJ", "pnlScreenHeight").getInt(null);
       int stride = f("XEiJ", "PNL_BM_WIDTH").getInt(null);
-      int[] bm = (int[]) f("XEiJ", "pnlBM").get(null);
+      // 描画の途中を写さないように、続けて 2 回読んで同じになるまで待つ
+      int[] bm = ((int[]) f("XEiJ", "pnlBM").get(null)).clone();
+      for (int i = 0; ; i++) {
+        Thread.sleep(20);
+        int[] again = ((int[]) f("XEiJ", "pnlBM").get(null)).clone();
+        boolean same = java.util.Arrays.equals(bm, again);
+        bm = again;
+        if (same) break;
+        if (i == 100) throw new java.io.IOException("screen keeps changing: " + name);
+      }
       BufferedImage im = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
       for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) im.setRGB(x, y, bm[y * stride + x]);
       if (!javax.imageio.ImageIO.write(im, "png", tmp)) throw new java.io.IOException("cannot write " + tmp);
