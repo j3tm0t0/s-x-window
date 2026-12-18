@@ -33,6 +33,8 @@ public class CaptureAgent {
 
   static void shot(String name) throws Exception {
     if (!name.matches("[A-Za-z0-9_-]+\\.png")) throw new IllegalArgumentException("bad file name: " + name);
+    if (Files.isDirectory(new File(outDir, name).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+      throw new java.io.IOException("is a directory: " + name);
     // 仮のファイルに書いてから置き換える。同じ名前のシンボリックリンクがあっても、その先には書かない
     File file = new File(outDir, name), tmp = File.createTempFile("shot", ".tmp", outDir);
     int w, h;
