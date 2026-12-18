@@ -5,8 +5,8 @@
 set -euo pipefail
 [ $# -ge 4 ] || { sed -n 2,4p "$0"; exit 2; }
 unset CDPATH
-abs() { local d; d=$(cd "$(dirname "$1")" && pwd) || return 1; echo "$d/$(basename "$1")"; }
-here=$(cd "$(dirname "$0")" && pwd)
+abs() { local d; d=$(cd -P "$(dirname "$1")" && pwd -P) || return 1; echo "$d/$(basename "$1")"; }
+here=$(cd -P "$(dirname "$0")" && pwd -P)
 xeij=$(abs "$1"); hds=$(abs "$2"); mkdir -p "$3"; out=$(abs "$3"); shift 3
 # 出力する画像が元のディスクイメージを上書きしないように、同じディレクトリへの出力は断る
 [ ! "$out" -ef "$(dirname "$hds")" ] || { echo "出力先は、ディスクイメージとは別のディレクトリにする" >&2; exit 2; }
