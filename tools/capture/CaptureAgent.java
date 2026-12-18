@@ -5,7 +5,7 @@
 //   m X Y      マウスカーソルを X68000 の画面の (X,Y) へ動かす
 //   b N        ボタンの状態 (0=離す 1=左 2=右)
 //   w MS       待つ
-//   shot NAME  画面を等倍の PNG で出力先のディレクトリに保存する
+//   shot NAME  画面を等倍の PNG で出力先のディレクトリに保存する。NAME は英数字と - _ に .png を付けたもの
 //   pal        テキストパレットの 16 語を標準出力に出す
 import java.awt.image.BufferedImage;
 import java.io.File;
@@ -32,13 +32,16 @@ public class CaptureAgent {
   }
 
   static void shot(String name) throws Exception {
-    File file = new File(outDir, name);
+    if (!name.matches("[A-Za-z0-9_-]+\\.png")) throw new IllegalArgumentException("bad file name: " + name);
+    // 仮のファイルに書いてから置き換える。同じ名前のシンボリックリンクがあっても、その先には書かない
+    File file = new File(outDir, name), tmp = File.createTempFile("shot", ".tmp", outDir);
     int w = f("XEiJ", "pnlScreenWidth").getInt(null), h = f("XEiJ", "pnlScreenHeight").getInt(null);
     int stride = f("XEiJ", "PNL_BM_WIDTH").getInt(null);
     int[] bm = (int[]) f("XEiJ", "pnlBM").get(null);
     BufferedImage im = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) im.setRGB(x, y, bm[y * stride + x]);
-    if (!javax.imageio.ImageIO.write(im, "png", file)) throw new java.io.IOException("cannot write " + file);
+    if (!javax.imageio.ImageIO.write(im, "png", tmp)) throw new java.io.IOException("cannot write " + tmp);
+    Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     System.out.println("shot " + file + " " + w + "x" + h);
   }
 

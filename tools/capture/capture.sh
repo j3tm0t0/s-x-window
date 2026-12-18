@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 xeij=$(abs "$1"); hds=$(abs "$2"); mkdir -p "$3"; out=$(abs "$3"); shift 3
 scripts=(); for s in "$@"; do scripts+=("$(abs "$s")"); done
 [ -z "${JAVA_HOME:-}" ] || PATH=$JAVA_HOME/bin:$PATH
-java -version >/dev/null 2>&1 || { echo "JDK が見つからない。JAVA_HOME を設定する" >&2; exit 1; }
+javac -version >/dev/null 2>&1 || { echo "JDK が見つからない。JAVA_HOME を設定する" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); pid=
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
