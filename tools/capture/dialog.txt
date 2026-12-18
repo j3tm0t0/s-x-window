@@ -1,0 +1,42 @@
+# ダイアログ、SX のロゴのメニュー、閉じる操作。operations.txt の後に続けて実行する
+# タイトルバーをダブルクリックする (何も起きない)
+m 250 71
+b 1
+b 0
+b 1
+b 0
+w 1500
+shot title-double-click.png
+# クローズボタンを押して、その上で離す
+m 600 69
+b 1
+b 0
+w 2500
+shot closed.png
+# ロゴを右クリックして「全クローズ」を選ぶ
+m 22 15
+b 2
+w 700
+shot menu-logo.png
+m 60 112
+w 300
+b 0
+w 2500
+shot close-all.png
+# 「シェル情報」のダイアログを開く
+m 22 15
+b 2
+w 700
+m 60 32
+b 0
+w 2500
+shot dialog.png
+# ダイアログのタイトルをドラッグする
+m 380 108
+b 1
+m 450 300
+w 400
+shot dialog-drag.png
+b 0
+w 1500
+shot dialog-moved.png
