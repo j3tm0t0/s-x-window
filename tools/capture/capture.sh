@@ -14,6 +14,7 @@ javac -version >/dev/null 2>&1 || { echo "JDK が見つからない。JAVA_HOME 
 work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); work=$(cd "$work" && pwd); pid=
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  [ ! -e "$work/log.txt" ] || mv -f "$work/log.txt" "$out/log.txt"
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -23,12 +24,11 @@ echo 'Premain-Class: CaptureAgent' > "$work/mf"
 jar cfm "$work/agent.jar" "$work/mf" -C "$work/cls" .
 cp "$xeij"/XEiJ.jar "$xeij"/jSerialComm-*.jar "$work/"; cp -r "$xeij/data" "$work/data"
 cp "$hds" "$work/sx.hds"
-# 先に消しておく。log.txt がシンボリックリンクでも、その先には書かない
-rm -f "$out/log.txt"
+# ログは作業ディレクトリに書き、終わるときに出力先へ移す。出力先の log.txt がシンボリックリンクでも、その先には書かない
 cd "$work"
 java -javaagent:agent.jar="$work/cmd"$'\n'"$out" -Duser.home="$work/home" -Djava.io.tmpdir="$work/tmp" \
   -jar XEiJ.jar -boot=sc0 -si0="$work/sx.hds" -flrinformed=on -usecanvas=off \
-  -saveonexit=off -sound=off > "$out/log.txt" 2>&1 & pid=$!
+  -saveonexit=off -sound=off > "$work/log.txt" 2>&1 & pid=$!
 sleep "${BOOT_WAIT:-45}"
 for s in "${scripts[@]}"; do
   cp "$s" "$work/cmd.t"; mv "$work/cmd.t" "$work/cmd"
