@@ -37,14 +37,18 @@ struct Client {
     FrameType type;
     int x, y, w, h;        /* 枠の左上の位置と、クライアントの大きさ (画素) */
     Rect saved;            /* 最大化する前の x, y, w, h */
-    bool maximized;
+    bool maximized, fullscreen;
+    Rect normal;           /* 全画面表示にする前の x, y, w, h */
+    bool fixed;            /* サイズを変えられない */
+    bool shown_active;     /* _NET_WM_STATE_FOCUSED を付けてある */
+    long strut[12];        /* パネルが画面の端に確保する幅 (_NET_WM_STRUT_PARTIAL) */
     int old_border;
     int dx, dy;            /* 起動する前の位置に戻すための差。動かしたら 0 にする */
     bool unmoved;          /* 起動する前から開いていて、まだ動かしていない */
     XSizeHints hints;
     bool input_hint, take_focus, delete_window, dialog, modal, undecorated;
     bool unmanaged_type;   /* DOCK、DESKTOP、SPLASH、NOTIFICATION。アクティブにしない */
-    enum { LAYER_DESKTOP, LAYER_NORMAL, LAYER_DOCK, LAYER_NOTIFY } layer;
+    enum { LAYER_DESKTOP, LAYER_NORMAL, LAYER_DOCK, LAYER_FULL, LAYER_NOTIFY } layer;
     Window group;
     unsigned long serial;  /* 開いた順番 */
     char *title;
@@ -57,10 +61,11 @@ struct Client {
     bool grabbed;          /* 枠でボタンをグラブしている */
     int sdx, sdy;          /* 最大化する前の dx、dy */
     bool filled;           /* 最大化した位置から動かしていない */
+    bool normal_filled;    /* 全画面表示にする前の filled */
     bool rehinted;         /* 最大化している間に WM_NORMAL_HINTS が変わった */
     bool sunmoved;         /* 最大化する前の unmoved */
     int mx, my;            /* client_arrange の作業用 */
-    int rank;              /* client_layer の作業用 */
+    int rank;              /* 種類による重なり順の前後。client_rank_all で計算する */
     int last_layer;        /* 終了するときの作業用 */
     bool mark;             /* 重なり順を替えるときの作業用 */
     bool close_down;       /* クローズボタンが押された表示になっている */
@@ -70,25 +75,43 @@ struct Client {
 extern Display *dpy;
 extern Window root;
 extern Window no_focus;    /* どのアプリにもキー入力を渡さないときに、フォーカスを置くウィンドウ */
-extern int screen, scale;
+extern int screen, scale, screen_w, screen_h;
 extern Client *clients;    /* 先頭が最前面 */
 extern Client *active;     /* 最前面のウィンドウか、その祖先 */
 extern Time last_time;
 Time server_time(void);
-extern Atom WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, UTF8_STRING, _NET_WM_NAME,
-    _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_UTILITY,
-    _NET_WM_WINDOW_TYPE_TOOLBAR, _NET_WM_WINDOW_TYPE_MENU, _NET_WM_WINDOW_TYPE_DIALOG, _NET_WM_WINDOW_TYPE_DOCK, _NET_WM_WINDOW_TYPE_DESKTOP,
-    _NET_WM_WINDOW_TYPE_SPLASH, _NET_WM_WINDOW_TYPE_NOTIFICATION, _MOTIF_WM_HINTS, _NET_FRAME_EXTENTS, _SXW_SAVED;
+#define ATOMS(X) \
+    X(WM_PROTOCOLS) X(WM_DELETE_WINDOW) X(WM_TAKE_FOCUS) X(WM_STATE) X(UTF8_STRING) X(_NET_WM_NAME) \
+    X(_NET_WM_WINDOW_TYPE) X(_NET_WM_STATE) X(_NET_WM_STATE_MODAL) X(_NET_WM_WINDOW_TYPE_NORMAL) \
+    X(_NET_WM_WINDOW_TYPE_UTILITY) X(_NET_WM_WINDOW_TYPE_TOOLBAR) X(_NET_WM_WINDOW_TYPE_MENU) \
+    X(_NET_WM_WINDOW_TYPE_DIALOG) X(_NET_WM_WINDOW_TYPE_DOCK) X(_NET_WM_WINDOW_TYPE_DESKTOP) \
+    X(_NET_WM_WINDOW_TYPE_SPLASH) X(_NET_WM_WINDOW_TYPE_NOTIFICATION) X(_MOTIF_WM_HINTS) X(_NET_FRAME_EXTENTS) \
+    X(_SXW_SAVED) X(_NET_SUPPORTED) X(_NET_SUPPORTING_WM_CHECK) X(_NET_CLIENT_LIST) X(_NET_CLIENT_LIST_STACKING) \
+    X(_NET_ACTIVE_WINDOW) X(_NET_NUMBER_OF_DESKTOPS) X(_NET_CURRENT_DESKTOP) X(_NET_DESKTOP_GEOMETRY) \
+    X(_NET_DESKTOP_VIEWPORT) X(_NET_WORKAREA) X(_NET_CLOSE_WINDOW) X(_NET_REQUEST_FRAME_EXTENTS) \
+    X(_NET_WM_MOVERESIZE) X(_NET_WM_STRUT) X(_NET_WM_STRUT_PARTIAL) X(_NET_WM_USER_TIME) \
+    X(_NET_WM_USER_TIME_WINDOW) X(_NET_WM_ALLOWED_ACTIONS) X(_NET_WM_ACTION_MOVE) X(_NET_WM_ACTION_RESIZE) \
+    X(_NET_WM_ACTION_MAXIMIZE_HORZ) X(_NET_WM_ACTION_MAXIMIZE_VERT) X(_NET_WM_ACTION_FULLSCREEN) \
+    X(_NET_WM_ACTION_CLOSE) X(_NET_WM_STATE_FULLSCREEN) X(_NET_WM_STATE_MAXIMIZED_VERT) \
+    X(_NET_WM_STATE_MAXIMIZED_HORZ) X(_NET_WM_STATE_FOCUSED)
+#define X(n) extern Atom n;
+ATOMS(X)
+#undef X
 Rect monitor_at(int x, int y);
 bool monitor_shows(int x, int y, int w, int keep);
+Rect work_area(Rect m);    /* m からパネルの分を除いた領域 */
 void trap_errors(void);
 void window_menu_gone(const Client *c);
+void window_menu(Client *c, int rx, int ry, bool keys);
+void restart(void);
 bool untrap_errors(void);  /* 囲んだ範囲でエラーが起きていれば true */
 
 /* draw.c */
 extern unsigned long pixel[NCOLORS];
 extern Cursor cursor_arrow;
 void draw_init(void);
+void draw_color(int i, int r, int g, int b);
+const char *font_load(const char *path);
 Canvas canvas_new(int w, int h, enum color c);
 void canvas_free(Canvas *c);
 void fill(Canvas *c, int x0, int y0, int x1, int y1, enum color col);  /* 両端を含む */
@@ -101,14 +124,30 @@ void blit(const Canvas *c, Drawable d, int px, int py, int pad);
 #define TITLE_H 22
 #define DIALOG_TITLE_H 23
 #define BAR_H 19
-typedef enum { PART_NONE, PART_TITLE, PART_CLOSE, PART_SIZE } Part;
+typedef enum { PART_NONE, PART_TITLE, PART_CLOSE, PART_SIZE, PART_EDGE } Part;
 Extents frame_extents(const Client *c);
 void frame_draw(const Client *c);
 void frame_shape(const Client *c);
 Part frame_part(const Client *c, int px, int py);
 
+/* ewmh.c */
+void ewmh_init(Window w);
+void ewmh_tini(void);
+void ewmh_geometry(void);
+void ewmh_lists(void);
+void ewmh_active(void);
+void ewmh_state(Client *c);
+void ewmh_actions(const Client *c);
+void ewmh_message(const XClientMessageEvent *e);
+
 /* client.c */
-int client_layer(const Client *c);
+long *get_prop(Window w, Atom prop, Atom type, unsigned long *n);
+void client_rank_all(void);
+void client_guess_extents(Window w);
+void client_set_maximized(Client *c, bool on);
+void client_set_fullscreen(Client *c, bool on);
+void client_set_modal(Client *c, bool on);
+void client_screen_changed(void);         /* モニターやパネルが変わったとき、置き直す */
 Client *client_by_window(Window w);       /* アプリのウィンドウか枠から探す */
 void client_manage(Window w, bool existing);
 void client_unmanage(Client *c, bool withdrawn);
@@ -124,9 +163,8 @@ void client_focus_gained(Client *c);
 void client_keep_reachable(Client *c);    /* タイトルバーをつかめる位置まで戻す */
 void client_place(Client *c, int x, int y, int w, int h);
 void client_constrain(const Client *c, int min_w, int *w, int *h);
-void client_toggle_maximize(Client *c);
-void client_screen_changed(void);         /* モニターが変わったとき、見える位置に置き直す */
-void client_close(Client *c);
+void client_limit(Client *c, int min_w, int *w, int *h);
+void client_close(Client *c, Time when);
 bool client_has_siblings(const Client *c);
 void client_send_configure(const Client *c);
 void client_configure_request(XConfigureRequestEvent *e);
@@ -138,11 +176,12 @@ void client_close_all(void);
 void client_arrange(void);                /* 重なりをずらして並べ直す */
 
 /* menu.c */
+long long now_ms(void);
 typedef enum {
     ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_ARRANGE,
-    ACT_MAXIMIZE, ACT_CLOSE,
+    ACT_MAXIMIZE, ACT_CLOSE, ACT_WINDOW,
 } Action;
-typedef struct { char *label; Action act; char *cmd; } MenuItem;
+typedef struct { char *label; Action act; char *cmd; Window win; } MenuItem;
 typedef struct { MenuItem *item; int n; } Menu;
 void menu_add(Menu *m, const char *label, Action act, const char *cmd);
 void menu_clear(Menu *m);
@@ -150,8 +189,12 @@ bool menu_active(void);
 void menu_open(const Menu *m, int rx, int ry);
 void menu_raise(void);
 void menu_close(void);
+bool menu_open_keys(const Menu *m, bool center, int sel);
+void menu_hold(void);
+const MenuItem *menu_key(KeySym k);
 void menu_press(unsigned int button, int rx, int ry);
 void menu_motion(int rx, int ry);
+void menu_passed(int rx, int ry);
 const MenuItem *menu_release(unsigned int button, int rx, int ry);
 void menu_expose(Window w);
 int menu_timeout(void);
@@ -165,8 +208,35 @@ void desktop_clear_launcher(int w, int *x, int y);
 void desktop_tini(void);
 void desktop_expose(Window w);
 void desktop_press(const XButtonEvent *e);
-void desktop_window_menu(Client *c, int rx, int ry);
+void desktop_window_menu(Client *c, int rx, int ry, bool keys);
+void desktop_menu_keys(int which);
+int desktop_launcher_right(Rect m);
 void spawn(const char *cmd);
+
+/* config.c */
+typedef struct {
+    int scale;             /* 0 なら画面に合わせる */
+    bool announce;         /* 倍率をアプリに知らせる */
+    bool beside;           /* 最大化するとき、左端のアイコンを避ける */
+    Menu apps, desktop, startup;
+} Config;
+extern Config conf;
+void config_load(const char *path);
+
+/* keys.c */
+const char *keys_bind(const char *key, const char *action, const char *cmd);
+void keys_defaults(void);
+void keys_grab(void);
+void keys_client_gone(const Client *c);
+const MenuItem *keys_press(XKeyEvent *e);
+void keys_release(XKeyEvent *e);
+bool keys_menu_closed(const MenuItem *it);
+
+/* xsettings.c */
+double xft_dpi(void);
+void xsettings_init(void);
+bool xsettings_lost(Window w);
+void xsettings_tini(void);
 
 /* about.c */
 int about_main(void);
@@ -176,8 +246,16 @@ int same_client(Display *d, XID a, XID b);
 
 /* drag.c */
 bool drag_active(void);
+bool drag_still(void);
+#define SLOP 3  /* 押してからこれだけ動くまでは、動かしたとみなさない (論理ドット) */
 void drag_start(Client *c, Part part, int rx, int ry);
+void drag_start_keys(Client *c, bool resize);
+bool drag_key(KeySym k, unsigned int state);
+void drag_pointer(int rx, int ry);
+void drag_release(unsigned int button, int rx, int ry);
+void drag_request(Client *c, long rx, long ry, long dir, long button);  /* _NET_WM_MOVERESIZE */
 void drag_motion(int rx, int ry);
+void drag_passed(int rx, int ry);
 void drag_end(int rx, int ry);
 void drag_cancel(void);
 void drag_check(void);

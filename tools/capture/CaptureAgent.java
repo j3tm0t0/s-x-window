@@ -68,8 +68,10 @@ public class CaptureAgent {
     switch (a[0]) {
       case "m": move(Integer.parseInt(a[1]), Integer.parseInt(a[2])); break;
       case "b":
+        int buttons = Integer.parseInt(a[1]);
+        if (buttons < 0 || buttons > 2) throw new IllegalArgumentException("button must be 0, 1 or 2: " + a[1]);
         f("Mouse", "musOnScreen").setBoolean(null, true);
-        f("Mouse", "musData").setInt(null, Integer.parseInt(a[1]));
+        f("Mouse", "musData").setInt(null, buttons);
         Thread.sleep(150);
         break;
       case "w": Thread.sleep(Integer.parseInt(a[1])); break;
