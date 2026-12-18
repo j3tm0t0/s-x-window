@@ -111,6 +111,7 @@ void drag_motion(int rx, int ry)
         if (x < keep - d.r.w) x = keep - d.r.w;
         if (y > sh - keep) y = sh - keep;
         if (y < 0) y = 0;
+        desktop_clear_launcher(d.r.w, &x, y);
         d.r.x = x;
         d.r.y = y;
         show_outline(reshape);

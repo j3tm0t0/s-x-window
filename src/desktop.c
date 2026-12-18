@@ -1,0 +1,260 @@
+/* 背景、左端のアイコン、メニューの中身。絵柄はすべて s-x-window で描いたもの */
+#include "sxw.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <signal.h>
+#include <unistd.h>
+
+#define CELL_W 45
+#define CELL_H 31
+
+Window launcher;
+static Menu menu_logo, menu_machine, menu_desktop, menu_window;
+
+/* 幅 2 ドットの線を引く */
+static void line(Canvas *v, int x0, int y0, int x1, int y1, enum color c)
+{
+    int n = abs(x1 - x0) > abs(y1 - y0) ? abs(x1 - x0) : abs(y1 - y0);
+    for (int i = 0; i <= n; i++) {
+        int x = x0 + (n ? (x1 - x0) * i / n : 0), y = y0 + (n ? (y1 - y0) * i / n : 0);
+        fill(v, x, y, x + 1, y + 1, c);
+    }
+}
+
+static void draw_logo(Canvas *v, int y)
+{
+    static const int8_t s[][4] = {
+        {18, 6, 10, 6}, {10, 6, 7, 13}, {7, 13, 15, 13}, {15, 13, 12, 21}, {12, 21, 4, 21},  /* S */
+        {18, 13, 22, 13},                                                                    /* - */
+        {26, 6, 34, 21}, {39, 6, 24, 21},                                                    /* X */
+    };
+    for (int pass = 1; pass >= 0; pass--)
+        for (size_t i = 0; i < sizeof s / sizeof *s; i++)
+            line(v, s[i][0] + pass, y + s[i][1] + pass, s[i][2] + pass, y + s[i][3] + pass, pass ? K : G);
+}
+
+static void raised(Canvas *v, int x0, int y0, int x1, int y1)
+{
+    fill(v, x0, y0, x1, y1, K);
+    fill(v, x0, y0, x1 - 1, y1 - 1, W);
+    fill(v, x0 + 1, y0 + 1, x1 - 1, y1 - 1, L);
+}
+
+static void draw_machine(Canvas *v, int y)
+{
+    raised(v, 5, y + 4, 26, y + 19);
+    fill(v, 8, y + 7, 23, y + 16, K);
+    line(v, 10, y + 9, 13, y + 9, D);
+    raised(v, 29, y + 3, 33, y + 24);  /* 左右に分かれた本体 */
+    raised(v, 35, y + 3, 39, y + 24);
+    for (int i = 0; i < 4; i++) fill(v, 36, y + 13 + 2 * i, 37, y + 13 + 2 * i, D);
+    fill(v, 30, y + 6, 31, y + 7, G);
+    raised(v, 4, y + 21, 26, y + 26);
+    for (int i = 0; i < 9; i++) fill(v, 6 + 2 * i, y + 23, 6 + 2 * i, y + 23, K);
+    fill(v, 9, y + 25 - 1, 19, y + 24, D);
+}
+
+/* 重なった 2 枚のウィンドウと、前 (up) か後ろへ動く向きの矢印 */
+static void draw_order(Canvas *v, int x, int y, bool up)
+{
+    raised(v, x + 2, y + 4, x + 12, y + 13);
+    raised(v, x + 6, y + 9, x + 17, y + 19);
+    fill(v, x + 7, y + 10, x + 15, y + 11, up ? D : W);
+    fill(v, x + 3, y + 5, x + 10, y + 6, up ? W : D);
+    for (int i = 0; i < 4; i++) {
+        int a = up ? y + 21 + i : y + 26 - i;
+        fill(v, x + 9 - i, a, x + 9 + i, a, K);
+    }
+    fill(v, x + 8, up ? y + 25 : y + 21, x + 10, up ? y + 26 : y + 22, K);
+}
+
+/* 幅 w の枠のタイトルバーが、左端のアイコンの後ろに隠れて、つかめなくならないようにする */
+void desktop_clear_launcher(int w, int *x, int y)
+{
+    Rect m = monitor_at(0, 0);
+    int keep = 16 * scale, right = m.x + CELL_W * scale;
+    if (y >= m.y + 3 * CELL_H * scale || y + keep <= m.y) return;
+    if (*x + w < right + keep) *x = right + keep - w;
+}
+
+static void launcher_draw(void)
+{
+    Canvas v = canvas_new(CELL_W, 3 * CELL_H, K);
+    for (int i = 0; i < 3; i++) {
+        int y = i * CELL_H;
+        fill(&v, 0, y, 43, y, W);
+        fill(&v, 0, y, 0, y + 28, W);
+        fill(&v, 1, y + 1, 43, y + 28, D);
+        dot(&v, 0, y + 30, D);
+    }
+    draw_logo(&v, 0);
+    draw_machine(&v, CELL_H);
+    int y = 2 * CELL_H;
+    fill(&v, 21, y, 21, y + 28, K);
+    fill(&v, 22, y, 22, y + 28, W);
+    draw_order(&v, 1, y, true);
+    draw_order(&v, 23, y, false);
+    blit(&v, launcher, 0, 0, 0);
+    canvas_free(&v);
+}
+
+static void draw_background(void)
+{
+    /* 16×16 ドットのうち 80 個 (31%) を L にした網目 */
+    static const uint16_t row[4] = {0x1111, 0x8a8a, 0x4444, 0xa2a2};
+    Canvas v = canvas_new(16, 16, D);
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++)
+            if (row[y % 4] >> x & 1) dot(&v, x, y, L);
+    Pixmap p = XCreatePixmap(dpy, root, 16 * scale, 16 * scale, DefaultDepth(dpy, screen));
+    blit(&v, p, 0, 0, 0);
+    XSetWindowBackgroundPixmap(dpy, root, p);
+    XClearWindow(dpy, root);
+    XFreePixmap(dpy, p);
+    canvas_free(&v);
+}
+
+static bool runnable(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, X_OK) == 0;
+}
+
+/* コマンドの先頭の語が PATH にあるか。前に付いた「変数=値」は読み飛ばす */
+static bool found(const char *cmd)
+{
+    for (size_t l; (l = strcspn(cmd, " ")) && memchr(cmd, '=', l);) {
+        cmd += l;
+        cmd += strspn(cmd, " ");
+    }
+    char name[256], path[4096];
+    size_t n = strcspn(cmd, " ");
+    if (!n || n >= sizeof name) return false;
+    memcpy(name, cmd, n);
+    name[n] = 0;
+    if (strchr(name, '/')) return runnable(name);
+    const char *p = getenv("PATH");
+    while (p && *p) {
+        size_t l = strcspn(p, ":");
+        if ((size_t)snprintf(path, sizeof path, "%.*s/%s", (int)l, p, name) < sizeof path && runnable(path))
+            return true;
+        p += l + (p[l] == ':');
+    }
+    return false;
+}
+
+/* 候補のうち最初に見つかったコマンドを項目にする。どれもなければ選べない項目にする */
+static void add_app(const char *label, const char *const *cmds)
+{
+    for (; *cmds; cmds++)
+        if (found(*cmds)) {
+            menu_add(&menu_machine, label, ACT_EXEC, *cmds);
+            return;
+        }
+    menu_add(&menu_machine, label, ACT_DISABLED, NULL);
+}
+
+#define CMDS(...) (const char *const[]){__VA_ARGS__, NULL}
+
+static void build_menus(void)
+{
+    menu_add(&menu_logo, "シェル情報", ACT_ABOUT, NULL);
+    menu_add(&menu_logo, "全クローズ", ACT_CLOSE_ALL, NULL);
+    menu_add(&menu_logo, "", ACT_SEPARATOR, NULL);
+    menu_add(&menu_logo, "再起動", ACT_RESTART, NULL);
+    menu_add(&menu_logo, "終了", ACT_QUIT, NULL);
+
+    add_app("文書編集", CMDS("gnome-text-editor --standalone", "mousepad", "gedit", "featherpad", "kate", "xedit"));
+    /* ptyxis は、外側のデスクトップで動いていると、そちらにウィンドウを開いてしまう */
+    char *term = realpath("/usr/bin/x-terminal-emulator", NULL);
+    bool ptyxis = term && strstr(term, "/ptyxis");
+    free(term);
+    add_app("コンソール", CMDS(ptyxis ? "ptyxis --standalone" : "x-terminal-emulator", "ptyxis --standalone", "gnome-terminal", "xterm"));
+    add_app("文字選択", CMDS("gnome-characters", "gucharmap", "kcharselect", "xfd -fn fixed"));
+    add_app("電卓", CMDS("gnome-calculator", "galculator", "kcalc", "xcalc"));
+    add_app("時計", CMDS("xclock", "gnome-clocks"));
+    add_app("コントロールパネル",
+            CMDS("XDG_CURRENT_DESKTOP=GNOME gnome-control-center", "xfce4-settings-manager", "lxqt-config"));
+
+    menu_add(&menu_desktop, "デスクトップの整頓", ACT_ARRANGE, NULL);
+}
+
+void desktop_init(void)
+{
+    build_menus();
+    draw_background();
+    /* 背景の右クリックを受け取る。ほかのプログラムがすでに受け取っていれば、背景のメニューは出さない */
+    XWindowAttributes ra;
+    XGetWindowAttributes(dpy, root, &ra);
+    trap_errors();
+    XSelectInput(dpy, root, ra.your_event_mask | ButtonPressMask | ButtonReleaseMask);
+    if (untrap_errors()) fputs("s-x-window: ほかのプログラムが背景のクリックを受け取っている\n", stderr);
+    XSetWindowAttributes a = {.override_redirect = True, .background_pixmap = None, .cursor = cursor_arrow,
+                              .event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask};
+    Rect m = monitor_at(0, 0);
+    launcher = XCreateWindow(dpy, root, m.x, m.y, CELL_W * scale, 3 * CELL_H * scale, 0, CopyFromParent, InputOutput,
+                             CopyFromParent, CWOverrideRedirect | CWBackPixmap | CWEventMask | CWCursor, &a);
+    XMapRaised(dpy, launcher);
+}
+
+/* モニターの構成が変わったとき、左端のアイコンを見える位置に移す */
+void desktop_place(void)
+{
+    Rect m = monitor_at(0, 0);
+    XMoveWindow(dpy, launcher, m.x, m.y);
+}
+
+void desktop_expose(Window w)
+{
+    if (w == launcher) launcher_draw();
+}
+
+void desktop_tini(void)
+{
+    XDestroyWindow(dpy, launcher);
+    menu_clear(&menu_logo);
+    menu_clear(&menu_machine);
+    menu_clear(&menu_desktop);
+    menu_clear(&menu_window);
+}
+
+void desktop_press(const XButtonEvent *e)
+{
+    if (e->window == root) {
+        if (e->subwindow) return;  /* ほかのプログラムのウィンドウの上で押された */
+        if (e->button == Button3) menu_open(&menu_desktop, e->x_root, e->y_root);
+        return;
+    }
+    int cell = e->y / scale / CELL_H;
+    if (e->button == Button3) {
+        if (cell == 0) menu_open(&menu_logo, e->x_root, e->y_root);
+        if (cell == 1) menu_open(&menu_machine, e->x_root, e->y_root);
+    } else if (e->button == Button1 && cell == 2) {
+        if (e->x / scale <= 21) client_raise_last();
+        else client_lower_first();
+    }
+}
+
+void desktop_window_menu(Client *c, int rx, int ry)
+{
+    menu_clear(&menu_window);
+    if (c->type == FRAME_NORMAL)
+        menu_add(&menu_window, c->maximized ? "元の大きさに戻す" : "画面全体に広げる", ACT_MAXIMIZE, NULL);
+    menu_add(&menu_window, "閉じる", ACT_CLOSE, NULL);
+    menu_open(&menu_window, rx, ry);
+}
+
+void spawn(const char *cmd)
+{
+    pid_t p = fork();
+    if (p) return;
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    setsid();
+    execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+    _exit(127);
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -29,6 +30,8 @@ class Session:
         self.root = self.d.screen().root
         self.wm_args = list(wm_args)
         self.wm = None
+        self.wm_env = None
+        self.wm_path = WM
         self.procs = []
         if start:
             self.start_wm()
@@ -38,7 +41,7 @@ class Session:
 
     def start_wm(self, *extra):
         self.log = tempfile.TemporaryFile("w+")
-        wm = subprocess.Popen([WM, *(["-scale", str(self.s)] if self.s else []), *self.wm_args, *extra], env=self.env(), stderr=self.log)
+        wm = subprocess.Popen([self.wm_path, *(["-scale", str(self.s)] if self.s else []), *self.wm_args, *extra], env=self.wm_env or self.env(), stderr=self.log)
         atom = self.d.intern_atom("WM_S0")
         wait(lambda: self.d.get_selection_owner(atom) != X.NONE, "WM が起動しない")
         self.settle(0.3)
@@ -159,6 +162,17 @@ class Session:
         self.move((x0 + x1) // 2, (y0 + y1) // 2)
         self.move(x1, y1)
         self.release()
+
+    def press_menu(self, x, y, dy):
+        """(x, y) を右クリックし、メニューの上端から dy の位置の項目を選ぶ。単位は論理ドット"""
+        s = self.s
+        self.move(x * s, y * s)
+        n = len(self.root.query_tree().children)
+        self.press(3)
+        wait(lambda: len(self.root.query_tree().children) > n, "メニューが開かない")
+        mx, my, _, _ = menu_rect(self)
+        self.move(mx + 20 * s, my + dy * s)
+        self.release(3)
 
     # 画面
 
@@ -1900,13 +1914,13 @@ def shaped_without_frame(t):
     win = t.window(100, 100, "s", pos=(100, 100), motif=0)
     def seen():
         t.grab()
-        return t.px(110, 110), t.px(190, 190)
+        return {t.px(x, 110) for x in range(110, 126)}, {t.px(x, 190) for x in range(170, 186)}
     whole = seen()
     win.shape_rectangles(shape.SO.Set, shape.SK.Bounding, 0, 0, 0, [(0, 0, 50, 50)])
     t.settle()
     part = seen()
     eq(part[0], whole[0])
-    assert part[1] not in (whole[1], L), part
+    assert part[1] != whole[1] and part[1] != {L}, part
 
 
 @test()
@@ -2588,15 +2602,627 @@ def xterm_and_xclock(t):
 
 
 @test(1, 2)
+def desktop(t):
+    s = t.s
+    r = []
+    for y in (0, 31, 62):
+        r += [(W, 0, y, 20, y), (W, 22, y, 43, y), (W, 0, y, 0, y + 28), (K, 44, y, 44, y + 29), (K, 0, y + 29, 44, y + 29),
+              (K, 1, y + 30, 44, y + 30), (D, 1, y + 1, 2, y + 28)]
+    t.check(0, 0, r + [(K, 21, 62, 21, 90), (W, 22, 62, 22, 90)])
+    t.grab()
+    light = sum(t.px((200 + i) * s, (200 + j) * s) == L for i in range(16) for j in range(16))
+    dark = sum(t.px((200 + i) * s, (200 + j) * s) == D for i in range(16) for j in range(16))
+    eq((light, dark), (80, 176))
+    win = t.window(2000, 2000, "大きい", pos=(0, 0))     # どのウィンドウよりも前にある
+    t.check(0, 0, r[:6])
+    eq(t.focus(), win.id)
+
+
+def menu_rect(t):
+    """開いているメニューの (x, y, 幅, 高さ)。最前面のウィンドウがメニュー"""
+    g = t.root.query_tree().children[-1].get_geometry()
+    return g.x, g.y, g.width, g.height
+
+
+@test(1, 2)
+def menu_looks(t):
+    s = t.s
+    t.move(22 * s, 15 * s)
+    t.press(3)
+    x, y, w, h = menu_rect(t)
+    eq((x, y, w, h), (18 * s, 23 * s, 154 * s, (5 * 16 + 4) * s))
+    t.move(60 * s, (23 + 2 + 16 + 8) * s)              # 2 行目
+    t.grab()
+    px = lambda i, j: t.px(x + i * s, y + j * s)
+    eq([px(i, 1) for i in range(1, 152)], [W] * 151)
+    eq([px(1, j) for j in range(1, 82)], [W] * 81)
+    eq([px(i, 82) for i in range(1, 153)], [K] * 152)
+    eq([px(152, j) for j in range(2, 83)], [K] * 81)
+    eq({px(i, 18) for i in range(2, 13)}, {D})
+    eq({px(i, 33) for i in range(80, 152)}, {D})
+    eq({px(i, 34) for i in range(2, 152)}, {L})
+    edge = [px(i, 0) for i in range(153)]
+    runs = [len(r) for r in "".join("K" if c == K else "W" for c in edge).replace("KW", "K W").replace("WK", "W K")
+            .split()]
+    eq(set(runs[1:-1]), {4})
+    eq(set(edge), {K, W})
+    time.sleep(0.25)
+    t.grab()
+    assert edge != [px(i, 0) for i in range(153)], "破線が流れていない"
+    t.move(400 * s, 300 * s)
+    t.release(3)
+    assert t.root.query_tree().children[-1].get_geometry().width == 45 * s, "メニューが閉じていない"
+
+
+@test()
+def menu_in_corner(t):
+    t.move(767, 511)
+    t.press(3)
+    x, y, w, h = menu_rect(t)
+    eq((x + w, y + h), (768, 512))
+    t.move(100, 100)
+    t.release(3)
+
+
+@test()
+def menu_click_stays(t):
+    """動かさずに短くクリックすると、開いたまま残る"""
+    win = t.window(200, 100, "m", delete=True)
+    x, y, w, h = t.frame(win)
+    t.move(x + 100, y + 10)
+    xtest.fake_input(t.d, X.ButtonPress, 3)
+    xtest.fake_input(t.d, X.ButtonRelease, 3)
+    t.settle()
+    mx, my, mw, mh = menu_rect(t)
+    eq((mx, mw, mh), (x + 96, 154, 36))
+    t.click(mx + 20, my + 10)                           # 画面全体に広げる
+    eq(t.frame(win), (0, 0, 768, 512))
+    t.press_menu(100, 10, 30)
+    msgs = [e for e in (t.d.next_event() for _ in range(t.d.pending_events())) if e.type == X.ClientMessage]
+    eq(len(msgs), 1)                                    # 閉じる
+
+
+@test(1, 2)
+def order_arrows(t):
+    s = t.s
+    a, b, c = (t.window(200 * s, 100 * s, n) for n in "abc")
+    t.click(10 * s, 75 * s)
+    eq(t.stack(a, b, c), [b, c, a])
+    eq(t.focus(), a.id)
+    t.click(33 * s, 75 * s)
+    eq(t.stack(a, b, c), [a, b, c])
+    eq(t.focus(), c.id)
+
+
+@test()
+def menu_over_pointer(t):
+    """画面の端で、押した位置にメニューが重なっても、動かさずに離しただけでは選ばない"""
+    win = t.window(200, 100, "big", delete=True)
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    win.set_wm_normal_hints(flags=0)
+    win.configure(x=0, y=0, width=766, height=471)
+    t.start_wm()
+    win.configure(x=0, y=0)
+    t.settle()
+    while t.d.pending_events():
+        t.d.next_event()
+    t.move(760, 505)
+    t.press(3)
+    time.sleep(0.5)
+    mx, my, mw, mh = menu_rect(t)
+    assert mx <= 760 < mx + mw and my <= 505 < my + mh, "メニューが重なっていない"
+    t.release(3)
+    for _ in range(2):                      # 短くクリックして開いたままにし、もう一度クリックする
+        for kind in (X.ButtonPress, X.ButtonRelease):
+            xtest.fake_input(t.d, kind, 3)
+        t.settle()
+    assert not any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+    t.settle()
+    for kind in (X.ButtonPress, X.ButtonRelease):
+        xtest.fake_input(t.d, kind, 3)
+    t.d.sync()
+    time.sleep(0.3)
+    t.press(3)                              # すぐ押した 2 回目は、長く押していても選ばない
+    time.sleep(0.4)
+    t.release(3)
+    t.settle()
+    assert not any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+    for wait in (0.7, 0):                   # 間をおけば、動かさなくても選べる
+        for kind in (X.ButtonPress, X.ButtonRelease):
+            xtest.fake_input(t.d, kind, 3)
+        t.settle()
+        time.sleep(wait)
+    assert any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+
+
+@test()
+def small_maximized(t):
+    """最大サイズの小さいウィンドウを広げても、左端のアイコンの後ろに隠れない"""
+    win = t.window(40, 30, "s", pos=(300, 200))
+    win.set_wm_normal_hints(flags=Xutil.PMaxSize | Xutil.PMinSize, max_width=40, max_height=30, min_width=20, min_height=20)
+    t.settle()
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    eq(t.frame(win)[:2], (45 + 16 - w, 0))
+
+
+@test()
+def title_beside_launcher(t):
+    """タイトルバーが左端のアイコンの後ろにすべて隠れる位置には置けない"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    t.drag(270, 110, 0, 12)
+    x, y, w, _ = t.frame(win)
+    eq((x + w, y), (45 + 16, 2))
+    small = t.window(40, 30, "s", pos=(0, 0))
+    eq(t.frame(small)[:2], (45 + 16 - 42, 0))
+    small.configure(x=0, y=20)
+    t.settle()
+    eq(t.frame(small)[:2], (45 + 16 - 42, 20))
+
+
+@test()
+def big_scale_menu(t):
+    """倍率が大きくても、メニューはモニターに収まる"""
+    u = Session(scale=8, size="768x512")
+    try:
+        u.move(700, 500)
+        u.press(3)
+        x, y, w, h = menu_rect(u)
+        assert x >= 0 and y >= 0 and x + w <= 768 and y + h <= 512, (x, y, w, h)
+    finally:
+        u.close()
+
+
+@test()
+def quick_menu_on_inactive(t):
+    """アクティブでない枠を、待たずに右クリックしても、次のクリックで項目を選べる"""
+    a = t.window(200, 100, "a", pos=(100, 200), delete=True)
+    t.window(200, 100, "b", pos=(400, 200))
+    while t.d.pending_events():
+        t.d.next_event()
+    t.move(200, 210)
+    xtest.fake_input(t.d, X.ButtonPress, 3)
+    xtest.fake_input(t.d, X.ButtonRelease, 3)
+    t.settle()
+    mx, my, _, _ = menu_rect(t)
+    t.click(mx + 20, my + 16 + 10)                      # 閉じる
+    assert any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+
+
+@test()
+def menu_needs_own_press(t):
+    """メニューを開く前から押していた左ボタンを、項目の上で離しても選ばれない"""
+    t.move(600, 400)
+    t.press(1)
+    xtest.fake_input(t.d, X.MotionNotify, x=22, y=15)
+    xtest.fake_input(t.d, X.ButtonPress, 3)
+    xtest.fake_input(t.d, X.ButtonRelease, 3)
+    t.settle()
+    n = len(t.root.query_tree().children)
+    mx, my, _, _ = menu_rect(t)
+    t.move(mx + 20, my + 16 * 4 + 10)                   # 終了
+    t.release(1)
+    eq((t.wm.poll(), len(t.root.query_tree().children)), (None, n))
+    t.move(600, 400)
+    t.click(600, 400)
+
+
+@test()
+def menu_closes_when_frame_goes(t):
+    """枠のメニューを開いている間に枠がなくなったら、メニューも閉じる"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    n = len(t.root.query_tree().children)
+    t.click(200, 110, 3)
+    wait(lambda: len(t.root.query_tree().children) > n, "メニューが開かない")
+    win.change_property(t.d.intern_atom("_MOTIF_WM_HINTS"), t.d.intern_atom("_MOTIF_WM_HINTS"), 32, [2, 0, 0, 0, 0])
+    wait(lambda: len(t.root.query_tree().children) == n, "メニューが残っている")
+
+
+@test()
+def menu_second_button(t):
+    """開いたままのメニューの項目を右ボタンで押している間に、左ボタンを離しても選ばれない"""
+    t.click(22, 15, 3)
+    mx, my, _, _ = menu_rect(t)
+    t.move(mx + 20, my + 16 * 4 + 10)                   # 終了
+    t.press(3)
+    t.press(1)
+    t.release(1)
+    time.sleep(0.2)
+    eq(t.wm.poll(), None)
+    t.release(3)
+    eq(t.wm.wait(10), 0)
+
+
+@test()
+def arrange_family(t):
+    """広げた親を並べ直すと、子は親の中央に戻り、孫も一緒に動く"""
+    a = t.window(200, 100, "a", pos=(147, 125))
+    a.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=400, max_height=300)
+    c = t.window(50, 40, "c", dialog=a, pos=(300, 300))
+    g = t.window(30, 20, "g", dialog=c, pos=(330, 340))
+    t.move(147 + 192, 125 + 131)
+    t.double()
+    late = t.window(50, 40, "late", dialog=a)
+    eq(t.frame(a)[:2], (0, 0))
+    t.press_menu(700, 450, 10)
+    eq(t.frame(a)[:2], (47, 25))
+    ax, ay, aw, ah = t.frame(a)
+    for w in (c, late):
+        x, y, cw, ch = t.frame(w)
+        eq((x, y), (47 + (aw - cw) // 2, 25 + (ah - ch) // 2))
+    eq([p - q for p, q in zip(t.frame(g)[:2], t.frame(c)[:2])], [30, 40])
+
+
+@test()
+def broken_saved_size(t):
+    """再起動用のプロパティに変な値が書いてあっても使わない"""
+    t.wm.terminate()
+    t.wm.wait()
+    win = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+    win.change_property(t.d.intern_atom("_SXW_SAVED"), Xatom.CARDINAL, 32, [0x80000000, 0, 200, 100, 0, 0, 0])
+    win.map()
+    t.d.sync()
+    t.start_wm()
+    t.settle()
+    eq(win.get_geometry().width, 200)
+    eq(t.frame(win)[2], 202)
+    t.press_menu(700, 450, 10)
+    eq(t.frame(win)[:2], (47, 25))
+
+
+@test()
+def menu_stays_in_front(t):
+    """メニューを開いている間に最初のウィンドウが開いても、メニューは隠れない"""
+    t.move(22, 15)
+    t.press(3)
+    x, y, _, _ = menu_rect(t)
+    menu = t.root.query_tree().children[-1]
+    t.window(400, 300, "a", pos=(0, 0))
+    eq(t.root.query_tree().children[-1].id, menu.id)
+    t.move(400, 400)
+    t.release(3)
+
+
+@test()
+def menu_owner_dies(t):
+    win = t.window(200, 100, "b", pos=(300, 100))
+    n = len(t.root.query_tree().children)
+    t.move(400, 110)
+    t.press(3)
+    t.settle()
+    eq(len(t.root.query_tree().children), n + 1)
+    win.destroy()
+    t.settle()
+    eq(len(t.root.query_tree().children), n - 1)        # 枠もメニューもなくなる
+    t.release(3)
+    t.press_menu(22, 15, 4)
+
+
+@test()
+def menu_other_button(t):
+    """右ボタンを押したまま別のボタンを離しても、項目は選ばれない"""
+    t.move(22, 15)
+    t.press(3)
+    mx, my, _, _ = menu_rect(t)
+    t.move(mx + 20, my + 16 * 4 + 10)                   # 終了
+    t.click(mx + 20, my + 16 * 4 + 10)
+    eq(t.wm.poll(), None)
+    t.move(400, 400)
+    t.release(3)
+
+
+@test()
+def menu_then_modal(t):
+    """メニューを開いた後でモーダルなウィンドウが開いたら、親は閉じられない"""
+    a = t.window(200, 100, "a", pos=(100, 200), delete=True)
+    t.move(200, 210)
+    for kind in (X.ButtonPress, X.ButtonRelease):
+        xtest.fake_input(t.d, kind, 3)
+    t.settle()
+    mx, my, mw, mh = menu_rect(t)
+    m = t.root.create_window(500, 300, 100, 60, 0, X.CopyFromParent)
+    m.set_wm_transient_for(a)
+    m.set_wm_normal_hints(flags=Xutil.USPosition)
+    m.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    m.map()
+    t.settle()
+    while t.d.pending_events():
+        t.d.next_event()
+    t.click(mx + 20, my + 16 + 10)                      # 閉じる
+    assert not any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+    eq(t.focus(), m.id)
+
+
+@test()
+def menu_from_border(t):
+    win = t.window(200, 100, "b", pos=(300, 100))
+    x, y, w, h = t.frame(win)
+    t.move(x, y + 60)
+    t.press(3)
+    t.settle()
+    eq(menu_rect(t)[2:], (154, 36))
+    t.move(5, 400)
+    t.release(3)
+
+
+@test()
+def right_click_in_app(t):
+    """ボタンを受け取らないアプリの領域で右クリックしても、枠のメニューは開かない"""
+    win = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.USPosition)
+    win.map()
+    t.settle()
+    n = len(t.root.query_tree().children)
+    t.click(200, 170, 3)
+    eq(len(t.root.query_tree().children), n)
+
+
+@test()
+def quick_background_click(t):
+    """押してすぐ離しても、メニューは次のクリックで閉じる"""
+    for _ in range(5):
+        t.move(600, 400)
+        n = len(t.root.query_tree().children)
+        for kind in (X.ButtonPress, X.ButtonRelease):
+            xtest.fake_input(t.d, kind, 3)
+        t.settle()
+        eq(len(t.root.query_tree().children), n + 1)
+        t.click(300, 100)
+        eq(len(t.root.query_tree().children), n)
+
+
+@test()
+def layers(t):
+    """前から NOTIFICATION、左端のアイコン、DOCK、ふつうのウィンドウ"""
+    wins = []
+    for kind in ("NOTIFICATION", "DOCK", "NORMAL"):
+        win = t.root.create_window(0, 0, 100, 40, 0, X.CopyFromParent)
+        win.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                            [t.d.intern_atom("_NET_WM_WINDOW_TYPE_" + kind)])
+        win.map()
+        t.settle()
+        wins.append(t.frame_window(win).id)
+    kids = [c.id for c in t.root.query_tree().children]
+    icons = [c.id for c in t.root.query_tree().children
+             if (lambda g: (g.x, g.y, g.width, g.height))(c.get_geometry()) == (0, 0, 45, 93)]
+    eq(len(icons), 1)
+    eq(sorted(wins + icons, key=kids.index), [wins[2], wins[1], icons[0], wins[0]])
+
+
+@test()
+def arrange(t):
+    a = t.window(200, 100, "a", pos=(400, 300))
+    a.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=500, max_height=300)
+    t.move(400 + 192, 300 + 131)            # 広げたウィンドウは、元の大きさに戻して並べる
+    t.double()
+    eq(t.frame(a), (0, 0, 502, 341))
+    b = t.window(200, 100, "b", pos=(420, 10))
+    t.press_menu(700, 450, 10)
+    eq([t.frame(a), t.frame(b)], [(47, 25, 202, 141), (79, 57, 202, 141)])
+    eq(t.focus(), b.id)
+    c = t.window(50, 40, "c", dialog=b, pos=(300, 300))
+    t.press_menu(700, 450, 10)
+    eq(t.frame(c)[:2], (300, 300))          # b が動かないので、子も動かない
+    b.configure(x=109, y=87)
+    t.settle()
+    t.press_menu(700, 450, 10)
+    eq([t.frame(b)[:2], t.frame(c)[:2]], [(79, 57), (270, 270)])
+    c.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=400, max_height=300)
+    cx, cy, cw, ch = t.frame(c)                 # 広げた子も、元に戻したときに親に付いてくる
+    t.move(cx + cw - 10, cy + ch - 10)
+    t.double()
+    eq(t.frame(c)[:2], (0, 0))
+    b.configure(x=109, y=87)
+    t.settle()
+    t.press_menu(700, 450, 10)
+    _, _, w, h = t.frame(c)
+    t.move(w - 10, h - 10)
+    t.double()
+    eq(t.frame(c), (cx - 30, cy - 30, cw, ch))
+    c.destroy()
+    t.settle()
+    d = t.window(100, 60, "d", dialog=t.root)   # 親のないダイアログも、ずらして並べる
+    t.press_menu(700, 450, 10)
+    eq(t.frame(d)[:2], (111, 89))
+
+
+@test()
+def arrange_keeps_notification(t):
+    """整頓では、親と一緒でも、通知はアプリが決めた位置から動かさない"""
+    b = t.window(200, 100, "b", pos=(420, 10))
+    n = t.root.create_window(600, 400, 100, 40, 0, X.CopyFromParent)
+    n.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                      [t.d.intern_atom("_NET_WM_WINDOW_TYPE_NOTIFICATION")])
+    n.set_wm_transient_for(b)
+    n.map()
+    t.settle()
+    def at():
+        p = t.root.translate_coords(n, 0, 0)
+        return (p.x, p.y)
+    eq(at(), (600, 400))
+    t.press_menu(300, 450, 10)
+    assert t.frame(b)[:2] != (420, 10)
+    eq(at(), (600, 400))
+
+
+@test()
+def arrange_restores_client(t):
+    """広げたウィンドウを整頓で戻すと、アプリのウィンドウも元の大きさに戻る。刻みに合わない大きさも変えない"""
+    a = t.window(203, 101, "a", pos=(400, 300))
+    a.set_wm_normal_hints(flags=Xutil.PMaxSize | Xutil.PResizeInc | Xutil.PBaseSize, max_width=500, max_height=300,
+                          width_inc=7, height_inc=13, base_width=4, base_height=2)
+    t.settle()
+    x, y, w, h = t.frame(a)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    assert a.get_geometry().width > 203
+    t.press_menu(700, 450, 10)
+    g = a.get_geometry()
+    eq((g.width, g.height), (203, 101))
+    eq(t.frame(a)[2:], (w, h))
+
+
+@test()
+def close_all(t):
+    a = t.window(200, 100, "a", delete=True)
+    b = t.window(200, 100, "b", delete=True)
+    t.press_menu(22, 15, 16 + 10)
+    msgs = [e.window.id for e in (t.d.next_event() for _ in range(t.d.pending_events())) if e.type == X.ClientMessage]
+    eq(set(msgs), {a.id, b.id})
+
+
+@test()
+def close_all_spares_documents(t):
+    """WM_DELETE_WINDOW のない補助のウィンドウのせいで、同じアプリの書類が確認なしに消えない"""
+    u = Session(server=("-maxclients", "2048"))         # 接続の中で使う ID の桁数が変わる
+    try:
+        for s in (t, u):
+            check_close_all(s)
+    finally:
+        u.close()
+
+
+def check_close_all(t):
+    other = display.Display(t.name)
+    doc = t.window(200, 100, "doc", delete=True, d=other)
+    t.window(100, 50, "palette", d=other)
+    alone = display.Display(t.name)
+    t.window(100, 50, "alone", d=alone)
+    pair = display.Display(t.name)              # 対応するウィンドウがどれもなければ、何枚あっても閉じる
+    t.window(100, 50, "pair1", d=pair)
+    t.window(100, 50, "pair2", d=pair)
+    t.press_menu(22, 15, 16 + 10)
+    eq(doc.get_attributes().map_state, X.IsViewable)
+    for d in (alone, pair):
+        try:
+            d.sync()
+        except error.ConnectionClosedError:
+            continue
+        assert False, "対応するウィンドウのないアプリが閉じていない"
+
+
+@test()
+def restart_without_binary(t):
+    with tempfile.TemporaryDirectory() as tmp:
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+        t.wm_path = os.path.join(tmp, "wm")
+        shutil.copy(WM, t.wm_path)
+        t.start_wm()
+        win = t.window(200, 100, "w", pos=(300, 100))
+        os.unlink(t.wm_path)
+        t.press_menu(22, 15, 16 * 3 + 10)
+        time.sleep(0.7)
+        eq((t.wm.poll(), t.frame(win)), (None, (300, 100, 202, 141)))
+
+
+@test()
+def launch_app(t):
+    t.press_menu(22, 45, 16 * 4 + 10)                   # 時計 (xclock)
+    wait(lambda: any(c.get_wm_class() and c.get_wm_class()[1] == "XClock"
+                     for f in t.root.query_tree().children for c in f.query_tree().children), "xclock が開かない")
+
+
+@test()
+def control_panel_and_display(t):
+    """-display の指定が子にも伝わる。1 つ目の候補がなければ、次の候補を使う"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    with tempfile.TemporaryDirectory() as tmp:
+        app = os.path.join(tmp, "xfce4-settings-manager")
+        os.mkdir(os.path.join(tmp, "gnome-control-center"))     # 同じ名前のディレクトリは起動できない
+        with open(app, "w") as f:
+            f.write(f'#!/bin/sh\necho "$DISPLAY $GDK_BACKEND $WAYLAND_DISPLAY" > {tmp}/out.tmp\n/bin/mv {tmp}/out.tmp {tmp}/out\n')
+        os.chmod(app, 0o755)
+        env = dict(t.env(), PATH=tmp, WAYLAND_DISPLAY="wayland-9")
+        del env["DISPLAY"]
+        t.wm_env = env
+        t.start_wm("-display", t.name)
+        t.press_menu(22, 45, 16 * 5 + 10)
+        wait(lambda: os.path.exists(tmp + "/out"), "コントロールパネルが起動しない")
+        with open(tmp + "/out") as f:
+            eq(f.read().split(), [t.name, "x11"])
+
+
+@test(1, 2)
+def about(t):
+    s = t.s
+    t.press_menu(22, 15, 10)
+    def dialog():
+        return [c for f in t.root.query_tree().children for c in f.query_tree().children
+                if c.get_wm_class() and c.get_wm_class()[1] == "S-x-window"]
+    wait(dialog, "シェル情報が開かない")
+    t.settle(0.3)
+    x, y, w, h = t.frame(dialog()[0])
+    eq((w, h), ((226 + 9) * s, (130 + 27) * s))
+    t.check(x, y, dialog_rects(235, 157))
+    t.click(x + (5 + 200) * s, y + (23 + 116) * s)      # 確認
+    wait(lambda: not dialog(), "「確認」で閉じない")
+
+
+@test()
+def restart_keeps_changed_hints(t):
+    """最大化中にサイズの刻みが変わり、再起動してから元に戻しても、新しい刻みに合わせる"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    win.set_wm_normal_hints(flags=Xutil.PResizeInc | Xutil.PBaseSize, width_inc=30, height_inc=30, base_width=0, base_height=0)
+    t.settle()
+    t.press_menu(22, 15, 16 * 3 + 10)                   # 再起動
+    time.sleep(0.7)
+    x, y, w, h = t.frame(win)
+    time.sleep(0.6)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    g = win.get_geometry()
+    eq((g.width, g.height), (180, 90))
+
+
+@test()
+def restart_and_quit(t):
+    win = t.window(200, 100, "r", pos=(300, 300))
+    pid = t.wm.pid
+    big = t.window(200, 100, "big", pos=(400, 200))
+    big.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=600, max_height=400)
+    t.move(400 + 192, 200 + 131)
+    t.double()
+    eq(t.frame(big), (0, 0, 602, 441))
+    t.press_menu(22, 15, 16 * 3 + 10)                   # 再起動
+    time.sleep(0.7)
+    eq((t.wm.poll(), t.wm.pid), (None, pid))
+    eq(t.frame(win)[:2], (300, 300))
+    eq(t.frame(big), (0, 0, 602, 441))
+    t.move(592, 431)
+    t.double()
+    eq(t.frame(big), (400, 200, 202, 141))              # 広げる前の大きさに戻せる
+    t.press_menu(22, 15, 16 * 4 + 10)                   # 終了
+    eq(t.wm.wait(10), 0)
+    eq(win.query_tree().parent, t.root)
+
+
+@test(1, 2)
 def screenshot(t):
     """見た目を確かめるための画面。SXW_SHOT に保存先を指定したときだけ残す"""
+    if not os.environ.get("SXW_SHOT"):
+        return
     s = t.s
-    t.window(586 * s, 230 * s, "シャーペン A:¥TEXT1.PEN")
-    win = t.window(530 * s, 260 * s, "日本語のタイトル")
-    t.window(220 * s, 60 * s, "確認", fixed=True, dialog=win)
-    t.window(386 * s, 102 * s, "コントロールパネル", fixed=True, pos=(93 * s, 290 * s))
-    if os.environ.get("SXW_SHOT"):
-        t.save(f"{os.environ['SXW_SHOT']}-{s}.png")
+    font = ["-fa", "Noto Sans Mono CJK JP", "-fs", str(9 * s)] if s > 1 else ["-fn", "fixed"]
+    t.run("xterm", *font, "-T", "日本語の端末", "-geometry", "80x16", "-bg", "#deeeee", "-fg", "#030303", "-e",
+          "ls -la /; sleep 99")
+    time.sleep(1.5)
+    t.run("xcalc")
+    time.sleep(1)
+    t.press_menu(22, 15, 10)
+    time.sleep(1)
+    t.move(500 * s, 400 * s)
+    t.press(3)
+    t.settle()
+    t.save(f"{os.environ['SXW_SHOT']}-{s}.png")
+    t.move(0, 0)
+    t.release(3)
 
 
 def main():
