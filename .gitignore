@@ -1,0 +1,9 @@
+/build/
+/captures/
+*.o
+*.class
+*.jar
+*.hds
+*.HDS
+*.xdf
+.DS_Store
