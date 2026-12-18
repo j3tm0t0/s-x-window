@@ -8,6 +8,8 @@ unset CDPATH
 abs() { local d; d=$(cd -P "$(dirname "$1")" && pwd -P) || return 1; echo "$d/$(basename "$1")"; }
 here=$(cd -P "$(dirname "$0")" && pwd -P)
 xeij=$(abs "$1"); hds=$(abs "$2"); mkdir -p "$3"; out=$(abs "$3"); shift 3
+# シンボリックリンクなら実体をたどる
+hds=$(realpath "$hds")
 # 出力する画像が元のディスクイメージを上書きしないように、同じディレクトリへの出力は断る
 [ ! "$out" -ef "$(dirname "$hds")" ] || { echo "出力先は、ディスクイメージとは別のディレクトリにする" >&2; exit 2; }
 scripts=(); for s in "$@"; do p=$(abs "$s"); scripts+=("$p"); done
