@@ -10,7 +10,7 @@ xeij=$(abs "$1"); hds=$(abs "$2"); mkdir -p "$3"; out=$(abs "$3"); shift 3
 scripts=(); for s in "$@"; do scripts+=("$(abs "$s")"); done
 [ -z "${JAVA_HOME:-}" ] || PATH=$JAVA_HOME/bin:$PATH
 javac -version >/dev/null 2>&1 || { echo "JDK が見つからない。JAVA_HOME を設定する" >&2; exit 1; }
-work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); pid=
+work=$(mktemp -d "${TMPDIR:-/tmp}/sxcap.XXXXXX"); work=$(cd "$work" && pwd); pid=
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   rm -rf "$work"
@@ -22,6 +22,8 @@ echo 'Premain-Class: CaptureAgent' > "$work/mf"
 jar cfm "$work/agent.jar" "$work/mf" -C "$work/cls" .
 cp "$xeij"/XEiJ.jar "$xeij"/jSerialComm-*.jar "$work/"; cp -r "$xeij/data" "$work/data"
 cp "$hds" "$work/sx.hds"
+# 先に消しておく。log.txt がシンボリックリンクでも、その先には書かない
+rm -f "$out/log.txt"
 cd "$work"
 java -javaagent:agent.jar="$work/cmd"$'\n'"$out" -Duser.home="$work/home" -Djava.io.tmpdir="$work/tmp" \
   -jar XEiJ.jar -boot=sc0 -si0="$work/sx.hds" -flrinformed=on -usecanvas=off \
