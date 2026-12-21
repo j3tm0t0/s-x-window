@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=S-X-Window
+Comment=Window manager that looks and works like SX-Window on the SHARP X68000
+Comment[ja]=SHARP X68000 の SX-Window の見た目と操作を再現するウィンドウマネージャ
+Exec=s-x-window
+TryExec=s-x-window
+DesktopNames=S-X-Window

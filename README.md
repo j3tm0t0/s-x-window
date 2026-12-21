@@ -6,6 +6,36 @@ SHARP X68000 の GUI「SX-Window」の見た目と操作を再現する、X Wind
 
 外観と操作の仕様は [docs/spec.md](docs/spec.md) にまとめてある。
 
+## インストール
+
+[GitHub Actions](https://github.com/j3tm0t0/s-x-window/actions/workflows/ci.yml) の実行結果のページから、成果物「deb」をダウンロードする。展開すると amd64 用の deb パッケージが出てくるので、次のコマンドでインストールする。
+
+```sh
+sudo apt install ./s-x-window_*.deb
+```
+
+deb パッケージを自分でビルドするときは、次のコマンドを実行する。パッケージは親ディレクトリにできる。
+
+```sh
+sudo apt install build-essential debhelper pkgconf python3 libx11-dev libxext-dev libxrandr-dev
+dpkg-buildpackage -us -uc -b
+```
+
+## 起動
+
+- ログイン画面から: セッションの一覧で「S-X-Window」を選んでログインする。LightDM では起動を確認した。Ubuntu の標準のログイン画面 (GDM) では、まだ確認していない
+- コンソールから: `sudo apt install xinit` で `startx` を入れ、次を実行する
+
+  ```sh
+  startx /etc/X11/Xsession s-x-window
+  ```
+
+- 動いているデスクトップ環境のウィンドウマネージャと入れ替える: 端末から `s-x-window -replace` を実行する。デスクトップ環境が背景を描いているときは、SX-Window の背景と左端のアイコンが隠れる。Xfce では、先に `xfdesktop --quit` を実行すると見える
+
+どの方法でも、X.Org の X サーバー (`xserver-xorg`) が要る。Wayland のセッションでは動かない。
+
+終了するには、左端の SX のロゴを右クリックし、「終了」を選ぶ。オプションと設定ファイルの説明は `man s-x-window` でも読める。
+
 ## ビルド
 
 ```sh

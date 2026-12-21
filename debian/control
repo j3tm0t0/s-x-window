@@ -1,0 +1,22 @@
+Source: s-x-window
+Section: x11
+Priority: optional
+Maintainer: j3tm0t0 <j3tm0t0@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), libx11-dev, libxext-dev, libxrandr-dev, pkgconf, python3
+Standards-Version: 4.7.2
+Homepage: https://github.com/j3tm0t0/s-x-window
+Rules-Requires-Root: no
+
+Package: s-x-window
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Recommends: xserver-xorg | xserver, xterm | x-terminal-emulator
+Suggests: lightdm | x-display-manager, xinit
+Provides: x-window-manager
+Description: window manager that looks and works like SX-Window on the X68000
+ S-X-Window recreates the look and the operation of SX-Window, the GUI of the
+ SHARP X68000, as a window manager for the X Window System.
+ .
+ Frames, menus and icons are drawn at whole-number scales, so they stay
+ readable on high-density displays. It supports EWMH, keyboard operation and
+ long press on touch screens.

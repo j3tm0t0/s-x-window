@@ -1,4 +1,10 @@
 /build/
+/debian/.debhelper/
+/debian/s-x-window/
+/debian/files
+/debian/debhelper-build-stamp
+/debian/*.substvars
+/debian/*.debhelper
 /captures/
 *.o
 *.class
