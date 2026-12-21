@@ -159,14 +159,8 @@ static void add_app(const char *label, const char *const *cmds)
 
 #define CMDS(...) (const char *const[]){__VA_ARGS__, NULL}
 
-static void build_menus(void)
+static void add_default_apps(void)
 {
-    menu_add(&menu_logo, "シェル情報", ACT_ABOUT, NULL);
-    menu_add(&menu_logo, "全クローズ", ACT_CLOSE_ALL, NULL);
-    menu_add(&menu_logo, "", ACT_SEPARATOR, NULL);
-    menu_add(&menu_logo, "再起動", ACT_RESTART, NULL);
-    menu_add(&menu_logo, "終了", ACT_QUIT, NULL);
-
     add_app("文書編集", CMDS("gnome-text-editor --standalone", "mousepad", "gedit", "featherpad", "kate", "xedit"));
     /* ptyxis は、外側のデスクトップで動いていると、そちらにウィンドウを開いてしまう */
     char *term = realpath("/usr/bin/x-terminal-emulator", NULL);
@@ -178,8 +172,26 @@ static void build_menus(void)
     add_app("時計", CMDS("xclock", "gnome-clocks"));
     add_app("コントロールパネル",
             CMDS("XDG_CURRENT_DESKTOP=GNOME gnome-control-center", "xfce4-settings-manager", "lxqt-config"));
+}
+
+static void add_config(Menu *m, const Menu *from)
+{
+    for (int i = 0; i < from->n; i++) menu_add(m, from->item[i].label, from->item[i].act, from->item[i].cmd);
+}
+
+static void build_menus(void)
+{
+    menu_add(&menu_logo, "シェル情報", ACT_ABOUT, NULL);
+    menu_add(&menu_logo, "全クローズ", ACT_CLOSE_ALL, NULL);
+    menu_add(&menu_logo, "", ACT_SEPARATOR, NULL);
+    menu_add(&menu_logo, "再起動", ACT_RESTART, NULL);
+    menu_add(&menu_logo, "終了", ACT_QUIT, NULL);
+
+    if (conf.apps.n) add_config(&menu_machine, &conf.apps);  /* 設定ファイルに項目があれば、それだけを並べる */
+    else add_default_apps();
 
     menu_add(&menu_desktop, "デスクトップの整頓", ACT_ARRANGE, NULL);
+    add_config(&menu_desktop, &conf.desktop);
 }
 
 void desktop_init(void)
@@ -190,10 +202,10 @@ void desktop_init(void)
     XWindowAttributes ra;
     XGetWindowAttributes(dpy, root, &ra);
     trap_errors();
-    XSelectInput(dpy, root, ra.your_event_mask | ButtonPressMask | ButtonReleaseMask);
+    XSelectInput(dpy, root, ra.your_event_mask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask);
     if (untrap_errors()) fputs("s-x-window: ほかのプログラムが背景のクリックを受け取っている\n", stderr);
     XSetWindowAttributes a = {.override_redirect = True, .background_pixmap = None, .cursor = cursor_arrow,
-                              .event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask};
+                              .event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask};
     Rect m = monitor_at(0, 0);
     launcher = XCreateWindow(dpy, root, m.x, m.y, CELL_W * scale, 3 * CELL_H * scale, 0, CopyFromParent, InputOutput,
                              CopyFromParent, CWOverrideRedirect | CWBackPixmap | CWEventMask | CWCursor, &a);
@@ -238,13 +250,28 @@ void desktop_press(const XButtonEvent *e)
     }
 }
 
-void desktop_window_menu(Client *c, int rx, int ry)
+/* キーボードでメニューを開く。0 は SX のロゴ、1 は X68000 本体、2 は背景 */
+void desktop_menu_keys(int which)
+{
+    const Menu *m[] = {&menu_logo, &menu_machine, &menu_desktop};
+    menu_open_keys(m[which], false, 0);
+}
+
+/* 左端のアイコンのあるモニターなら、その右端。それ以外は、モニターの左端 */
+int desktop_launcher_right(Rect m)
+{
+    Rect l = monitor_at(0, 0);
+    return m.x == l.x && m.y == l.y ? l.x + CELL_W * scale : m.x;
+}
+
+void desktop_window_menu(Client *c, int rx, int ry, bool keys)
 {
     menu_clear(&menu_window);
-    if (c->type == FRAME_NORMAL)
+    if (!c->fixed)
         menu_add(&menu_window, c->maximized ? "元の大きさに戻す" : "画面全体に広げる", ACT_MAXIMIZE, NULL);
     menu_add(&menu_window, "閉じる", ACT_CLOSE, NULL);
-    menu_open(&menu_window, rx, ry);
+    if (keys) menu_open_keys(&menu_window, true, 0);
+    else menu_open(&menu_window, rx, ry);
 }
 
 void spawn(const char *cmd)

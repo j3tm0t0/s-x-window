@@ -1,6 +1,7 @@
 /* タイトルバーとサイズ変更ボタンのドラッグ。動かしている間は破線の枠だけを表示する */
 #include "sxw.h"
 #include <X11/extensions/shape.h>
+#include <X11/keysym.h>
 #include <stdlib.h>
 
 #define DASH 4  /* 破線の 1 区切りの長さ (論理ドット) */
@@ -15,9 +16,20 @@ static struct {
     Rect r;           /* 枠全体 */
     Rect from;        /* 押したときの位置と、中身の大きさ。途中でアプリが変えても、ポインタが動いた分だけ動かす */
     int want_w, want_h;  /* 制約を当てはめる前の大きさ */
+    int sx, sy;       /* 動かす辺。-1 は左か上、1 は右か下、0 は動かさない */
     bool moved;
+    unsigned int button;  /* 離したら終わるボタン */
+    bool grab;        /* ポインタをグラブした */
+    bool keys;        /* キーボードで動かしている */
+    int kx, ky;       /* キーで動かした量 */
     Window outline;
 } d;
+
+/* 押しただけで、まだ動かしていない */
+bool drag_still(void)
+{
+    return d.c && !d.moved && !d.keys && (d.part == PART_TITLE);
+}
 
 bool drag_active(void)
 {
@@ -66,21 +78,144 @@ static void show_outline(bool reshape)
     XMapRaised(dpy, d.outline);
 }
 
-void drag_start(Client *c, Part part, int rx, int ry)
+static bool begin(Client *c, Part part, int rx, int ry, int sx, int sy, bool grab)
 {
-    /* 枠を押したときのグラブが、ボタンを離すまで続く。ここで別にグラブすると、すぐ後のクリックがアプリに届かなくなる */
+    /* 枠を押したときは、そのときのグラブがボタンを離すまで続く。別にグラブすると、すぐ後のクリックがアプリに届かなくなる */
+    d.grab = grab;
+    if (grab && XGrabPointer(dpy, root, True, ButtonPressMask | ButtonReleaseMask | ButtonMotionMask, GrabModeAsync,
+                             GrabModeAsync, None, cursor_arrow, CurrentTime) != GrabSuccess)
+        return false;
     Extents e = frame_extents(c);
     d.c = c;
     d.part = part;
     d.rx = rx;
     d.ry = ry;
+    d.sx = sx;
+    d.sy = sy;
     d.r = (Rect){c->x, c->y, e.l + c->w + e.r, e.t + c->h + e.b};
     d.from = (Rect){c->x, c->y, c->w, c->h};
-    d.moved = false;
-    if (part == PART_CLOSE) {
+    d.button = Button1;
+    d.moved = d.keys = false;
+    return true;
+}
+
+void drag_start(Client *c, Part part, int rx, int ry)
+{
+    if (begin(c, part, rx, ry, 1, 1, false) && part == PART_CLOSE) {
         c->close_down = true;
         frame_draw(c);
     }
+}
+
+/* キーボードで動かす。resize が真なら右下の角を動かす */
+void drag_start_keys(Client *c, bool resize)
+{
+    if (d.c || c->fullscreen || c->unmanaged_type || (resize && c->fixed)) return;
+    if (!begin(c, resize ? PART_EDGE : PART_TITLE, 0, 0, 1, 1, true)) return;
+    if (XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync, CurrentTime) != GrabSuccess) {
+        drag_cancel();
+        return;
+    }
+    d.keys = true;
+    d.kx = d.ky = 0;
+    show_outline(true);
+}
+
+/* サイズを変えるときの、中身の幅の下限 */
+static int min_w(const Client *c)
+{
+    const Extents e = frame_extents(c);
+    return c->type == FRAME_NORMAL ? MIN_FRAME_W * scale - e.l - e.r : 0;
+}
+
+/* n の num / den 倍。端数は 0 から遠いほうに丸める */
+static int ratio(int n, int num, int den)
+{
+    const long long v = (long long)abs(n) * num;
+    const int r = (int)((v + den - 1) / den);
+    return n < 0 ? -r : r;
+}
+
+bool drag_key(KeySym k, unsigned int state)
+{
+    if (!d.c || !d.keys) return false;
+    int step = (state & ShiftMask ? 1 : 8) * scale;
+    const XSizeHints *s = &d.c->hints;
+    int sx = step, sy = step;
+    const int kx = d.kx, ky = d.ky;
+    if (d.part == PART_EDGE && s->flags & PResizeInc) {  /* 端末では 1 文字ずつ */
+        if (s->width_inc > sx) sx = s->width_inc;
+        if (s->height_inc > sy) sy = s->height_inc;
+    }
+    switch (k) {
+    case XK_Left: d.kx -= sx; break;
+    case XK_Right: d.kx += sx; break;
+    case XK_Up: d.ky -= sy; break;
+    case XK_Down: d.ky += sy; break;
+    case XK_Return: case XK_KP_Enter: drag_end(d.kx, d.ky); return true;
+    case XK_Escape: drag_cancel(); return true;
+    default: return true;
+    }
+    d.moved = true;
+    const Rect old = d.r;
+    drag_motion(d.kx, d.ky);
+    if (d.part == PART_TITLE) {  /* 画面の端で止まった分を数えると、逆の向きに同じ回数だけ押すまで動かなくなる */
+        d.kx = d.r.x - d.from.x;
+        d.ky = d.r.y - d.from.y;
+        return true;
+    }
+    const int dx = d.kx - kx, dy = d.ky - ky;
+    if (d.r.w == old.w && d.r.h == old.h && s->flags & PAspect && d.from.w > 0 && d.from.h > 0) {
+        /* 縦横比が決まっていると、片方だけを変えても元に戻される。もう片方も同じ割合で変える */
+        if (dx) d.ky += ratio(dx, d.from.h, d.from.w);
+        else d.kx += ratio(dy, d.from.w, d.from.h);
+        drag_motion(d.kx, d.ky);
+    }
+    /* 刻みや縦横比に合わせて元の大きさになったときは、変わるところまで量をためる。
+       最小や最大に達したときはためず、逆の向きのキーですぐに戻れるようにする */
+    int w = d.from.w + d.kx, h = d.from.h + d.ky;
+    const int rw = w, rh = h;
+    client_limit(d.c, min_w(d.c), &w, &h);
+    if (w == rw && h == rh) return true;
+    const Extents e = frame_extents(d.c);
+    const bool stuck = d.r.w == old.w && d.r.h == old.h;
+    d.kx = (stuck ? d.r.w - e.l - e.r : w) - d.from.w;
+    d.ky = (stuck ? d.r.h - e.t - e.b : h) - d.from.h;
+    return true;
+}
+
+/* 自分で枠を描くアプリが、タイトルや縁をドラッグされたときに送ってくる */
+void drag_request(Client *c, long rx, long ry, long dir, long button)
+{
+    static const int sx[8] = {-1, 0, 1, 1, 1, 0, -1, -1}, sy[8] = {-1, -1, -1, 0, 1, 1, 1, 0};
+    if (dir == 11) {
+        if (d.c == c) drag_cancel();
+        return;
+    }
+    if (dir < 0 || dir > 10 || d.c || menu_active() || c->fullscreen || c->unmanaged_type) return;
+    client_raise(c);
+    if (c != active) return;
+    if (dir >= 9) {
+        drag_start_keys(c, dir == 9);
+        return;
+    }
+    if (dir < 8 && c->fixed) return;
+    if (!begin(c, dir == 8 ? PART_TITLE : PART_EDGE, rx, ry, dir == 8 ? 0 : sx[dir], dir == 8 ? 0 : sy[dir], true)) return;
+    /* 届くまでにボタンが離されていれば、ButtonRelease はもう来ない */
+    Window r, w;
+    int x, y, wx, wy;
+    unsigned int mask = 0;
+    XQueryPointer(dpy, root, &r, &w, &x, &y, &wx, &wy, &mask);
+    if (button < Button1 || button > Button3)  /* 知らせてこなければ、押されているものを探す */
+        button = mask & Button1Mask ? Button1 : mask & Button2Mask ? Button2 : Button3;
+    d.button = button;
+    if (!(mask & Button1Mask << (button - Button1))) drag_cancel();
+}
+
+/* ポインターがここを通った。押した位置から離れれば、ドラッグとみなす */
+void drag_passed(int rx, int ry)
+{
+    if (d.c && (abs(rx - d.rx) > SLOP * scale || abs(ry - d.ry) > SLOP * scale)) d.moved = true;
 }
 
 void drag_motion(int rx, int ry)
@@ -98,15 +233,15 @@ void drag_motion(int rx, int ry)
         }
         return;
     }
-    if (!d.moved && abs(rx - d.rx) <= scale && abs(ry - d.ry) <= scale) return;
-    d.moved = true;
+    drag_passed(rx, ry);
+    if (!d.moved) return;
     if (d.part == PART_TITLE) {
         bool reshape = d.r.w != e.l + c->w + e.r || d.r.h != e.t + c->h + e.b;
         d.r.w = e.l + c->w + e.r;
         d.r.h = e.t + c->h + e.b;
         int x = d.from.x + rx - d.rx, y = d.from.y + ry - d.ry;
         /* タイトルバーが画面の外に出て、つかめなくならないようにする */
-        int sw = DisplayWidth(dpy, screen), sh = DisplayHeight(dpy, screen), keep = 16 * scale;
+        int sw = screen_w, sh = screen_h, keep = 16 * scale;
         if (x > sw - keep) x = sw - keep;
         if (x < keep - d.r.w) x = keep - d.r.w;
         if (y > sh - keep) y = sh - keep;
@@ -116,11 +251,11 @@ void drag_motion(int rx, int ry)
         d.r.y = y;
         show_outline(reshape);
     } else {
-        int w = d.from.w + rx - d.rx, h = d.from.h + ry - d.ry;
+        int w = d.from.w + d.sx * (rx - d.rx), h = d.from.h + d.sy * (ry - d.ry);
         d.want_w = w;
         d.want_h = h;
-        client_constrain(c, c->type == FRAME_NORMAL ? MIN_FRAME_W * scale - e.l - e.r : 0, &w, &h);
-        d.r = (Rect){c->x, c->y, e.l + w + e.r, e.t + h + e.b};
+        client_constrain(c, min_w(c), &w, &h);
+        d.r = (Rect){d.sx < 0 ? c->x + c->w - w : c->x, d.sy < 0 ? c->y + c->h - h : c->y, e.l + w + e.r, e.t + h + e.b};
         show_outline(true);
     }
 }
@@ -131,6 +266,9 @@ static Client *finish(void)
     if (d.outline) XDestroyWindow(dpy, d.outline);
     d.outline = None;
     d.c = NULL;
+    if (d.grab) XUngrabPointer(dpy, CurrentTime);
+    if (d.keys) XUngrabKeyboard(dpy, CurrentTime);
+    d.grab = d.keys = false;
     return c;
 }
 
@@ -143,36 +281,50 @@ void drag_end(int rx, int ry)
     if (!d.c) return;
     drag_motion(rx, ry);
     Client *c = finish();
-    Extents e = frame_extents(c);
     if (d.part != PART_SIZE) last = NULL;
     if (d.part == PART_CLOSE) {
         bool close = c->close_down;
         c->close_down = false;
         frame_draw(c);
-        if (close) client_close(c);
+        if (close) client_close(c, last_time);
         return;
     }
     if (d.moved) {
+        bool was = c->maximized;
         /* ドラッグの間に、アプリが大きさやヒントを変えていることがある */
         int w = c->w, h = c->h;
-        if (d.part == PART_SIZE) {
+        if (d.part != PART_TITLE) {
             w = d.want_w;  /* 制約を 2 回当てはめると、丸めで破線とずれる */
             h = d.want_h;
-            client_constrain(c, c->type == FRAME_NORMAL ? MIN_FRAME_W * scale - e.l - e.r : 0, &w, &h);
+            client_constrain(c, min_w(c), &w, &h);
         }
         if (w != c->w || h != c->h) c->maximized = false;  /* 動かしただけなら、元の大きさに戻せるようにしておく */
         client_place(c, d.r.x, d.r.y, w, h);
         client_keep_reachable(c);  /* モニターのすき間に置かれたとき */
+        if (was && !c->maximized) ewmh_state(c);
         last = NULL;
     } else if (d.part == PART_SIZE) {
         if (last == c && (uint32_t)(last_time - last_click) < 500) {
             last = NULL;
-            client_toggle_maximize(c);
+            client_set_maximized(c, !c->maximized);
         } else {
             last = c;
             last_click = last_time;
         }
     }
+}
+
+/* ポインターが動いた。キーボードで動かしている間は関係ない */
+void drag_pointer(int rx, int ry)
+{
+    if (!d.keys) drag_motion(rx, ry);
+}
+
+void drag_release(unsigned int button, int rx, int ry)
+{
+    if (!d.c) return;
+    if (d.keys && button == Button1) drag_end(d.kx, d.ky);  /* キーボードで動かしている間のクリックは、Enter と同じ */
+    else if (!d.keys && button == d.button) drag_end(rx, ry);
 }
 
 void drag_cancel(void)
@@ -194,7 +346,7 @@ void drag_refresh(Client *c)
    そのときも取り消す */
 void drag_check(void)
 {
-    if (d.c && d.c != active && (d.part == PART_CLOSE || client_blocked(d.c))) drag_cancel();
+    if (d.c && ((d.part == PART_CLOSE && d.c != active) || client_blocked(d.c))) drag_cancel();
 }
 
 /* サイズ変更ボタン以外を押した。前後のクリックをダブルクリックとみなさない */

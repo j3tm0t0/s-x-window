@@ -1,8 +1,11 @@
 /* 5 色の Canvas への描画と、整数倍に拡大した転送 */
 #include "sxw.h"
+#include <errno.h>
+#include <iconv.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 struct glyph {
     uint16_t code;
@@ -14,10 +17,17 @@ struct glyph {
 unsigned long pixel[NCOLORS];
 Cursor cursor_arrow;
 
-static const uint8_t rgb[NCOLORS][3] = {
+static uint8_t rgb[NCOLORS][3] = {
     [K] = {0x03, 0x03, 0x03}, [D] = {0x75, 0x7c, 0x7c}, [L] = {0xaa, 0xb9, 0xb9},
     [W] = {0xde, 0xee, 0xee}, [G] = {0x03, 0xee, 0x03},
 };
+
+void draw_color(int i, int r, int g, int b)
+{
+    rgb[i][0] = r;
+    rgb[i][1] = g;
+    rgb[i][2] = b;
+}
 
 static XColor xcolor(enum color c)
 {
@@ -81,15 +91,101 @@ static uint32_t next_char(const char **s)
     return u;
 }
 
-static const struct glyph *glyph(uint32_t u)
+static int by_code(const void *a, const void *b)
 {
-    size_t lo = 0, hi = sizeof font12 / sizeof *font12;
+    return ((const struct glyph *)a)->code - ((const struct glyph *)b)->code;
+}
+
+static struct glyph *extra;  /* 設定ファイルで指定したフォント。内蔵のものより先に探す */
+static int nextra;
+
+static uint16_t to_unicode(iconv_t cd, unsigned int code)
+{
+    if (cd == (iconv_t)-1) return code >= 0xa1 && code <= 0xdf ? code - 0xa1 + 0xff61 : code;
+    char in[2] = {code >> 8 | 0x80, code | 0x80}, *p = in;
+    unsigned char out[4];
+    char *q = (char *)out;
+    size_t ni = 2, no = sizeof out;
+    if (iconv(cd, &p, &ni, &q, &no) == (size_t)-1 || no) return 0;
+    return out[0] || out[1] ? 0 : out[2] << 8 | out[3];
+}
+
+/* BDF を読み、内蔵のフォントより優先して使う。失敗したら理由を返す */
+const char *font_load(const char *path)
+{
+    FILE *f = fopen(path, "re");
+    if (!f) return strerror(errno);
+    enum { UNICODE, LATIN1, KANA, KANJI } set = LATIN1;
+    iconv_t cd = (iconv_t)-1;
+    char line[1024], name[64];
+    int ascent = 10, code = -1, w = 0, bw = 0, bh = 0, bx = 0, by = 0, row = -1, added = 0, fw, fh, fx, fy;
+    struct glyph g = {0};
+    const char *why = NULL;
+    while (!why && fgets(line, sizeof line, f)) {
+        unsigned int bits;
+        if (row >= 0 && row < bh && sscanf(line, "%x", &bits) == 1) {
+            int y = ascent - by - bh + row++;
+            if (bw <= 8) bits <<= 8;
+            if (y >= 0 && y < 12 && bx > -16 && bx < 16) g.row[y] = bx < 0 ? bits << -bx : bits >> bx;
+        } else if (sscanf(line, "FONTBOUNDINGBOX %d %d %d %d", &fw, &fh, &fx, &fy) == 4) {
+            ascent = fh + fy;
+            if (fh > 12 || fw > 16) why = "高さ 12、幅 16 ドットまでのフォントしか使えない";
+        } else if (sscanf(line, "FONT_ASCENT %d", &ascent) == 1) {
+        } else if (sscanf(line, "CHARSET_REGISTRY \"%63[^\"]", name) == 1) {
+            if (!strncasecmp(name, "ISO10646", 8)) set = UNICODE;
+            else if (!strncasecmp(name, "ISO8859", 7)) set = LATIN1;
+            else if (!strncasecmp(name, "JISX0201", 8)) set = KANA;
+            else if (!strncasecmp(name, "JISX0208", 8)) set = KANJI;
+            else why = "文字集合が ISO10646、ISO8859、JISX0201、JISX0208 のどれでもない";
+            if (set == KANJI && cd == (iconv_t)-1 && (cd = iconv_open("UTF-32BE", "EUC-JP")) == (iconv_t)-1)
+                why = "JISX0208 を変換できない";
+        } else if (sscanf(line, "ENCODING %d", &code) == 1) {
+            g = (struct glyph){0};
+            w = bw = bh = bx = by = 0;
+            row = -1;
+        } else if (sscanf(line, "DWIDTH %d", &w) == 1) {
+        } else if (sscanf(line, "BBX %d %d %d %d", &bw, &bh, &bx, &by) == 4) {
+        } else if (!strncmp(line, "BITMAP", 6)) {
+            row = 0;
+        } else if (!strncmp(line, "ENDCHAR", 7) && code >= 0 && code <= 0xffff) {
+            row = -1;
+            g.code = set == UNICODE || set == LATIN1 ? code : to_unicode(cd, code);
+            if (w < 1) w = bw;
+            g.w = w < 0 ? 0 : w > 16 ? 16 : w;
+            if (g.code < 0x20) continue;
+            if (nextra % 256 == 0) {
+                struct glyph *p = realloc(extra, (nextra + 256) * sizeof *p);
+                if (!p) break;
+                extra = p;
+            }
+            extra[nextra++] = g;
+            added++;
+        }
+    }
+    fclose(f);
+    if (cd != (iconv_t)-1) iconv_close(cd);
+    if (why) nextra -= added;  /* 読めないフォントは、途中までの文字も使わない */
+    if (nextra) qsort(extra, nextra, sizeof *extra, by_code);
+    return why ? why : added ? NULL : "文字が入っていない";
+}
+
+static const struct glyph *search(const struct glyph *t, size_t n, uint32_t u)
+{
+    size_t lo = 0, hi = n;
     while (lo < hi) {
         size_t m = (lo + hi) / 2;
-        if (font12[m].code == u) return &font12[m];
-        if (font12[m].code < u) lo = m + 1;
+        if (t[m].code == u) return &t[m];
+        if (t[m].code < u) lo = m + 1;
         else hi = m;
     }
+    return NULL;
+}
+
+static const struct glyph *glyph(uint32_t u)
+{
+    const struct glyph *g = search(extra, nextra, u);
+    if (!g) g = search(font12, sizeof font12 / sizeof *font12, u);
+    if (g) return g;
     /* 幅のない文字 (結合文字、異体字の指定など) は描かない */
     if (u < 0x20 || (u >= 0x300 && u < 0x370) || (u >= 0x200b && u <= 0x200f) || (u >= 0xfe00 && u <= 0xfe0f) ||
         u == 0xfeff || u == 0x3099 || u == 0x309a)

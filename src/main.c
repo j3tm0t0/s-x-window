@@ -18,21 +18,19 @@
 
 Display *dpy;
 Window root, no_focus;
-int screen, scale = 1;
+int screen, scale = 1, screen_w, screen_h;
 Client *clients, *active;
 Time last_time = CurrentTime;
 static Time owned_since;  /* WM_Sn の持ち主になった時刻 */
 
-Atom WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, UTF8_STRING, _NET_WM_NAME, _NET_WM_WINDOW_TYPE,
-    _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_UTILITY,
-    _NET_WM_WINDOW_TYPE_TOOLBAR, _NET_WM_WINDOW_TYPE_MENU,
-    _NET_WM_WINDOW_TYPE_DIALOG, _NET_WM_WINDOW_TYPE_DOCK, _NET_WM_WINDOW_TYPE_DESKTOP, _NET_WM_WINDOW_TYPE_SPLASH,
-    _NET_WM_WINDOW_TYPE_NOTIFICATION, _MOTIF_WM_HINTS, _NET_FRAME_EXTENTS, _SXW_SAVED;
+#define X(n) Atom n;
+ATOMS(X)
+#undef X
 
 static Rect *monitors;
 static int nmonitors, rr_event, shape_event = -1000;
 static Window selection_owner;
-static bool running = true, restarting;
+static bool running = true, restarting, fit_scale;  /* fit_scale: 倍率の指定がなく、画面に合わせる */
 
 /* ---- X のエラー ---- */
 
@@ -83,6 +81,8 @@ static int on_other_wm(Display *dp, XErrorEvent *e)
 
 static void read_monitors(void)
 {
+    screen_w = DisplayWidth(dpy, screen);
+    screen_h = DisplayHeight(dpy, screen);
     int n = 0;
     XRRMonitorInfo *m = XRRGetMonitors(dpy, root, True, &n);
     free(monitors);
@@ -125,8 +125,7 @@ bool monitor_shows(int x, int y, int w, int keep)
 static int auto_scale(void)
 {
     int s = 1, width = DisplayWidth(dpy, screen);
-    const char *v = XGetDefault(dpy, "Xft", "dpi");
-    double dpi = v ? atof(v) : 0;
+    double dpi = xft_dpi();
     /* デスクトップ環境は、高精細の画面でも 96 を入れておくことがある。96 より大きいときだけ従う */
     if (dpi > 96 && dpi <= 960) {
         s = (int)(dpi / 96 + 0.5);
@@ -152,14 +151,9 @@ static int auto_scale(void)
 
 static void intern_atoms(void)
 {
-#define A(n) n = XInternAtom(dpy, #n, False)
-    A(WM_PROTOCOLS); A(WM_DELETE_WINDOW); A(WM_TAKE_FOCUS); A(WM_STATE); A(UTF8_STRING); A(_NET_WM_NAME);
-    A(_NET_WM_WINDOW_TYPE); A(_NET_WM_WINDOW_TYPE_DIALOG); A(_NET_WM_WINDOW_TYPE_DOCK);
-    A(_NET_WM_WINDOW_TYPE_DESKTOP); A(_NET_WM_WINDOW_TYPE_SPLASH); A(_NET_WM_WINDOW_TYPE_NOTIFICATION);
-    A(_NET_WM_STATE); A(_NET_WM_STATE_MODAL); A(_NET_WM_WINDOW_TYPE_NORMAL); A(_NET_WM_WINDOW_TYPE_UTILITY);
-    A(_NET_WM_WINDOW_TYPE_TOOLBAR); A(_NET_WM_WINDOW_TYPE_MENU);
-    A(_MOTIF_WM_HINTS); A(_NET_FRAME_EXTENTS); A(_SXW_SAVED);
-#undef A
+#define X(n) n = XInternAtom(dpy, #n, False);
+    ATOMS(X)
+#undef X
 }
 
 static Bool is_time(Display *dp, XEvent *e, XPointer w)
@@ -263,6 +257,63 @@ void window_menu_gone(const Client *c)
     menu_close();
 }
 
+void window_menu(Client *c, int rx, int ry, bool keys)
+{
+    menu_client = c->win;
+    desktop_window_menu(c, rx, ry, keys);
+}
+
+void restart(void)
+{
+    restarting = true;
+    running = false;
+}
+
+/* 左ボタン (タッチでは指) の長押し。動かさずに HOLD_MS たったら、右クリックと同じメニューを開く */
+#define HOLD_MS 600
+static struct {
+    Window frame;       /* 枠。左端のアイコンと背景では None */
+    XButtonEvent e;
+    long long until;    /* 0 なら待っていない */
+} hold;
+
+static void hold_start(const XButtonEvent *e, Window frame)
+{
+    hold.frame = frame;
+    hold.e = *e;
+    hold.until = now_ms() + HOLD_MS;
+}
+
+static void hold_motion(int rx, int ry)
+{
+    if (abs(rx - hold.e.x_root) > SLOP * scale || abs(ry - hold.e.y_root) > SLOP * scale) hold.until = 0;
+}
+
+static int hold_timeout(void)
+{
+    if (!hold.until) return -1;
+    long long t = hold.until - now_ms();
+    return t > 0 ? (int)t : 0;
+}
+
+static void hold_tick(void)
+{
+    if (!hold.until || now_ms() < hold.until) return;
+    hold.until = 0;
+    if (menu_active()) return;
+    if (hold.frame) {
+        Client *c = client_by_window(hold.frame);
+        if (!c || c != active || (drag_active() && !drag_still())) return;
+        drag_cancel();
+        window_menu(c, hold.e.x_root, hold.e.y_root, false);
+    } else if (!drag_active()) {  /* 押している間に、キーで移動やサイズ変更を始めることがある */
+        hold.e.button = Button3;
+        menu_client = None;
+        desktop_press(&hold.e);
+    }
+    if (menu_active()) menu_hold();
+}
+
 static void run_item(const MenuItem *it)
 {
     Client *c = menu_client ? client_by_window(menu_client) : NULL;
@@ -279,19 +330,20 @@ static void run_item(const MenuItem *it)
         break;
     }
     case ACT_CLOSE_ALL: client_close_all(); break;
-    case ACT_RESTART: restarting = true; running = false; break;
+    case ACT_RESTART: restart(); break;
     case ACT_QUIT: running = false; break;
     case ACT_ARRANGE: client_arrange(); break;
-    case ACT_MAXIMIZE: if (c) client_toggle_maximize(c); break;
-    case ACT_CLOSE: if (c) client_close(c); break;
-    case ACT_SEPARATOR: case ACT_DISABLED: break;
+    case ACT_MAXIMIZE: if (c) client_set_maximized(c, !c->maximized); break;
+    case ACT_CLOSE: if (c) client_close(c, last_time); break;
+    case ACT_SEPARATOR: case ACT_DISABLED: case ACT_WINDOW: break;
     }
 }
 
 static void on_button_press(XButtonEvent *e)
 {
+    hold.until = 0;
     if (menu_active()) {
-        if (e->button <= Button3) menu_press(e->button, e->x_root, e->y_root);
+        if (e->button <= Button5) menu_press(e->button, e->x_root, e->y_root);
         return;
     }
     if (drag_active()) {
@@ -301,6 +353,7 @@ static void on_button_press(XButtonEvent *e)
     if (e->window == launcher || e->window == root) {
         menu_client = None;
         desktop_press(e);
+        if (e->button == Button1 && !e->subwindow) hold_start(e, None);
         return;
     }
     Client *c = client_by_window(e->window);
@@ -320,8 +373,7 @@ static void on_button_press(XButtonEvent *e)
     if (e->button == Button3 && !e->subwindow) {  /* アプリが受け取らないボタンは、枠まで届く */
         client_raise(c);
         if (c != active) return;
-        menu_client = c->win;
-        desktop_window_menu(c, e->x_root, e->y_root);
+        window_menu(c, e->x_root, e->y_root, false);
         return;
     }
     if (e->button != Button1) return;
@@ -330,6 +382,7 @@ static void on_button_press(XButtonEvent *e)
     if (c != active) return;  /* モーダルなウィンドウが代わりに前に出た */
     Part part = frame_part(c, e->x, e->y);
     if (part == PART_CLOSE && !was_active) part = PART_TITLE;  /* ボタンはアクティブのときだけ出ている */
+    if (!e->subwindow && (part == PART_TITLE || part == PART_NONE)) hold_start(e, c->frame);
     if (part != PART_NONE) drag_start(c, part, e->x_root, e->y_root);
 }
 
@@ -395,15 +448,20 @@ static void screen_changed(XEvent *e)
 {
     XRRUpdateConfiguration(e);
     read_monitors();
+    menu_close();  /* 画面の外に残ると、閉じるまで何も操作できない */
+    keys_menu_closed(NULL);
     desktop_place();
     client_screen_changed();
+    ewmh_geometry();
+    /* 外部モニターなどで倍率が変わるときは、起動し直して描き直す */
+    if (fit_scale && auto_scale() != scale) restart();
 }
 
 static void handle(XEvent *e)
 {
     Client *c;
     note_time(e);
-    if (e->type == rr_event + RRScreenChangeNotify) {
+    if (e->type == rr_event + RRScreenChangeNotify || e->type == rr_event + RRNotify) {
         screen_changed(e);
         return;
     }
@@ -482,13 +540,15 @@ static void handle(XEvent *e)
         break;
     case ButtonPress: on_button_press(&e->xbutton); break;
     case ButtonRelease:
+        hold.until = 0;
         if (menu_active()) {
             if (e->xbutton.button > Button3) break;
             const MenuItem *it = menu_release(e->xbutton.button, e->xbutton.x_root, e->xbutton.y_root);
+            if (!menu_active() && keys_menu_closed(it)) break;
             if (it) run_item(it);
             break;
         }
-        if (e->xbutton.button == Button1) drag_end(e->xbutton.x_root, e->xbutton.y_root);
+        drag_release(e->xbutton.button, e->xbutton.x_root, e->xbutton.y_root);
         break;
     case MotionNotify:
         /* 続けて届いた移動はまとめる。間に別のイベントがあれば、追い越さない */
@@ -496,15 +556,32 @@ static void handle(XEvent *e)
             XEvent next;
             XPeekEvent(dpy, &next);
             if (next.type != MotionNotify) break;
+            /* 途中で離れたことも見落とさない */
+            hold_motion(e->xmotion.x_root, e->xmotion.y_root);
+            drag_passed(e->xmotion.x_root, e->xmotion.y_root);
+            menu_passed(e->xmotion.x_root, e->xmotion.y_root);
             XNextEvent(dpy, e);
             note_time(e);
         }
+        hold_motion(e->xmotion.x_root, e->xmotion.y_root);
         if (menu_active()) menu_motion(e->xmotion.x_root, e->xmotion.y_root);
-        else drag_motion(e->xmotion.x_root, e->xmotion.y_root);
+        else drag_pointer(e->xmotion.x_root, e->xmotion.y_root);
         break;
-    case MappingNotify: XRefreshKeyboardMapping(&e->xmapping); break;
+    case ClientMessage: ewmh_message(&e->xclient); break;
+    case KeyPress: {
+        if (!menu_active()) menu_client = None;  /* 前に開いた枠のメニューの対象を残さない */
+        const MenuItem *it = keys_press(&e->xkey);
+        if (it) run_item(it);
+        break;
+    }
+    case KeyRelease: keys_release(&e->xkey); break;
+    case MappingNotify:
+        XRefreshKeyboardMapping(&e->xmapping);
+        if (e->xmapping.request != MappingPointer) keys_grab();
+        break;
     case SelectionRequest: on_selection_request(&e->xselectionrequest); break;
     case SelectionClear:
+        if (xsettings_lost(e->xselectionclear.window)) break;
         if (e->xselectionclear.window == selection_owner) running = false;  /* 置き換えられた */
         break;
     }
@@ -512,7 +589,7 @@ static void handle(XEvent *e)
 
 static void usage(FILE *f)
 {
-    fputs("使い方: s-x-window [-display 名前] [-scale 倍率] [-replace] [-version]\n", f);
+    fputs("使い方: s-x-window [-display 名前] [-scale 倍率] [-config ファイル] [-replace] [-version]\n", f);
 }
 
 int main(int argc, char **argv)
@@ -520,6 +597,7 @@ int main(int argc, char **argv)
     const char *display = NULL;
     bool replace = false, about = false;
     int want_scale = 0;
+    const char *config = getenv("SXW_CONFIG");
     setlocale(LC_ALL, "");
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -532,7 +610,10 @@ int main(int argc, char **argv)
                 return 2;
             }
         } else if (!strcmp(a, "-replace")) replace = true;
-        else if (!strcmp(a, "-about")) about = true;  /* メニューの「シェル情報」から使う */
+        else if (!strcmp(a, "-config") && i + 1 < argc) {
+            config = argv[++i];
+            setenv("SXW_CONFIG", config, 1);
+        } else if (!strcmp(a, "-about")) about = true;  /* メニューの「シェル情報」から使う */
         else if (!strcmp(a, "-version")) return puts("s-x-window " VERSION), 0;
         else if (!strcmp(a, "-help")) return usage(stdout), 0;
         else return usage(stderr), 2;
@@ -550,6 +631,10 @@ int main(int argc, char **argv)
     root = DefaultRootWindow(dpy);
     XSetErrorHandler(on_error);
     intern_atoms();
+    keys_defaults();
+    config_load(config);
+    if (!want_scale) want_scale = conf.scale;
+    fit_scale = !want_scale;
     scale = want_scale ? want_scale : auto_scale();
     if (about) {
         draw_init();
@@ -588,7 +673,9 @@ int main(int argc, char **argv)
     int rr_error;
     int shape_error;
     if (!XShapeQueryExtension(dpy, &shape_event, &shape_error)) shape_event = -1000;
-    if (XRRQueryExtension(dpy, &rr_event, &rr_error)) XRRSelectInput(dpy, root, RRScreenChangeNotifyMask);
+    /* 主なモニターの切り替えなど、全体の大きさが変わらないものは RRNotify だけが届く */
+    if (XRRQueryExtension(dpy, &rr_event, &rr_error))
+        XRRSelectInput(dpy, root, RRScreenChangeNotifyMask | RRCrtcChangeNotifyMask | RROutputChangeNotifyMask);
     else rr_event = -1000;
     read_monitors();
     draw_init();
@@ -599,7 +686,13 @@ int main(int argc, char **argv)
     XSelectInput(dpy, no_focus, FocusChangeMask);
     XMapWindow(dpy, no_focus);
     desktop_init();
+    ewmh_init(selection_owner);
+    keys_grab();
+    xsettings_init();
     manage_existing();
+    if (!getenv("SXW_RESTARTED"))
+        for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
+    unsetenv("SXW_RESTARTED");
 
     struct pollfd fds[2] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN}};
     while (running) {
@@ -610,8 +703,11 @@ int main(int argc, char **argv)
             handle(&e);
         }
         if (!running) break;
-        if (poll(fds, 2, XPending(dpy) ? 0 : menu_timeout()) < 0 && errno != EINTR) break;
+        int t = menu_timeout(), h = hold_timeout();
+        if (t < 0 || (h >= 0 && h < t)) t = h;
+        if (poll(fds, 2, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
         menu_tick();
+        hold_tick();
         struct signalfd_siginfo si;
         while (read(sfd, &si, sizeof si) == sizeof si) {
             if (si.ssi_signo == SIGCHLD) while (waitpid(-1, NULL, WNOHANG) > 0);
@@ -630,6 +726,9 @@ int main(int argc, char **argv)
     }
     client_release_all(restarting);
     desktop_tini();
+    ewmh_tini();
+    xsettings_tini();
+    XUngrabKey(dpy, AnyKey, AnyModifier, root);
     XSelectInput(dpy, root, NoEventMask);
     XDestroyWindow(dpy, selection_owner);  /* 次のウィンドウマネージャは、これが消えるのを待っている */
     XSync(dpy, False);
@@ -641,6 +740,7 @@ int main(int argc, char **argv)
     XCloseDisplay(dpy);
     if (restarting) {
         sigprocmask(SIG_UNBLOCK, &set, NULL);
+        setenv("SXW_RESTARTED", "1", 1);
         execvp(self, argv);
         execv("/proc/self/exe", argv);  /* 実行ファイルが消されていても、いま動いているものを使える */
         perror("s-x-window");

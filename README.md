@@ -17,8 +17,49 @@ build/s-x-window            # X のセッションの中で起動する
 | オプション | 意味 |
 | --- | --- |
 | `-scale 倍率` | 枠と文字を拡大する倍率 (1–8)。省くと、`Xft.dpi` が 96 より大きければその値から、そうでなければ画面の ppi から決める。Surface Go 2 (1920×1280、約 220 ppi) では 2 になる |
+| `-config ファイル` | 設定ファイル。省くと `~/.config/s-x-window/config` を読む |
 | `-replace` | 動いているウィンドウマネージャと入れ替わる |
 | `-display 名前` | 接続する X サーバー |
+
+## 設定ファイル
+
+`~/.config/s-x-window/config` に、設定を 1 行に 1 つずつ書く。省略した項目には既定値が使われる。`#` で始まる行は読み飛ばす。設定の変更は、SX のロゴを右クリックし、メニューから「再起動」を選ぶと反映される。誤りのある行は、行番号と理由を標準エラー出力に表示して読み飛ばす。
+
+```
+# 拡大の倍率 (1–8)。auto なら画面に合わせる
+scale auto
+
+# 色。black (線と文字)、dark、light (面)、white (明るい縁)、green (ロゴ)
+color light #aab9b9
+
+# 高さ 12 ドット以下の BDF フォント。内蔵の東雲フォントより優先して使う。複数指定できる
+font ~/fonts/my12.bdf
+
+# X68000 本体のメニュー。1 つでも指定すると、既定の項目は出さず、指定した項目だけを並べる。- は区切り線
+menu apps "端末" x-terminal-emulator
+menu apps -
+menu apps "ブラウザ" firefox
+
+# 背景のメニューの末尾に追加する項目
+menu desktop "画面を保存" xfce4-screenshooter
+
+# 起動したときに実行するコマンド。「再起動」では実行しない
+startup nm-applet
+
+# キーの割り当て。修飾キーは Shift、Ctrl、Alt、Super
+bind Super+t exec x-terminal-emulator
+bind Alt+F4 none
+
+# 最大化するとき、左端のアイコンを避ける
+maximize-beside-icons yes
+
+# 倍率をアプリに知らせない
+announce-scale no
+```
+
+倍率が 2 以上のときは、s-x-window がアプリに倍率を知らせるため、テーマやフォントを設定するプログラム (xfsettingsd など) を後から起動しても動かないことがある。そのときは `announce-scale no` を指定する。
+
+`bind` に書ける操作: `next`、`prev` (ウィンドウの切り替え)、`raise-last`、`lower-first` (左端のアイコンの左右の矢印と同じ)、`close`、`maximize`、`fullscreen`、`move`、`resize`、`window-menu`、`system-menu`、`apps-menu`、`desktop-menu`、`exec コマンド`、`none`。既定の割り当ては[仕様書](docs/spec.md#キーボード)にある。
 
 ## 試験
 
