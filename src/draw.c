@@ -1,0 +1,187 @@
+/* 5 色の Canvas への描画と、整数倍に拡大した転送 */
+#include "sxw.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct glyph {
+    uint16_t code;
+    uint8_t w;
+    uint16_t row[12];  /* 左端が最上位ビット */
+};
+#include "font12.inc"
+
+unsigned long pixel[NCOLORS];
+Cursor cursor_arrow;
+
+static const uint8_t rgb[NCOLORS][3] = {
+    [K] = {0x03, 0x03, 0x03}, [D] = {0x75, 0x7c, 0x7c}, [L] = {0xaa, 0xb9, 0xb9},
+    [W] = {0xde, 0xee, 0xee}, [G] = {0x03, 0xee, 0x03},
+};
+
+static XColor xcolor(enum color c)
+{
+    return (XColor){.red = rgb[c][0] * 257, .green = rgb[c][1] * 257, .blue = rgb[c][2] * 257,
+                    .flags = DoRed | DoGreen | DoBlue};
+}
+
+Canvas canvas_new(int w, int h, enum color c)
+{
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    Canvas v = {w, h, malloc((size_t)w * h)};
+    if (!v.p) {
+        perror("s-x-window");
+        exit(1);
+    }
+    memset(v.p, c, (size_t)w * h);
+    return v;
+}
+
+void canvas_free(Canvas *c)
+{
+    free(c->p);
+    c->p = NULL;
+}
+
+void dot(Canvas *c, int x, int y, enum color col)
+{
+    if (x >= 0 && y >= 0 && x < c->w && y < c->h) c->p[y * c->w + x] = col;
+}
+
+void fill(Canvas *c, int x0, int y0, int x1, int y1, enum color col)
+{
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) dot(c, x, y, col);
+}
+
+/* UTF-8 を 1 文字読む。壊れた列は 1 バイトずつ U+FFFD にする */
+static uint32_t next_char(const char **s)
+{
+    const unsigned char *p = (const unsigned char *)*s;
+    uint32_t u = *p;
+    int n = 0;
+    if (u >= 0xf0 && u < 0xf8) u &= 7, n = 3;
+    else if (u >= 0xe0 && u < 0xf0) u &= 15, n = 2;
+    else if (u >= 0xc0 && u < 0xe0) u &= 31, n = 1;
+    else if (u >= 0x80) u = 0xfffd;
+    for (int i = 1; i <= n; i++) {
+        if ((p[i] & 0xc0) != 0x80) {
+            *s += 1;
+            return 0xfffd;
+        }
+        u = u << 6 | (p[i] & 0x3f);
+    }
+    static const uint32_t least[] = {0, 0x80, 0x800, 0x10000};
+    if (u < least[n] || u > 0x10ffff || (u >= 0xd800 && u < 0xe000)) {  /* 短く書けるものを長く書いた列など */
+        *s += 1;
+        return 0xfffd;
+    }
+    *s += n + 1;
+    return u;
+}
+
+static const struct glyph *glyph(uint32_t u)
+{
+    size_t lo = 0, hi = sizeof font12 / sizeof *font12;
+    while (lo < hi) {
+        size_t m = (lo + hi) / 2;
+        if (font12[m].code == u) return &font12[m];
+        if (font12[m].code < u) lo = m + 1;
+        else hi = m;
+    }
+    /* 幅のない文字 (結合文字、異体字の指定など) は描かない */
+    if (u < 0x20 || (u >= 0x300 && u < 0x370) || (u >= 0x200b && u <= 0x200f) || (u >= 0xfe00 && u <= 0xfe0f) ||
+        u == 0xfeff || u == 0x3099 || u == 0x309a)
+        return NULL;
+    return glyph(0x3013);  /* 〓 */
+}
+
+int text_width(const char *s)
+{
+    int w = 0;
+    while (s && *s) {
+        const struct glyph *g = glyph(next_char(&s));
+        if (g) w += g->w;
+    }
+    return w;
+}
+
+void text(Canvas *c, int x, int y, int max_w, const char *s, enum color col)
+{
+    int end = x + max_w;
+    while (s && *s) {
+        const struct glyph *g = glyph(next_char(&s));
+        if (!g) continue;
+        if (x + g->w > end) break;
+        for (int j = 0; j < 12; j++)
+            for (int i = 0; i < g->w; i++)
+                if (g->row[j] & 0x8000 >> i) dot(c, x + i, y + j, col);
+        x += g->w;
+    }
+}
+
+/* Canvas を scale 倍して転送する。pad は、ウィンドウの幅が scale で割り切れないときの余りの画素数。
+   左から 5 列目 (タイトルバーの無地の部分) を広げて吸収する。 */
+void blit(const Canvas *c, Drawable d, int px, int py, int pad)
+{
+    static GC gc;
+    if (!gc) gc = XCreateGC(dpy, root, 0, NULL);
+    int w = c->w * scale + pad;
+    XImage *im = XCreateImage(dpy, DefaultVisual(dpy, screen), DefaultDepth(dpy, screen), ZPixmap, 0, NULL, w,
+                              c->h * scale, 32, 0);
+    if (!im || !(im->data = malloc((size_t)im->bytes_per_line * im->height))) {
+        if (im) XDestroyImage(im);
+        return;
+    }
+    int wide = c->w > 4 ? 4 : c->w - 1;
+    for (int y = 0; y < c->h; y++) {
+        for (int x = 0, X = 0; x < c->w; x++)
+            for (int n = scale + (x == wide ? pad : 0); n > 0; n--)
+                XPutPixel(im, X++, y * scale, pixel[c->p[y * c->w + x]]);
+        for (int n = 1; n < scale; n++)
+            memcpy(im->data + (size_t)im->bytes_per_line * (y * scale + n),
+                   im->data + (size_t)im->bytes_per_line * (y * scale), im->bytes_per_line);
+    }
+    XPutImage(dpy, d, gc, im, 0, 0, px, py, w, c->h * scale);
+    XDestroyImage(im);
+}
+
+static const char *const arrow[] = {
+    "#...........", "##..........", "#o#.........", "#oo#........", "#ooo#.......", "#oooo#......",
+    "#ooooo#.....", "#oooooo#....", "#ooooooo#...", "#oooooooo#..", "#ooooooooo#.", "#ooo########",
+    "#oo#........", "#o#.........", "##..........", "#...........",
+};
+
+static Cursor make_cursor(void)
+{
+    int w = 12 * scale, h = 16 * scale;
+    Pixmap src = XCreatePixmap(dpy, root, w, h, 1), mask = XCreatePixmap(dpy, root, w, h, 1);
+    GC gc = XCreateGC(dpy, src, 0, NULL);
+    XFillRectangle(dpy, src, gc, 0, 0, w, h);
+    XFillRectangle(dpy, mask, gc, 0, 0, w, h);
+    XSetForeground(dpy, gc, 1);
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 12; x++) {
+            if (arrow[y][x] == '.') continue;
+            XFillRectangle(dpy, mask, gc, x * scale, y * scale, scale, scale);
+            if (arrow[y][x] == 'o') XFillRectangle(dpy, src, gc, x * scale, y * scale, scale, scale);
+        }
+    XColor fg = xcolor(W), bg = xcolor(K);
+    Cursor cur = XCreatePixmapCursor(dpy, src, mask, &fg, &bg, 0, 0);
+    XFreeGC(dpy, gc);
+    XFreePixmap(dpy, src);
+    XFreePixmap(dpy, mask);
+    return cur;
+}
+
+void draw_init(void)
+{
+    for (int i = 0; i < NCOLORS; i++) {
+        XColor c = xcolor(i);
+        pixel[i] = XAllocColor(dpy, DefaultColormap(dpy, screen), &c) ? c.pixel
+                   : i == K                                          ? BlackPixel(dpy, screen)
+                                                                     : WhitePixel(dpy, screen);
+    }
+    cursor_arrow = make_cursor();
+}

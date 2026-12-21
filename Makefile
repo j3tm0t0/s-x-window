@@ -1,0 +1,32 @@
+PREFIX ?= /usr/local
+CFLAGS ?= -O2 -g
+PKGS = x11 xext xrandr
+CPPFLAGS += -Ibuild $(shell pkg-config --cflags $(PKGS))
+override CFLAGS += -std=gnu11 -Wall -Wextra
+LDLIBS += $(shell pkg-config --libs $(PKGS))
+OBJ = $(patsubst src/%.c,build/%.o,$(wildcard src/*.c))
+
+build/s-x-window: $(OBJ)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+build/%.o: src/%.c src/sxw.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+build/draw.o: build/font12.inc
+
+build/font12.inc: fonts/mkfont.py $(wildcard fonts/*.bdf) | build
+	python3 fonts/mkfont.py fonts > $@.tmp && mv $@.tmp $@
+
+build:
+	mkdir -p $@
+
+check: build/s-x-window
+	python3 tests/run.py build/s-x-window
+
+install: build/s-x-window
+	install -D -m755 build/s-x-window $(DESTDIR)$(PREFIX)/bin/s-x-window
+
+clean:
+	rm -rf build
+
+.PHONY: check install clean

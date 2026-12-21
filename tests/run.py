@@ -1,0 +1,2628 @@
+#!/usr/bin/env python3
+"""Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+from Xlib import X, Xatom, Xutil, display, error
+from Xlib.ext import shape, xtest
+from Xlib.protocol import event
+
+WM = os.path.abspath(sys.argv[1])
+K, D, L, W, G = (3, 3, 3), (0x75, 0x7C, 0x7C), (0xAA, 0xB9, 0xB9), (0xDE, 0xEE, 0xEE), (3, 0xEE, 3)
+NAMES = {K: "K", D: "D", L: "L", W: "W", G: "G"}
+
+
+class Session:
+    def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
+        r, w = os.pipe()
+        self.xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", size + "x24", "-nolisten", "tcp", *server],
+                                     pass_fds=[w], stderr=subprocess.DEVNULL)
+        os.close(w)
+        self.name = ":" + os.fdopen(r).readline().strip()
+        self.s = scale
+        self.d = display.Display(self.name)
+        self.root = self.d.screen().root
+        self.wm_args = list(wm_args)
+        self.wm = None
+        self.procs = []
+        if start:
+            self.start_wm()
+
+    def env(self):
+        return dict(os.environ, DISPLAY=self.name, LC_ALL="C.UTF-8")
+
+    def start_wm(self, *extra):
+        self.log = tempfile.TemporaryFile("w+")
+        wm = subprocess.Popen([WM, *(["-scale", str(self.s)] if self.s else []), *self.wm_args, *extra], env=self.env(), stderr=self.log)
+        atom = self.d.intern_atom("WM_S0")
+        wait(lambda: self.d.get_selection_owner(atom) != X.NONE, "WM が起動しない")
+        self.settle(0.3)
+        assert wm.poll() is None, "WM がすぐに終了した"
+        self.wm = wm
+
+    def run(self, *cmd):
+        p = subprocess.Popen(cmd, env=self.env(), stderr=subprocess.DEVNULL)
+        self.procs.append(p)
+        return p
+
+    def settle(self, t=0.12):
+        self.d.sync()
+        time.sleep(t)
+        self.d.sync()
+
+    def close(self):
+        for p in self.procs:
+            p.kill()
+            p.wait()
+        code = None
+        if self.wm:
+            if self.wm.poll() is None:
+                self.wm.send_signal(signal.SIGTERM)
+            code = self.wm.wait(10)
+            self.log.seek(0)
+            err = self.log.read()
+        self.d.close()
+        self.xvfb.kill()
+        self.xvfb.wait()
+        if self.wm:
+            assert code == 0, f"WM の終了コードが {code}\n{err}"
+            assert not err, "WM がエラーを出した:\n" + err
+
+    # アプリのウィンドウ
+
+    def window(self, w=200, h=100, title="test", fixed=False, dialog=None, pos=None, delete=False, motif=None,
+               d=None, **hints):
+        d = d or self.d
+        win = d.screen().root.create_window(*(pos or (0, 0)), w, h, 0, X.CopyFromParent, background_pixel=0xFF0000,
+                                            event_mask=X.StructureNotifyMask | X.FocusChangeMask | X.ButtonPressMask)
+        win.change_property(d.intern_atom("_NET_WM_NAME"), d.intern_atom("UTF8_STRING"), 8, title.encode())
+        h_ = dict(flags=0, **hints)
+        if fixed:
+            h_.update(min_width=w, max_width=w, min_height=h, max_height=h)
+            h_["flags"] |= Xutil.PMinSize | Xutil.PMaxSize
+        if pos:
+            h_["flags"] |= Xutil.USPosition
+        if "width_inc" in hints:
+            h_["flags"] |= Xutil.PResizeInc
+        if "base_width" in hints:
+            h_["flags"] |= Xutil.PBaseSize
+        if "win_gravity" in hints:
+            h_["flags"] |= Xutil.PWinGravity
+        win.set_wm_normal_hints(h_)
+        if dialog:
+            win.set_wm_transient_for(dialog)
+        if delete:
+            win.set_wm_protocols([d.intern_atom("WM_DELETE_WINDOW")])
+        if motif is not None:
+            a = d.intern_atom("_MOTIF_WM_HINTS")
+            win.change_property(a, a, 32, [2, 0, motif, 0, 0])
+        win.map()
+        d.sync()
+        self.settle()
+        return win
+
+    def frame(self, win):
+        """枠の (x, y, 幅, 高さ)。枠は root の直下のウィンドウ"""
+        w = self.frame_window(win)
+        g = w.get_geometry()
+        return g.x, g.y, g.width, g.height
+
+    def frame_window(self, win):
+        w = self.d.create_resource_object("window", win.id)
+        while True:
+            p = w.query_tree().parent
+            if p == self.root:
+                return w
+            w = p
+
+    def stack(self, *wins):
+        """渡したウィンドウを、後ろから前の順に並べて返す"""
+        order = [c.id for c in self.root.query_tree().children]
+        return sorted(wins, key=lambda w: order.index(self.frame_window(w).id))
+
+    def focus(self):
+        f = self.d.get_input_focus().focus
+        return f.id if hasattr(f, "id") else f
+
+    # 操作
+
+    def move(self, x, y):
+        xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
+        self.settle(0.03)
+
+    def press(self, b=1):
+        xtest.fake_input(self.d, X.ButtonPress, b)
+        self.settle(0.05)
+
+    def release(self, b=1):
+        xtest.fake_input(self.d, X.ButtonRelease, b)
+        self.settle()
+
+    def click(self, x, y, b=1):
+        self.move(x, y)
+        self.press(b)
+        self.release(b)
+
+    def double(self):
+        for kind in (X.ButtonPress, X.ButtonRelease) * 2:
+            xtest.fake_input(self.d, kind, 1)
+        self.settle(0.3)
+
+    def drag(self, x0, y0, x1, y1):
+        self.move(x0, y0)
+        self.press()
+        self.move((x0 + x1) // 2, (y0 + y1) // 2)
+        self.move(x1, y1)
+        self.release()
+
+    # 画面
+
+    def grab(self):
+        g = self.root.get_geometry()
+        self.sw, self.sh = g.width, g.height
+        self.img = self.root.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xFFFFFFFF).data
+
+    def px(self, x, y):
+        i = (y * self.sw + x) * 4
+        b, g, r = self.img[i:i + 3]
+        return r, g, b
+
+    def save(self, path):
+        from PIL import Image
+        self.grab()
+        Image.frombytes("RGB", (self.sw, self.sh), bytes(self.img), "raw", "BGRX").save(path)
+
+    def check(self, ox, oy, rects):
+        """(色, x0, y0, x1, y1) の並びが画面と合うか。座標は論理ドット、両端を含む"""
+        self.move(self.root.get_geometry().width - 1, self.root.get_geometry().height - 1)
+        self.grab()
+        s = self.s
+        for c, x0, y0, x1, y1 in rects:
+            for y in range(oy + y0 * s, oy + (y1 + 1) * s):
+                for x in range(ox + x0 * s, ox + (x1 + 1) * s):
+                    got = self.px(x, y)
+                    assert got == c, (f"({x0},{y0})-({x1},{y1}) は {NAMES.get(c, c)} のはずが、"
+                                      f"({(x - ox) / s:g},{(y - oy) / s:g}) が {NAMES.get(got, got)}")
+
+
+def wait(cond, msg, t=10):
+    end = time.time() + t
+    while not cond():
+        assert time.time() < end, msg
+        time.sleep(0.05)
+
+
+def eq(a, b):
+    assert a == b, f"{a!r} != {b!r}"
+
+
+# docs/spec.md の表
+
+def title_rects(w, p, q, active):
+    t = W if active else D
+    r = [(K, 0, 0, w - 1, 0), (W, 1, 1, w - 2, 1), (W, 1, 2, w - 3, 2), (D, w - 2, 2, w - 2, 2), (W, 1, 3, 1, 19),
+         (W, 2, 3, 2, 18), (D, 2, 19, 2, 19), (D, 3, 3, p - 1, 19), (D, p, 3, w - 2, 3), (D, q + 1, 4, w - 18, 19),
+         (K, 0, 20, p, 20), (K, q + 1, 20, w - 1, 20), (L, 1, 21, 1, 21), (K, 2, 21, w - 1, 21), (K, 0, 1, 0, 21),
+         (K, w - 1, 1, w - 1, 21), (K, p, 4, q - 1, 4), (K, p, 5, p, 20), (D, p + 1, 5, q - 2, 5),
+         (D, p + 1, 6, p + 1, 20), (t, p + 2, 6, q - 2, 6), (L, p + 2, 20, q, 20), (L, q - 1, 5, q - 1, 19),
+         (W, q, 5, q, 19)]
+    if active:
+        x = w - 17
+        r += [(W, x, 5, x + 11, 5), (W, x, 5, x, 16), (D, x, 17, x + 12, 17), (D, x + 12, 5, x + 12, 17),
+              (K, x, 18, x + 13, 18), (K, x + 13, 5, x + 13, 18)]
+        for i in range(8):
+            r += [(K, x + 2 + i, 8 + i, x + 2 + i, 8 + i), (K, x + 9 - i, 8 + i, x + 9 - i, 8 + i)]
+    else:
+        r += [(D, w - 18, 3, w - 2, 19)]
+    return r
+
+
+def bar_rects(w, y):
+    return [(W, 1, y, w - 22, y), (W, 1, y + 15, w - 22, y + 15), (W, 1, y, 1, y + 15), (W, w - 22, y, w - 22, y + 15),
+            (L, 2, y + 1, 2, y + 14), (D, 3, y + 1, 3, y + 14), (D, 3, y + 1, w - 23, y + 2),
+            (K, 1, y + 16, w - 22, y + 17), (K, 0, y + 18, w - 1, y + 18), (K, w - 21, y, w - 20, y + 17),
+            (K, 0, y, 0, y + 18), (K, w - 1, y, w - 1, y + 18), (W, w - 19, y, w - 2, y), (W, w - 19, y, w - 19, y + 16),
+            (D, w - 19, y + 17, w - 2, y + 17), (D, w - 2, y + 1, w - 2, y + 17)]
+
+
+def dialog_rects(w, h):
+    return [(K, 0, 0, w - 2, 0), (K, 0, 0, 0, h - 2), (W, 1, 1, w - 3, 1), (W, 1, 1, 1, h - 4), (L, 2, 2, w - 3, 3),
+            (L, 2, 2, 2, h - 5), (L, w - 3, 2, w - 3, h - 5), (D, 3, 19, w - 5, 19), (K, 3, 20, w - 5, 21),
+            (L, w - 4, 19, w - 4, 19), (K, 3, 22, 3, h - 5), (D, 4, 22, w - 5, 22), (D, 4, 22, 4, h - 5),
+            (W, w - 4, 20, w - 4, h - 5), (W, 1, h - 4, w - 4, h - 4), (L, w - 3, h - 4, w - 3, h - 4),
+            (D, 1, h - 3, w - 3, h - 3), (K, w - 2, 1, w - 1, h - 1), (K, 0, h - 2, w - 1, h - 2),
+            (K, 1, h - 1, w - 1, h - 1)]
+
+
+# 試験
+
+TESTS = []
+
+
+def test(*scales):
+    def deco(f):
+        for s in scales or (1,):
+            TESTS.append((f"{f.__name__}@{s}", f, s))
+        return f
+    return deco
+
+
+@test(1, 2, 3)
+def normal_frame(t):
+    s = t.s
+    back = t.window(240 * s, 30 * s, "うしろ")
+    win = t.window(300 * s, 60 * s, "日本語のタイトル ABC")
+    x, y, w, h = t.frame(win)
+    eq((w, h), (302 * s, (22 + 60 + 19) * s))
+    t.check(x, y, title_rects(302, 58, 302 - 64, True) + bar_rects(302, 82) + [((255, 0, 0), 1, 22, 300, 81)])
+    t.grab()
+    ink = sum(t.px(x + i * s, y + j * s) == K for i in range(62, 234) for j in range(7, 19))
+    assert ink > 200, f"タイトルの文字が少ない ({ink})"
+    bx, by, bw, _ = t.frame(back)
+    eq((x - bx, y - by), (32 * s, 32 * s))
+    t.check(bx, by, title_rects(242, 58, 242 - 64, False)[:4])
+
+
+@test(1, 2)
+def odd_width(t):
+    """倍率で割り切れない幅でも、右端がずれない"""
+    win = t.window(301, 101, "odd")
+    x, y, w, h = t.frame(win)
+    eq((w, h), (301 + 2 * t.s, 101 + 41 * t.s))
+    lw = w // t.s
+    right = x + w - lw * t.s
+    t.check(right, y, [(K, lw - 1, 0, lw - 1, 21), (K, lw - 4, 5, lw - 4, 18), (W, lw - 17, 5, lw - 17, 16)])
+    t.check(x, y, [(K, 0, 0, 0, 21), (W, 1, 1, 3, 1)])
+
+
+@test(1, 2)
+def fixed_and_dialog(t):
+    s = t.s
+    fixed = t.window(200 * s, 50 * s, "固定", fixed=True)
+    x, y, w, h = t.frame(fixed)
+    eq((w, h), (202 * s, 73 * s))
+    t.check(x, y, title_rects(202, 9, 202 - 25, True) + [(K, 0, 72, 201, 72)])
+    dlg = t.window(120 * s, 40 * s, "確認", fixed=True, dialog=fixed)
+    x2, y2, w2, h2 = t.frame(dlg)
+    eq((w2, h2), (129 * s, 67 * s))
+    t.check(x2, y2, dialog_rects(129, 67))
+    def ink():
+        t.grab()
+        return {t.px(x2 + i * s, y2 + j * s) for i in range(40, 90) for j in range(4, 16)}
+    eq(ink(), {K, L})
+    t.click(x + 20 * s, y + 10 * s)          # 親をアクティブにすると、ダイアログの文字は D になる
+    eq(ink(), {D, L})
+    assert abs(x2 + w2 // 2 - x - w // 2) <= 1
+    t.drag(x2 + 30 * s, y2 + 10 * s, x2 + 80 * s, y2 + 50 * s)
+    eq(t.frame(dlg)[:2], (x2 + 50 * s, y2 + 40 * s))
+
+
+@test(1, 2)
+def move_window(t):
+    s = t.s
+    win = t.window(200 * s, 80 * s)
+    x, y, w, h = t.frame(win)
+    t.move(x + 20 * s, y + 10 * s)
+    t.press()
+    t.move(x + 70 * s, y + 60 * s)
+    eq(t.frame(win)[:2], (x, y))          # 離すまで動かない
+    t.grab()
+    eq([t.px(x + 50 * s + i * 4 * s, y + 50 * s + h - s) == K for i in range(6)], [True, False] * 3)
+    t.release()
+    eq(t.frame(win), (x + 50 * s, y + 50 * s, w, h))
+
+
+@test(1, 2)
+def resize_window(t):
+    s = t.s
+    win = t.window(200 * s, 80 * s)
+    x, y, w, h = t.frame(win)
+    bx, by = x + w - 10 * s, y + h - 10 * s
+    t.drag(bx, by, bx + 60 * s, by + 30 * s)
+    eq(t.frame(win), (x, y, w + 60 * s, h + 30 * s))
+    g = win.get_geometry()
+    eq((g.width, g.height), (260 * s, 110 * s))
+    t.drag(bx + 60 * s, by + 30 * s, x - 300, y - 300)   # 小さくしすぎない
+    assert t.frame(win)[2] >= 64 * s
+
+
+@test()
+def resize_increment(t):
+    win = t.window(200, 80, width_inc=7, height_inc=13, base_width=4, base_height=2)
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 10, y + h - 10, x + w + 43, y + h + 41)
+    g = win.get_geometry()
+    eq(((g.width - 4) % 7, (g.height - 2) % 13), (0, 0))
+    assert g.width > 200
+
+
+@test(1, 2)
+def maximize(t):
+    s = t.s
+    win = t.window(200 * s, 80 * s)
+    old = x, y, w, h = t.frame(win)
+    t.move(x + w - 10 * s, y + h - 10 * s)
+    t.double()
+    full = t.root.get_geometry()
+    eq(t.frame(win), (0, 0, full.width, full.height))
+    t.move(full.width - 10 * s, full.height - 10 * s)
+    t.double()
+    eq(t.frame(win), old)
+
+
+@test()
+def click_to_raise(t):
+    a = t.window(200, 100, "a", pos=(100, 100))
+    b = t.window(200, 100, "b", pos=(200, 150))
+    eq(t.stack(a, b), [a, b])
+    eq(t.focus(), b.id)
+    while t.d.pending_events():
+        t.d.next_event()
+    t.click(150, 170)                      # a の中身
+    eq(t.stack(a, b), [b, a])
+    eq(t.focus(), a.id)
+    got = [t.d.next_event().type for _ in range(t.d.pending_events())]
+    assert X.ButtonPress in got, "最初のクリックがアプリに届いていない"
+    t.click(700, 480)                      # 背景
+    eq(t.focus(), a.id)
+
+
+@test()
+def dialog_above_parent(t):
+    a = t.window(200, 100, "a", pos=(100, 100))
+    dlg = t.window(80, 40, "dlg", fixed=True, dialog=a, pos=(150, 150))
+    b = t.window(200, 100, "b", pos=(400, 100))
+    t.click(110, 130)
+    eq(t.stack(a, b, dlg), [b, a, dlg])
+    dlg.configure(stack_mode=X.Below)       # 親も一緒に下がる
+    t.settle()
+    eq(t.stack(a, b, dlg), [a, dlg, b])
+    eq(t.focus(), b.id)
+
+
+@test()
+def modeless_and_modal(t):
+    a = t.window(300, 200, "a", pos=(100, 100))
+    find = t.window(80, 40, "検索", fixed=True, dialog=a, pos=(250, 150))
+    eq(t.focus(), find.id)
+    t.click(120, 250)                       # モードレスな子があっても、親に入力できる
+    eq(t.focus(), a.id)
+    eq(t.stack(a, find), [a, find])
+    x, y, w, h = t.frame(a)
+    t.check(x, y, title_rects(302, 58, 302 - 64, True)[-16:])
+    modal = t.d.screen().root.create_window(300, 200, 80, 40, 0, X.CopyFromParent)
+    state = t.d.intern_atom("_NET_WM_STATE")
+    modal.change_property(state, Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    modal.set_wm_transient_for(a)
+    modal.map()
+    t.settle()
+    while t.d.pending_events():
+        t.d.next_event()
+    t.click(120, 250)
+    eq(t.focus(), modal.id)
+    assert not any(e.type == X.ButtonPress for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+    t.click(120, 250)                       # ポインタが固まらない
+    t.drag(200, 110, 300, 200)              # 親の枠も動かせない
+    eq(t.frame(a)[:2], (100, 100))
+    modal.destroy()
+    t.settle()
+    t.click(120, 250)
+    eq(t.focus(), a.id)
+    find.destroy()                          # アクティブでないウィンドウが消えても変わらない
+    t.settle()
+    eq(t.focus(), a.id)
+
+
+@test()
+def transient_for_own_frame(t):
+    a = t.window(200, 100, "a")
+    a.set_wm_transient_for(t.frame_window(a))
+    t.settle()
+    b = t.window(200, 100, "b")
+    eq(t.focus(), b.id)
+
+
+@test()
+def group_modal(t):
+    def make(x, modal):
+        w = t.root.create_window(x, 100, 150, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=leader)
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if modal:
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    leader = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+    a, m = make(100, False), make(150, True)
+    other = t.window(150, 80, "other", pos=(500, 100))
+    t.click(110, 150)
+    eq(t.focus(), m.id)
+    eq(t.stack(a, m, other), [other, a, m])
+    t.click(510, 150)
+    eq(t.focus(), other.id)
+    t.click(110, 150)
+    m.configure(stack_mode=X.Below)         # 遮られるウィンドウも一緒に下がる
+    t.settle()
+    eq(t.stack(a, m, other), [a, m, other])
+    eq(t.focus(), other.id)
+    other.destroy()
+    m.set_wm_hints(flags=Xutil.WindowGroupHint | Xutil.InputHint, window_group=leader, input=0)
+    t.settle()
+    t.click(110, 150)
+    assert t.focus() not in (a.id, m.id), "モーダルなウィンドウに遮られたウィンドウにフォーカスが移った"
+
+
+@test()
+def panels(t):
+    def typed(kind, x, y, w, h):
+        win = t.root.create_window(x, y, w, h, 0, X.CopyFromParent, event_mask=X.ButtonPressMask)
+        win.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                            [t.d.intern_atom("_NET_WM_WINDOW_TYPE_" + kind)])
+        win.set_wm_normal_hints(flags=Xutil.USPosition)
+        win.map()
+        t.settle()
+        return win
+    a = t.window(200, 100, "a", pos=(100, 100))
+    dock = typed("DOCK", 0, 480, 768, 32)
+    desk = typed("DESKTOP", 0, 0, 768, 512)
+    b = t.window(200, 100, "b", pos=(400, 100))
+    eq(t.stack(a, b, dock, desk), [desk, a, b, dock])
+    t.click(50, 50)
+    t.click(400, 500)
+    eq(t.focus(), b.id)
+    eq(t.stack(a, b, dock, desk), [desk, a, b, dock])
+    eq(t.frame(desk), (0, 0, 768, 512))
+    for w in (a, b):
+        w.destroy()
+    t.settle()
+    assert t.focus() not in (dock.id, desk.id)
+
+
+@test()
+def thin_window(t):
+    win = t.window(20, 40, "thin")
+    x, y, w, h = t.frame(win)
+    eq(w, 22)
+    t.window(100, 40, "x")
+
+
+@test()
+def size_hints(t):
+    win = t.window(300, 80, width_inc=8, base_width=0, height_inc=1, base_height=0)
+    win.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PMaxSize | Xutil.PBaseSize | Xutil.PResizeInc, min_width=100,
+                            min_height=50, max_width=500, max_height=300, base_width=0, base_height=0, width_inc=8,
+                            height_inc=1)
+    t.settle()
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 10, y + h - 10, x, y)
+    g = win.get_geometry()
+    eq((g.width, g.height), (104, 50))
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    g = win.get_geometry()
+    eq((g.width, g.height), (500, 300))
+
+
+@test()
+def quick_remap(t):
+    win = t.window(200, 100, "q")
+    for _ in range(5):
+        win.unmap()
+        win.map()
+        t.d.flush()
+    t.settle(0.4)
+    assert win.query_tree().parent != t.root
+    eq(win.get_attributes().map_state, X.IsViewable)
+    # 開いた直後の取り下げ。本物の UnmapNotify は届かない
+    w = t.root.create_window(0, 0, 50, 50, 0, X.CopyFromParent)
+    w.map()
+    t.settle()
+    t.root.send_event(event.UnmapNotify(window=w, event=t.root, from_configure=0),
+                      event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    t.settle()
+    eq((w.query_tree().parent, w.get_attributes().map_state), (t.root, X.IsUnmapped))
+
+
+@test()
+def selection_version(t):
+    w = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+    version, prop = t.d.intern_atom("VERSION"), t.d.intern_atom("ANSWER")
+    for target, want in ((version, prop), (t.d.intern_atom("NO_SUCH"), X.NONE)):
+        w.convert_selection(t.d.intern_atom("WM_S0"), target, prop, X.CurrentTime)
+        t.settle()
+        ev = [e for e in (t.d.next_event() for _ in range(t.d.pending_events())) if e.type == X.SelectionNotify]
+        eq([getattr(e.property, "id", e.property) for e in ev], [want])
+    eq(list(w.get_full_property(prop, X.AnyPropertyType).value), [2, 0])
+
+
+@test()
+def restore_respects_new_hints(t):
+    win = t.window(200, 100, "r")
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    win.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=300, min_height=150)
+    t.move(758, 502)
+    t.double()
+    eq(t.frame(win), (x, y, 302, 191))
+
+
+@test()
+def nested_modal(t):
+    modal = t.d.intern_atom("_NET_WM_STATE_MODAL")
+    def make(x, **kw):
+        w = t.root.create_window(x, 100, 100, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=kw.get("group", 0))
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if kw.get("parent"):
+            w.set_wm_transient_for(kw["parent"])
+        if kw.get("modal"):
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [modal])
+        w.map()
+        t.settle()
+        return w
+    a = make(50, group=t.root)
+    b = make(250, group=t.root, modal=True)
+    c = make(450, parent=b, modal=True)
+    t.click(100, 150)
+    eq(t.focus(), c.id)
+
+
+@test()
+def hints_change_while_shown(t):
+    win = t.window(200, 100, "h")
+    back = t.window(200, 100, "back")
+    win.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=300, min_height=50)
+    t.settle()
+    eq(win.get_geometry().width, 300)
+    back.set_wm_hints(flags=Xutil.InputHint, input=0)
+    t.settle()
+    assert t.focus() not in (back.id, win.id)
+    back.set_wm_hints(flags=Xutil.InputHint, input=1)
+    t.settle()
+    eq(t.focus(), back.id)
+
+
+@test()
+def panel_position(t):
+    for kind, flags in (("DOCK", 0), ("DOCK", Xutil.PPosition)):
+        win = t.root.create_window(0, 0, 768, 32, 0, X.CopyFromParent)
+        win.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                            [t.d.intern_atom("_NET_WM_WINDOW_TYPE_" + kind)])
+        win.set_wm_normal_hints(flags=flags)
+        win.map()
+        t.settle()
+        eq(t.frame(win), (0, 0, 768, 32))
+
+
+@test()
+def splash_can_be_covered(t):
+    a = t.window(300, 200, "a", pos=(200, 100))
+    s = t.root.create_window(0, 0, 200, 100, 0, X.CopyFromParent)
+    s.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                      [t.d.intern_atom("_NET_WM_WINDOW_TYPE_SPLASH")])
+    s.map()
+    t.settle()
+    eq(t.frame(s)[:2], (284, 206))
+    eq((t.stack(a, s), t.focus()), ([a, s], a.id))
+    t.click(210, 130)
+    eq((t.stack(a, s), t.focus()), ([s, a], a.id))
+
+
+@test()
+def popup_stays_on_top(t):
+    t.window(300, 200, "a", pos=(100, 100))
+    menu = t.root.create_window(150, 150, 100, 100, 0, X.CopyFromParent, override_redirect=1, background_pixel=0xFF00)
+    menu.map()
+    b = t.window(300, 200, "b", pos=(120, 120))
+    b.destroy()
+    t.settle()
+    t.window(300, 200, "c", pos=(120, 120))
+    eq(t.root.query_tree().children[-1].id, menu.id)
+
+
+@test()
+def huge_hints(t):
+    win = t.window(200, 100, "huge")
+    win.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=2**31 - 1, min_height=100)
+    t.settle()
+    t.window(100, 100, "next")
+
+
+@test()
+def no_key_leak(t):
+    """キー入力を受け取れるウィンドウがないとき、ポインタの下のアプリにも届かない"""
+    win = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent, event_mask=X.KeyPressMask)
+    win.set_wm_hints(flags=Xutil.InputHint, input=0)
+    win.set_wm_normal_hints(flags=Xutil.USPosition)
+    win.map()
+    t.settle()
+    t.move(150, 170)
+    while t.d.pending_events():
+        t.d.next_event()
+    code = t.d.keysym_to_keycode(ord("a"))
+    xtest.fake_input(t.d, X.KeyPress, code)
+    xtest.fake_input(t.d, X.KeyRelease, code)
+    t.settle()
+    assert not any(e.type == X.KeyPress for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+
+
+@test()
+def hints_change_while_dragging(t):
+    win = t.window(200, 100, "d")
+    x, y, w, h = t.frame(win)
+    t.move(x + 20, y + 10)
+    t.press()
+    t.move(x + 60, y + 40)
+    win.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=300, min_height=50)
+    t.settle()
+    t.release()
+    eq(t.frame(win), (x + 40, y + 30, 302, 141))
+
+
+@test()
+def parent_of_modal_dies(t):
+    def make(x, parent=None):
+        w = t.root.create_window(x, 100, 150, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=t.root)
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if parent:
+            w.set_wm_transient_for(parent)
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    a, b = make(50), make(250)
+    m = make(450, a)
+    t.click(260, 150)
+    eq(t.focus(), b.id)
+    a.destroy()                             # 親が閉じたモーダルは、どのウィンドウも遮らない
+    t.settle()
+    eq(t.focus(), b.id)
+    t.click(460, 110)
+    eq(t.focus(), m.id)
+    t.click(260, 150)
+    eq(t.focus(), b.id)
+
+
+@test()
+def release_keeps_layers(t):
+    dock = t.root.create_window(0, 480, 768, 32, 0, X.CopyFromParent)
+    dock.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                         [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
+    dock.map()
+    t.settle()
+    a = t.window(200, 100, "a")
+    t.wm.send_signal(signal.SIGTERM)
+    eq(t.wm.wait(10), 0)
+    order = [c.id for c in t.root.query_tree().children]
+    assert order.index(a.id) < order.index(dock.id)
+
+
+@test()
+def auto_scale(t):
+    for dpi, xft, want in ((96, None, 1), (220, None, 2), (220, 96, 2), (96, 192, 2)):
+        u = Session(scale=0, size="1920x1280", start=False)
+        # Xvfb は、モニターの寸法にいつも 96 dpi の値を入れる。寸法の分かるモニターを足しておく
+        mm = round(1920 * 25.4 / dpi)
+        subprocess.run(["xrandr", "--setmonitor", "eDP-1", f"1920/{mm}x1280/{mm * 2 // 3}+0+0", "screen"], env=u.env(),
+                       check=True, stdout=subprocess.DEVNULL)
+        if xft:
+            u.root.change_property(u.d.intern_atom("RESOURCE_MANAGER"), Xatom.STRING, 8, f"Xft.dpi:\t{xft}\n".encode())
+            u.settle()
+        try:
+            u.start_wm()
+            eq((dpi, xft, u.frame(u.window(200, 100))[2] - 200), (dpi, xft, 2 * want))
+        finally:
+            u.close()
+
+
+@test()
+def front_modal_wins(t):
+    def make(x, group=None, parent=None, modal=False, deaf=False):
+        w = t.root.create_window(x, 100, 120, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=(Xutil.WindowGroupHint if group else 0) | (Xutil.InputHint if deaf else 0),
+                       window_group=group or 0, input=0 if deaf else 1)
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if parent:
+            w.set_wm_transient_for(parent)
+        if modal:
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    p = make(50, group=t.root)
+    d = make(200, parent=p, modal=True)
+    m = make(350, group=t.root, modal=True)
+    other = make(500)
+    t.click(60, 150)
+    eq(t.stack(p, d, m, other), [other, p, d, m])
+    eq(t.focus(), m.id)
+    n = make(400, group=t.root, modal=True)  # 同じグループでは、後から開いたモーダルが優先される
+    t.click(360, 110)
+    eq(t.focus(), n.id)
+    make(350, modal=True, deaf=True)        # 入力を受け取らないモーダル。ほかのアプリに入力させない
+    assert t.focus() not in (p.id, d.id, m.id, other.id)
+
+
+@test()
+def fake_destroy(t):
+    """ほかのアプリが作った偽の DestroyNotify で、ウィンドウを失わない"""
+    win = t.window(200, 100, "alive")
+    frame = t.frame_window(win)
+    for ev in (event.DestroyNotify(window=win, event=frame),
+               event.ReparentNotify(window=win, event=frame, parent=t.root, x=0, y=0, override=0)):
+        frame.send_event(ev, event_mask=X.SubstructureNotifyMask)
+        t.settle()
+        eq(t.frame_window(win).id, frame.id)
+
+
+@test()
+def gravity_on_resize(t):
+    win = t.window(100, 100, "se", pos=(400, 300), win_gravity=X.SouthEastGravity)
+    x, y, w, h = t.frame(win)
+    win.configure(width=200, height=150)
+    t.settle()
+    eq(t.frame(win), (x - 100, y - 50, w + 100, h + 50))
+
+
+@test()
+def gravity_on_hints(t):
+    win = t.window(200, 100, "se", pos=(400, 300), win_gravity=X.SouthEastGravity)
+    x, y, w, h = t.frame(win)
+    win.set_wm_normal_hints(flags=Xutil.PMaxSize | Xutil.PWinGravity, max_width=150, max_height=80,
+                            win_gravity=X.SouthEastGravity)
+    t.settle()
+    eq(t.frame(win), (x + 50, y + 20, w - 50, h - 20))
+
+
+@test()
+def base_size_as_minimum(t):
+    win = t.root.create_window(0, 0, 320, 200, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PBaseSize | Xutil.PMaxSize, base_width=320, base_height=200, max_width=320,
+                            max_height=200)
+    win.map()
+    t.settle()
+    eq(t.frame(win)[2:], (322, 223))
+
+
+@test()
+def huge_increment(t):
+    win = t.root.create_window(0, 0, 100, 100, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PBaseSize | Xutil.PMinSize | Xutil.PResizeInc, base_width=0, base_height=0,
+                            min_width=100, min_height=50, width_inc=65536, height_inc=0x7fffffff)
+    win.map()
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (100, 50))
+
+
+@test()
+def aspect(t):
+    win = t.root.create_window(0, 0, 200, 100, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect, min_aspect={"num": 2, "denum": 1}, max_aspect={"num": 2, "denum": 1})
+    win.map()
+    t.settle()
+    for w, h, want in ((400, 100, (200, 100)), (200, 300, (200, 100)), (300, 150, (300, 150))):
+        win.configure(width=w, height=h)
+        t.settle()
+        g = win.get_geometry()
+        eq((g.width, g.height), want)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PMaxSize, min_aspect={"num": 1, "denum": 1},
+                            max_aspect={"num": 1, "denum": 1}, max_width=250, max_height=400)
+    win.configure(width=400, height=400)
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (250, 250))
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PMinSize, min_aspect={"num": 1, "denum": 1},
+                            max_aspect={"num": 1, "denum": 1}, min_width=400, min_height=200)
+    win.configure(width=400, height=300)    # 縮めると最小を下回るので、高さを伸ばす
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (400, 400))
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PBaseSize, min_aspect={"num": 1, "denum": 1},
+                            max_aspect={"num": 1, "denum": 1}, base_width=100, base_height=100)
+    win.configure(width=100, height=300)    # PBaseSize を引くと幅が 0 になる
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (100, 100))
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PBaseSize | Xutil.PMinSize | Xutil.PResizeInc,
+                            min_aspect={"num": 1, "denum": 1}, max_aspect={"num": 1, "denum": 1}, base_width=100,
+                            base_height=100, min_width=100, min_height=101, width_inc=10, height_inc=10)
+    win.configure(width=100, height=150)
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (110, 110))
+
+
+@test()
+def keyboard_keeps_real_focus(t):
+    """WM_TAKE_FOCUS に応えないアプリが閉じても、画面上のキーボードは元の入力先を変えない"""
+    def deaf(x, take):
+        w = t.root.create_window(x, 50, 100, 60, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.InputHint, input=0)
+        if take:
+            w.set_wm_protocols([t.d.intern_atom("WM_TAKE_FOCUS")])
+        w.map()
+        t.settle()
+        return w
+    a = t.window(200, 100, "a", pos=(50, 200))
+    b = deaf(300, True)
+    deaf(450, False)
+    eq(t.focus(), a.id)
+    b.destroy()
+    t.settle()
+    eq(t.focus(), a.id)
+
+
+@test()
+def size_button_area(t):
+    """サイズ変更ボタンの外側 (左の区切りと外周) では反応しない"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    at = t.frame(win)
+    for x, y in ((100 + 202 - 20, 230), (100 + 201, 230), (292, 100 + 122 + 18)):
+        t.move(x, y)
+        t.double()
+        eq(t.frame(win), at)
+        time.sleep(0.5)
+    t.move(100 + 202 - 19, 230)
+    t.double()
+    eq(t.frame(win)[:2], (0, 0))
+
+
+@test()
+def click_through(t):
+    """クリックを受け取らないウィンドウの後ろを押せる。途中で変わっても、大きさが変わっても同じ"""
+    below = t.window(200, 100, "below", pos=(100, 100))
+    over = t.window(300, 300, "over", pos=(50, 50), motif=0)
+    front = t.window(50, 50, "front", pos=(500, 300))
+    over.shape_rectangles(shape.SO.Set, shape.SK.Input, 0, 0, 0, [])
+    t.settle()
+    t.click(200, 170)
+    eq(t.focus(), below.id)
+    t.click(520, 340)
+    over.shape_mask(shape.SO.Set, shape.SK.Input, 0, 0, X.NONE)
+    over.configure(width=350)
+    t.settle()
+    t.click(390, 340)
+    eq(t.focus(), over.id)
+
+
+@test()
+def click_takes_focus_back(t):
+    """ほかのアプリにフォーカスを取られた後、アクティブなウィンドウの中身を押すと戻り、アプリにも届く"""
+    b = t.window(200, 100, "b", pos=(400, 100))
+    a = t.window(200, 100, "a", pos=(100, 100))
+    b.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    eq(t.focus(), b.id)
+    while t.d.pending_events():
+        t.d.next_event()
+    t.click(200, 160)
+    eq(t.focus(), a.id)
+    eq(sum(e.type == X.ButtonPress for e in (t.d.next_event() for _ in range(t.d.pending_events()))), 1)
+
+
+@test()
+def click_takes_focus_back_after_hints(t):
+    """フォーカスを取った側のヒントが変わっても、クリックで戻せる"""
+    b = t.window(200, 100, "b", pos=(400, 100))
+    a = t.window(200, 100, "a", pos=(100, 100))
+    b.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    b.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=b)
+    t.settle()
+    eq(t.focus(), b.id)
+    t.click(200, 160)
+    eq(t.focus(), a.id)
+
+
+@test()
+def narrower_frame_stays_reachable(t):
+    win = t.window(200, 100, "w", pos=(100, 100))
+    x, y, w, h = t.frame(win)
+    win.configure(x=16 - w, y=100)
+    t.settle()
+    win.change_property(t.d.intern_atom("_MOTIF_WM_HINTS"), t.d.intern_atom("_MOTIF_WM_HINTS"), 32, [2, 0, 0, 0, 0])
+    t.settle()
+    x, y, w, h = t.frame(win)
+    assert x + w >= 16, (x, w)
+
+
+@test()
+def aspect_drag(t):
+    """破線と、ボタンを離した後の大きさが同じになる。縮めすぎても縦横比を保つ"""
+    win = t.window(160, 90, "w", pos=(100, 100))
+    win.set_wm_normal_hints(flags=Xutil.PAspect, min_aspect={"num": 16, "denum": 9}, max_aspect={"num": 16, "denum": 9})
+    t.settle()
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 10, y + h - 10, x + w - 10 - 58, y + h - 10 + 10)
+    g = win.get_geometry()
+    eq((g.width, g.height), (102, 57))
+    for _ in range(2):
+        x, y, w, h = t.frame(win)
+        t.move(x + w - 10, y + h - 10)
+        t.double()
+        time.sleep(0.5)
+    g = win.get_geometry()
+    eq((g.width, g.height), (102, 57))
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 10, y + h - 10, x + w - 10 - 150, y + h - 10 - 100)
+    g = win.get_geometry()
+    assert abs(g.width * 9 - g.height * 16) <= 16, (g.width, g.height)
+
+
+@test()
+def stops_while_busy(t):
+    """イベントが途切れず届いていても、終了のシグナルで終わる"""
+    t.window(200, 100, "w", pos=(100, 100))
+    code = ("from Xlib import display, X\nd = display.Display()\nw = d.screen().root.create_window(0, 0, 9, 9, 0, X.CopyFromParent)\n"
+            "w.map()\na = d.intern_atom('WM_NAME')\n"
+            "while 1: w.change_property(a, 31, 8, b'x'); d.flush()")
+    apps = [t.run("python3", "-c", code) for _ in range(3)]
+    time.sleep(1)
+    t.wm.terminate()
+    eq(t.wm.wait(10), 0)
+    for a in apps:
+        a.kill()
+
+
+@test()
+def move_keeps_inner_focus(t):
+    """タイトルを押しても、アプリの中の入力欄からフォーカスを外さない"""
+    a = t.window(200, 100, "a", pos=(100, 100))
+    field = a.create_window(10, 10, 50, 20, 0, X.CopyFromParent)
+    field.map()
+    t.settle()
+    field.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    t.drag(200, 110, 240, 150)
+    eq(t.frame(a)[:2], (140, 140))
+    eq(t.focus(), field.id)
+
+
+@test()
+def deep_family(t):
+    """親子が何段も続いていても、すぐ応答する"""
+    top = t.window(200, 100, "top", pos=(50, 50))
+    group = top
+    for i in range(150):
+        w = t.root.create_window(60, 60, 50, 50, 0, X.CopyFromParent)
+        w.set_wm_transient_for(top)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=group)
+        w.map()
+        top = w
+    for i in range(5):
+        w = t.root.create_window(60, 60, 50, 50, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=group)
+        w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+    start = time.time()
+    wait(lambda: t.focus() == w.id, "最後のウィンドウがアクティブにならない", 20)
+    took = time.time() - start
+    assert took < 10, took
+
+
+@test()
+def click_asks_for_focus_again(t):
+    """WM_TAKE_FOCUS に一度応えなかったアプリにも、クリックのたびに送り直す"""
+    t.window(200, 100, "a", pos=(50, 200))
+    w = t.root.create_window(300, 50, 100, 60, 0, X.CopyFromParent, event_mask=X.ButtonPressMask)
+    w.set_wm_hints(flags=Xutil.InputHint, input=0)
+    w.set_wm_protocols([t.d.intern_atom("WM_TAKE_FOCUS")])
+    w.map()
+    t.settle()
+
+    def click():
+        while t.d.pending_events():
+            t.d.next_event()
+        x, y, _, _ = t.frame(w)
+        t.click(x + 50, y + 50)
+        got = [t.d.next_event() for _ in range(t.d.pending_events())]
+        return [sum(e.type == k for e in got) for k in (X.ButtonPress, X.ClientMessage)]
+    eq(click(), [1, 1])
+    w.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    eq(click(), [1, 0])
+
+
+@test()
+def maximum_lifted_while_maximized(t):
+    win = t.window(200, 100, "w", pos=(100, 100))
+    win.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=400, max_height=300)
+    t.settle()
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    eq(win.get_geometry().width, 400)
+    win.set_wm_normal_hints(flags=0)
+    t.settle()
+    eq(t.frame(win), (0, 0, 768, 512))
+
+
+@test()
+def selection_multiple(t):
+    w = t.root.create_window(0, 0, 10, 10, 0, X.CopyFromParent)
+    atom = t.d.intern_atom
+    for name, kind in (("TIMESTAMP", Xatom.INTEGER), ("TARGETS", Xatom.ATOM)):
+        w.convert_selection(atom("WM_S0"), atom(name), atom("ANSWER"), X.CurrentTime)
+        t.settle()
+        assert w.get_full_property(atom("ANSWER"), kind).value[0], name
+    w.change_property(atom("PAIRS"), atom("ATOM_PAIR"), 32, [atom("VERSION"), atom("A"), atom("NONSENSE"), atom("B")])
+    w.convert_selection(atom("WM_S0"), atom("MULTIPLE"), atom("PAIRS"), X.CurrentTime)
+    t.settle()
+    eq(list(w.get_full_property(atom("PAIRS"), atom("ATOM_PAIR")).value), [atom("VERSION"), atom("A"), atom("NONSENSE"), 0])
+    eq(list(w.get_full_property(atom("A"), Xatom.INTEGER).value), [2, 0])
+
+
+@test()
+def blocked_parent_takes_focus(t):
+    """モーダルに遮られたウィンドウが自分でフォーカスを取っても、モーダルなウィンドウに戻る"""
+    a = t.window(200, 100, "a", pos=(50, 50))
+    m = t.root.create_window(400, 300, 100, 60, 0, X.CopyFromParent)
+    m.set_wm_transient_for(a)
+    m.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    m.map()
+    t.settle()
+    eq(t.focus(), m.id)
+    a.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    eq(t.focus(), m.id)
+
+
+@test()
+def limits_on_adoption(t):
+    """起動する前から開いていたウィンドウにも、最小の大きさを当てはめる"""
+    t.wm.terminate()
+    t.wm.wait()
+    win = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=300, min_height=50)
+    win.map()
+    t.d.sync()
+    t.start_wm()
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (300, 100))
+
+
+@test()
+def grows_while_resizing(t):
+    """サイズ変更の間にアプリが大きさを変えても、ポインタを動かした分だけ変わる"""
+    win = t.window(200, 100, "w", pos=(50, 50))
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.press()
+    t.move(x + w + 30, y + h - 10)
+    win.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=300, min_height=50)
+    t.settle()
+    t.release()
+    eq(win.get_geometry().width, 300)
+
+
+@test()
+def click_in_app_between(t):
+    """サイズ変更ボタンのクリックの間に、アプリの中を押したら、ダブルクリックにしない"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    at = t.frame(win)
+    for x, y in ((292, 231), (200, 160), (292, 231)):
+        t.click(x, y)
+    eq(t.frame(win), at)
+
+
+@test()
+def frame_change_then_exit(t):
+    """起動する前から開いていたウィンドウの枠がなくなっても、終了すると元の位置に戻る"""
+    t.wm.terminate()
+    t.wm.wait()
+    win = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+    win.map()
+    t.d.sync()
+    t.start_wm()
+    t.settle()
+    for _ in range(2):                                  # 最大化して戻しても同じ
+        x, y, w, h = t.frame(win)
+        t.move(x + w - 10, y + h - 10)
+        t.double()
+        time.sleep(0.5)
+    win.change_property(t.d.intern_atom("_MOTIF_WM_HINTS"), t.d.intern_atom("_MOTIF_WM_HINTS"), 32, [2, 0, 0, 0, 0])
+    t.settle()
+    t.wm.terminate()
+    t.wm.wait()
+    g = win.get_geometry()
+    eq((g.x, g.y), (100, 100))
+
+
+@test()
+def cycle_broken_by_close(t):
+    """親子の循環が、ウィンドウが閉じてなくなったら、子を親の前に出す"""
+    a, b, c = (t.window(200, 100, n, pos=(50 + 60 * i, 50)) for i, n in enumerate("abc"))
+    a.set_wm_transient_for(b)
+    b.set_wm_transient_for(c)
+    c.set_wm_transient_for(a)
+    t.settle()
+    t.click(*[v + 10 for v in t.frame(a)[:2]])
+    eq(t.stack(a, c), [c, a])
+    b.destroy()
+    t.settle()
+    eq(t.stack(a, c), [a, c])
+
+
+def toplevel(t, x=300, y=50, w=100, h=60, take=None, modal=False, parent=None, **kw):
+    """t.window より細かく指定して開く。take が None でなければ、自分からは入力を受け取らない"""
+    win = t.root.create_window(x, y, w, h, 0, X.CopyFromParent, **kw)
+    if take is not None:
+        win.set_wm_hints(flags=Xutil.InputHint, input=0)
+        if take:
+            win.set_wm_protocols([t.d.intern_atom("WM_TAKE_FOCUS")])
+    if modal:
+        win.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    if parent:
+        win.set_wm_transient_for(parent)
+    win.map()
+    t.settle()
+    return win
+
+
+def restart_around(t, prepare):
+    """WM を止めて prepare を実行し、起動し直す"""
+    t.wm.terminate()
+    t.wm.wait()
+    got = prepare()
+    t.d.sync()
+    t.start_wm()
+    t.settle()
+    return got
+
+
+@test()
+def click_right_after_drag(t):
+    """ドラッグを終えた直後のクリックも、アプリに 1 回ずつ届く"""
+    b = t.window(200, 100, "b", pos=(450, 100))
+    t.window(200, 100, "a", pos=(50, 100))
+    while t.d.pending_events():
+        t.d.next_event()
+    steps = [(X.MotionNotify, 150, 110), (X.ButtonPress,), (X.MotionNotify, 170, 150), (X.ButtonRelease,),
+             (X.MotionNotify, 550, 170), (X.ButtonPress,), (X.ButtonRelease,)]
+    os.kill(t.wm.pid, signal.SIGSTOP)                   # WM が処理するより先に、すべての操作を済ませる
+    for s in steps:
+        if len(s) == 3:
+            xtest.fake_input(t.d, s[0], x=s[1], y=s[2])
+        else:
+            xtest.fake_input(t.d, s[0], 1)
+        t.d.sync()
+        time.sleep(0.005)                               # 同じ時刻のイベントにしない
+    os.kill(t.wm.pid, signal.SIGCONT)
+    t.settle()
+    eq(t.focus(), b.id)
+    eq(sum(e.type == X.ButtonPress for e in (t.d.next_event() for _ in range(t.d.pending_events()))), 1)
+
+
+@test()
+def focus_back_after_deaf_closes(t):
+    """入力を受け取らないウィンドウの表示中に別のアプリがフォーカスを取っても、閉じると最前面のアプリに戻る"""
+    c = t.window(200, 100, "c", pos=(450, 300))
+    a = t.window(200, 100, "a", pos=(50, 200))
+    b = toplevel(t, take=False)
+    eq(t.focus(), a.id)
+    c.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    b.destroy()
+    t.settle()
+    eq(t.focus(), a.id)
+
+
+@test()
+def deaf_modal_mutes(t):
+    """入力を受け取らないモーダルの表示中は、関係のないアプリがフォーカスを取っても取り返す"""
+    a = t.window(200, 100, "a", pos=(50, 200))
+    c = t.window(200, 100, "c", pos=(450, 300))
+    m = toplevel(t, take=False, modal=True, parent=a)
+    c.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    assert t.focus() not in (a.id, c.id), t.focus()
+    m.destroy()
+    t.settle()
+    eq(t.focus(), c.id)
+
+
+def popup(t, x=650, y=20):
+    p = t.root.create_window(x, y, 50, 50, 0, X.CopyFromParent, override_redirect=True)
+    p.map()
+    p.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+    t.settle()
+    return p
+
+
+@test()
+def deaf_modal_mutes_all(t):
+    """管理していないポップアップや、モーダル自身がフォーカスを取っても取り返す"""
+    a = t.window(200, 100, "a", pos=(50, 200))
+    m = toplevel(t, take=False, modal=True, parent=a)
+    p = popup(t)
+    assert t.focus() not in (a.id, m.id, p.id), t.focus()
+    m.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    assert t.focus() not in (a.id, m.id, p.id), t.focus()
+    m.destroy()
+    t.settle()
+    eq(t.focus(), a.id)
+
+
+@test()
+def deaf_window_keeps_popup_focus(t):
+    """画面上のキーボードを開いても、管理していないポップアップからフォーカスを奪わない"""
+    t.window(200, 100, "a", pos=(50, 200))
+    p = popup(t)
+    toplevel(t, take=False)
+    eq(t.focus(), p.id)
+
+
+@test()
+def focus_holder_vanishes(t):
+    """ポップアップや、入力欄だけが消えても、ポインターの下のアプリに入力を渡さない"""
+    b = t.window(200, 100, "b", pos=(450, 300))
+    a = t.window(200, 100, "a", pos=(50, 200))
+    t.move(500, 350)
+    p = popup(t)
+    p.destroy()
+    t.settle()
+    eq(t.focus(), a.id)
+    field = a.create_window(10, 10, 50, 20, 0, X.CopyFromParent)
+    field.map()
+    field.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+    t.settle()
+    toplevel(t, take=False)
+    eq(t.focus(), field.id)
+    field.destroy()
+    t.settle()
+    eq(t.focus(), a.id)
+    assert b.id != t.focus()
+
+
+@test()
+def adopts_deaf_modal(t):
+    """起動する前から、入力を受け取らないモーダルの中の入力欄がフォーカスを持っていても、入力を届けない"""
+    def prepare():
+        m = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+        m.set_wm_hints(flags=Xutil.InputHint, input=0)
+        m.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        field = m.create_window(10, 10, 50, 20, 0, X.CopyFromParent)
+        field.map()
+        m.map()
+        t.d.sync()
+        field.set_input_focus(X.RevertToParent, X.CurrentTime)
+        return m, field
+    m, field = restart_around(t, prepare)
+    assert t.focus() not in (m.id, field.id), t.focus()
+
+
+@test()
+def embedded_before_managed(t):
+    """開く要求を WM が処理する前に別の親へ移したウィンドウや、隠してすぐ移したウィンドウを、奪い返さない"""
+    home = t.root.create_window(400, 100, 300, 200, 0, X.CopyFromParent, override_redirect=1)
+    home.map()
+    b = t.window(100, 60, "b", pos=(50, 200))
+    a = t.root.create_window(100, 100, 100, 60, 0, X.CopyFromParent)
+    t.settle()
+    os.kill(t.wm.pid, signal.SIGSTOP)
+    a.map()
+    a.reparent(home, 0, 0)
+    b.unmap()
+    t.root.send_event(event.UnmapNotify(event=t.root, window=b, from_configure=0),
+                      event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    b.reparent(home, 0, 100)
+    b.map()
+    t.d.sync()
+    os.kill(t.wm.pid, signal.SIGCONT)
+    t.settle()
+    for w in (a, b):
+        eq(w.query_tree().parent.id, home.id)
+        eq(w.get_attributes().map_state, X.IsViewable)
+
+
+@test()
+def maximized_shrinks_off_screen(t):
+    """最大化して左へ動かしたウィンドウが小さくなっても、画面の外に出ない"""
+    win = t.window(300, 100, "w", pos=(100, 100))
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    t.drag(600, 10, 100, 10)
+    win.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=200, max_height=2000)
+    t.settle()
+    x, y, w, h = t.frame(win)
+    assert x + w >= 16, (x, w)
+
+
+@test()
+def maximized_resize_to_same(t):
+    """最大化したまま大きさの変わらないサイズ変更をしても、元の大きさに戻せる"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    before = t.frame(win)
+    t.move(before[0] + before[2] - 10, before[1] + before[3] - 10)
+    t.double()
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.press()
+    t.move(x + w - 40, y + h - 40)
+    t.move(x + w - 10, y + h - 10)
+    t.release()
+    time.sleep(0.6)
+    t.double()
+    eq(t.frame(win), before)
+
+
+@test()
+def splash_becomes_normal(t):
+    a = t.window(200, 100, "a", pos=(100, 100))
+    kind = t.d.intern_atom("_NET_WM_WINDOW_TYPE")
+    s = t.root.create_window(200, 150, 100, 100, 0, X.CopyFromParent)
+    s.change_property(kind, Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_WINDOW_TYPE_SPLASH")])
+    s.map()
+    t.settle()
+    s.change_property(kind, Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_WINDOW_TYPE_NORMAL")])
+    t.settle()
+    eq(t.stack(a, s), [a, s])
+    t.click(120, 140)
+    eq(t.stack(a, s), [s, a])
+
+
+@test()
+def deep_cycle_broken(t):
+    w = [t.window(100, 60, str(i), pos=(40 + 60 * i, 60 + 40 * i)) for i in range(6)]
+    for i in range(6):
+        w[i].set_wm_transient_for(w[(i - 1) % 6])
+    t.settle()
+    for i in (4, 1, 3, 2, 0):
+        w[i].configure(stack_mode=X.Above)
+        t.settle()
+    w[5].destroy()
+    t.settle()
+    order = [x.id for x in t.stack(*w[:5])]
+    eq(order, [x.id for x in w[:5]])
+
+
+@test()
+def adopts_focus(t):
+    """起動する前にフォーカスを持っていた入力欄と、重なり順を保つ"""
+    def prepare():
+        a = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+        field = a.create_window(10, 10, 50, 20, 0, X.CopyFromParent)
+        field.map()
+        a.map()
+        b = t.root.create_window(250, 150, 200, 100, 0, X.CopyFromParent)
+        b.map()
+        t.d.sync()
+        field.set_input_focus(X.RevertToParent, X.CurrentTime)
+        return a, b, field
+    a, b, field = restart_around(t, prepare)
+    eq(t.focus(), field.id)
+    eq(t.stack(a, b), [a, b])
+    t.wm.terminate()
+    t.wm.wait()
+    eq(t.focus(), field.id)
+
+
+@test()
+def adopts_under_popup(t):
+    def prepare():
+        a = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+        a.map()
+        p = t.root.create_window(150, 120, 50, 50, 0, X.CopyFromParent, override_redirect=1)
+        p.map()
+        return a, p
+    a, p = restart_around(t, prepare)
+    kids = [k.id for k in t.root.query_tree().children]
+    assert kids.index(p.id) > kids.index(a.query_tree().parent.id)
+
+
+@test()
+def embedded_while_exiting(t):
+    """終了する直前に別の親へ移したウィンドウを、奪い返さない"""
+    a = t.window(200, 100, "a", pos=(100, 100))
+    home = t.root.create_window(400, 100, 300, 200, 0, X.CopyFromParent, override_redirect=1)
+    home.map()
+    t.settle()
+    os.kill(t.wm.pid, signal.SIGSTOP)
+    a.reparent(home, 0, 0)
+    t.d.sync()
+    t.wm.terminate()
+    os.kill(t.wm.pid, signal.SIGCONT)
+    t.wm.wait()
+    eq(a.query_tree().parent.id, home.id)
+
+
+@test()
+def restores_odd_size(t):
+    """起動する前からの、刻みに合わない大きさにも戻る"""
+    def prepare():
+        a = t.root.create_window(100, 100, 203, 107, 0, X.CopyFromParent)
+        a.set_wm_normal_hints(flags=Xutil.PResizeInc, width_inc=10, height_inc=10)
+        a.map()
+        return a
+    a = restart_around(t, prepare)
+    for _ in range(2):
+        x, y, w, h = t.frame(a)
+        t.move(x + w - 10, y + h - 10)
+        t.double()
+        time.sleep(0.5)
+    g = a.get_geometry()
+    eq((g.width, g.height), (203, 107))
+
+
+@test()
+def app_moves_while_resizing(t):
+    win = t.window(200, 100, "w", pos=(100, 100))
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.press()
+    t.move(x + w + 10, y + h + 10)
+    win.configure(x=150, y=130)
+    t.settle()
+    t.release()
+    eq(t.frame(win), (150, 130, w + 20, h + 20))
+
+
+@test()
+def odd_hints(t):
+    """負の値や大きすぎる値があっても動き続ける"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    low, high = -2 ** 31, 2 ** 31 - 1
+    for v in (low, high, -1, 0):
+        win.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PMaxSize | Xutil.PBaseSize | Xutil.PResizeInc | Xutil.PAspect,
+                                min_width=v, min_height=v, max_width=v, max_height=v, base_width=v, base_height=v,
+                                width_inc=v, height_inc=v, min_aspect={"num": v, "denum": v}, max_aspect={"num": v, "denum": v})
+        win.configure(width=150, height=90)
+        t.settle()
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PResizeInc | Xutil.PBaseSize, width_inc=100, height_inc=100,
+                            base_width=100, base_height=100, min_aspect={"num": 1, "denum": 1}, max_aspect={"num": 1, "denum": 1})
+    win.configure(width=100, height=300)
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (100, 100))
+    win.change_property(Xatom.WM_NAME, Xatom.STRING, 8, b"x" * 200000)
+    win.change_property(t.d.intern_atom("_NET_WM_NAME"), t.d.intern_atom("UTF8_STRING"), 8, b"\xc1\x81\xed\xa0\x80\xf8")
+    t.settle()
+
+
+@test()
+def moved_maximized_stays(t):
+    """最大化して動かしたウィンドウは、モニターの構成が変わっても動かさない"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    t.drag(300, 10, 330, 50)
+    at = t.frame(win)
+    t.run("xrandr", "--setmonitor", "M", "768/200x512/133+0+0", "none").wait()
+    t.settle(0.5)
+    eq(t.frame(win), at)
+
+
+@test()
+def opened_while_closing(t):
+    """クローズボタンを押している間に別のウィンドウが開いたら、離しても閉じない"""
+    a = t.window(200, 100, "a", pos=(100, 100))
+    x, y, w, h = t.frame(a)
+    t.move(x + w - 10, y + 11)
+    t.press()
+    t.window(100, 100, "b", pos=(450, 300))
+    t.release()
+    t.settle()
+    eq(t.frame(a), (x, y, w, h))
+
+
+@test()
+def aspect_within_rounding(t):
+    win = t.window(100, 199, "w", pos=(50, 50))
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PResizeInc | Xutil.PBaseSize, width_inc=100, height_inc=199,
+                            base_width=0, base_height=0, min_aspect={"num": 1, "denum": 2}, max_aspect={"num": 1, "denum": 2})
+    win.configure(width=101, height=199)
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (100, 199))
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PResizeInc | Xutil.PBaseSize, width_inc=8, height_inc=13,
+                            base_width=0, base_height=0, min_aspect={"num": 1, "denum": 10}, max_aspect={"num": 1, "denum": 10})
+    win.configure(width=100, height=1000)
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (96, 962))
+
+
+@test()
+def increments_beat_frame_minimum(t):
+    win = t.window(60, 50, "w", pos=(100, 100))
+    win.set_wm_normal_hints(flags=Xutil.PResizeInc | Xutil.PMaxSize | Xutil.PBaseSize, width_inc=10, height_inc=1,
+                            max_width=65, max_height=300, base_width=0, base_height=0)
+    t.settle()
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 10, y + h - 10, x + w - 10, y + h + 30)
+    eq(win.get_geometry().width, 60)
+
+
+@test()
+def same_size_request(t):
+    win = t.window(203, 100, "w")
+    win.set_wm_normal_hints(flags=Xutil.PResizeInc, width_inc=10, height_inc=10)
+    win.configure(width=203, height=100)
+    t.settle()
+    eq(win.get_geometry().width, 203)
+
+
+@test()
+def click_elsewhere_between(t):
+    """サイズ変更ボタンのクリックの間に、ほかのウィンドウを押したら、ダブルクリックにしない"""
+    t.window(200, 100, "b", pos=(400, 100))
+    a = t.window(200, 100, "a", pos=(100, 100))
+    for x, y in ((292, 231), (500, 160), (292, 231)):
+        xtest.fake_input(t.d, X.MotionNotify, x=x, y=y)
+        xtest.fake_input(t.d, X.ButtonPress, 1)
+        xtest.fake_input(t.d, X.ButtonRelease, 1)
+        t.d.sync()
+    t.settle()
+    eq(t.frame(a), (100, 100, 202, 141))
+
+
+@test()
+def top_window_goes_back(t):
+    """画面の上端にあったウィンドウは、タイトルバーの分だけ下げて管理し、終了するときに戻す"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    win = t.root.create_window(100, 0, 200, 100, 0, X.CopyFromParent)
+    win.map()
+    t.settle()
+    for _ in range(2):
+        t.start_wm()
+        eq(t.frame(win)[:2], (99, 0))
+        t.wm.send_signal(signal.SIGTERM)
+        eq(t.wm.wait(10), 0)
+        g = win.get_geometry()
+        eq((g.x, g.y), (100, 0))
+
+
+@test()
+def keep_inner_focus(t):
+    """入力を受け取らないウィンドウをクリックしても、アプリの中の入力欄からフォーカスを奪わない"""
+    a = t.window(200, 100, "a", pos=(50, 50))
+    entry = a.create_window(10, 10, 50, 20, 0, X.CopyFromParent)
+    entry.map()
+    t.d.sync()
+    entry.set_input_focus(X.RevertToParent, X.CurrentTime)
+    kb = t.root.create_window(400, 50, 200, 100, 0, X.CopyFromParent)
+    kb.set_wm_hints(flags=Xutil.InputHint, input=0)
+    kb.set_wm_normal_hints(flags=Xutil.USPosition)
+    kb.map()
+    t.settle()
+    t.click(450, 120)
+    eq(t.focus(), entry.id)
+
+
+@test()
+def aspect_with_increments(t):
+    win = t.root.create_window(0, 0, 105, 105, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PResizeInc | Xutil.PBaseSize, width_inc=10, height_inc=8,
+                            base_width=0, base_height=0, min_aspect={"num": 1, "denum": 1},
+                            max_aspect={"num": 1, "denum": 1})
+    win.map()
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (80, 80))
+
+
+@test()
+def modal_and_wheel(t):
+    """モーダルなウィンドウに遮られたウィンドウには、ホイールも届かない"""
+    a = t.window(200, 100, "a", pos=(50, 50))
+    m = t.root.create_window(400, 50, 100, 60, 0, X.CopyFromParent)
+    m.set_wm_transient_for(a)
+    m.set_wm_normal_hints(flags=Xutil.USPosition)
+    m.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    m.map()
+    t.settle()
+    def wheel():
+        while t.d.pending_events():
+            t.d.next_event()
+        t.move(100, 120)
+        t.click(100, 120, 4)
+        return any(e.type == X.ButtonPress for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+    eq(wheel(), False)
+    m.destroy()
+    t.settle()
+    eq(wheel(), True)
+
+
+@test()
+def group_modal_over_family(t):
+    def make(x, group=None, parent=None, modal=False):
+        w = t.root.create_window(x, 100, 120, 80, 0, X.CopyFromParent)
+        if group:
+            w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=group)
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if parent:
+            w.set_wm_transient_for(parent)
+        if modal:
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    a = make(50)
+    b = make(200, t.root, a)
+    m = make(350, t.root, modal=True)
+    t.click(100, 150)
+    eq(t.focus(), a.id)
+    eq(t.stack(a, b, m), [a, b, m])
+    lost = make(500, t.root, modal=True, parent=t.d.create_resource_object("window", t.root.id + 0x12345))
+    t.click(100, 150)
+    eq(t.focus(), a.id)
+    m.destroy()
+    t.click(210, 110)                       # 親の見つからないモーダルは、グループを遮らない
+    eq(t.focus(), b.id)
+
+
+@test()
+def child_of_later_group_modal(t):
+    """後から開いたモーダルの子は、先に開いたモーダルに遮られない"""
+    def make(x, parent=None):
+        w = t.root.create_window(x, 100, 120, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=t.root)
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if parent:
+            w.set_wm_transient_for(parent)
+        w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    x, y = make(50), make(200)
+    z = make(350, y)
+    eq(t.focus(), z.id)
+    t.click(60, 110)
+    eq(t.focus(), z.id)
+    eq(t.stack(x, y, z), [x, y, z])
+
+
+@test()
+def aspect_grows_on_grid(t):
+    win = t.root.create_window(0, 0, 101, 100, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PResizeInc | Xutil.PBaseSize | Xutil.PMinSize, width_inc=10,
+                            height_inc=10, base_width=0, base_height=0, min_width=101, min_height=100,
+                            min_aspect={"num": 1, "denum": 1}, max_aspect={"num": 1, "denum": 1})
+    win.map()
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (110, 110))
+
+
+@test()
+def aspect_impossible(t):
+    """両立しない指定でも、長く止まらない。最大化は縦横比を無視する"""
+    win = t.root.create_window(0, 0, 100, 101, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PResizeInc | Xutil.PBaseSize | Xutil.PMaxSize, width_inc=1,
+                            height_inc=2, base_width=0, base_height=1, max_width=0x7fffffff, max_height=0x7fffffff,
+                            min_aspect={"num": 2000001, "denum": 2000000}, max_aspect={"num": 2000001, "denum": 2000000})
+    start = time.time()
+    win.map()
+    t.settle()
+    x, y, w, h = t.frame(win)
+    assert time.time() - start < 1
+    win.set_wm_normal_hints(flags=Xutil.PAspect, min_aspect={"num": 1, "denum": 1}, max_aspect={"num": 1, "denum": 1})
+    t.settle()
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    eq(t.frame(win), (0, 0, 768, 512))
+
+
+@test()
+def maximize_then_move(t):
+    win = t.window(200, 100, "m", pos=(100, 100))
+    t.move(100 + 192, 100 + 131)
+    t.double()
+    eq(t.frame(win), (0, 0, 768, 512))
+    win.set_wm_normal_hints(flags=Xutil.PAspect, min_aspect={"num": 1, "denum": 1}, max_aspect={"num": 1, "denum": 1})
+    t.settle()
+    eq(t.frame(win), (0, 0, 768, 512))
+    win.set_wm_normal_hints(flags=0)
+    t.settle()
+    t.drag(300, 10, 290, 30)
+    eq(t.frame(win), (-10, 20, 768, 512))
+    t.drag(300, 30, 270, 5)
+    eq(t.frame(win), (-40, 0, 768, 512))
+    t.drag(300, 10, 330, 10)
+    t.move(758 - 10, 502)
+    t.double()
+    eq(t.frame(win), (100, 100, 202, 141))
+
+
+@test()
+def off_screen(t):
+    for pos, want in (((100, -300), (100, 0)), ((5000, 100), (752, 100)), ((-900, 600), (16 - 202, 496))):
+        eq(t.frame(t.window(200, 100, "o", pos=pos))[:2], want)
+
+
+@test()
+def background_change_keeps_focus(t):
+    """後ろのウィンドウのプロパティが変わっても、アプリの中の入力欄からフォーカスを奪わない"""
+    b = t.window(200, 100, "b", pos=(400, 50))
+    a = t.window(200, 100, "a", pos=(50, 50))
+    entry = a.create_window(10, 10, 50, 20, 0, X.CopyFromParent)
+    entry.map()
+    t.d.sync()
+    entry.set_input_focus(X.RevertToParent, X.CurrentTime)
+    b.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=b)
+    b.set_wm_transient_for(t.root)
+    t.settle()
+    eq(t.focus(), entry.id)
+
+
+@test()
+def raise_over_splash(t):
+    a = t.window(300, 200, "a", pos=(200, 150))
+    s = t.root.create_window(0, 0, 200, 100, 0, X.CopyFromParent)
+    s.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                      [t.d.intern_atom("_NET_WM_WINDOW_TYPE_SPLASH")])
+    s.map()
+    t.settle()
+    eq(t.stack(a, s), [a, s])
+    a.configure(stack_mode=X.Above)
+    t.settle()
+    eq(t.stack(a, s), [s, a])
+
+
+@test()
+def adopt_off_screen(t):
+    """画面の外にあった既存のウィンドウは、見える位置に移して管理し、終了するときに戻す"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    win = t.root.create_window(1500, 900, 200, 100, 0, X.CopyFromParent)
+    win.map()
+    t.settle()
+    for _ in range(2):
+        t.start_wm()
+        eq(t.frame(win)[:2], (752, 496))
+        t.wm.send_signal(signal.SIGTERM)
+        eq(t.wm.wait(10), 0)
+        g = win.get_geometry()
+        eq((g.x, g.y), (1500, 900))
+
+
+@test()
+def smaller_screen(t):
+    big = t.window(200, 100, "big", pos=(100, 100))
+    t.move(100 + 192, 100 + 131)
+    t.double()
+    far = t.window(100, 50, "far", pos=(650, 420))
+    for args in (["--newmode", "small", "25", "640", "656", "752", "800", "400", "401", "404", "420"],
+                 ["--addmode", "screen", "small"], ["--output", "screen", "--mode", "small"]):
+        subprocess.run(["xrandr", *args], env=t.env(), check=True)
+    t.settle(0.5)
+    eq(t.frame(far)[:2], (624, 384))
+    eq(t.frame(big), (0, 0, 640, 400))
+
+
+@test()
+def panel_dialog(t):
+    """パネルが開いたダイアログは、パネルより前に出る"""
+    dock = t.root.create_window(0, 0, 300, 60, 0, X.CopyFromParent)
+    dock.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                         [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
+    dock.map()
+    t.settle()
+    a = t.window(200, 100, "a")
+    dlg = t.window(200, 100, "d", dialog=dock, pos=(10, 10))
+    eq(t.stack(dock, a, dlg), [a, dock, dlg])
+    b = t.window(200, 100, "b")
+    b.destroy()
+    t.settle()
+    eq(t.focus(), dlg.id)                   # 一番前にあるもの
+
+
+@test()
+def panel_dies_first(t):
+    dock = t.root.create_window(0, 0, 300, 60, 0, X.CopyFromParent)
+    dock.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                         [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
+    dock.map()
+    dlg = t.window(200, 100, "d", dialog=dock, pos=(10, 10))
+    a = t.window(200, 100, "a")
+    eq(t.stack(a, dlg), [a, dlg])
+    dock.destroy()
+    t.settle()
+    eq(t.stack(a, dlg), [dlg, a])
+
+
+@test()
+def close_asks_twice(t):
+    """WM_DELETE_WINDOW のないウィンドウは接続を切って閉じる。同じ接続にほかのウィンドウがあれば、2 回目で切る"""
+    def cut(d):
+        try:
+            d.sync()
+            return False
+        except error.ConnectionClosedError:
+            return True
+    for server in ((), ("-maxclients", "2048")):            # 接続の中で使う ID の桁数が変わる
+        u = Session(server=server)
+        try:
+            alone, other = display.Display(u.name), display.Display(u.name)
+            u.window(200, 100, "alone", d=alone, pos=(300, 250))
+            u.window(200, 100, "doc", delete=True, d=other, pos=(50, 50))
+            u.window(200, 100, "palette", d=other, pos=(300, 50))
+            u.click(300 + 192, 50 + 11)
+            eq(cut(other), False)
+            u.click(300 + 192, 50 + 11)
+            eq((cut(other), cut(alone)), (True, False))
+            u.click(300 + 192, 250 + 11)
+            eq(cut(alone), True)
+        finally:
+            u.close()
+
+
+@test()
+def modal_while_closing(t):
+    """クローズボタンを押している間にモーダルなウィンドウが開いたら、離しても閉じない"""
+    a = t.window(200, 100, "a", pos=(50, 50), delete=True)
+    t.move(50 + 192, 50 + 11)
+    t.press()
+    m = t.root.create_window(400, 300, 100, 60, 0, X.CopyFromParent)
+    m.set_wm_transient_for(a)
+    m.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    m.map()
+    t.settle()
+    while t.d.pending_events():
+        t.d.next_event()
+    t.release()
+    t.settle()
+    assert not any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+
+
+@test()
+def frame_removed_while_maximized(t):
+    win = t.window(200, 100, "w", pos=(100, 100))
+    t.move(100 + 192, 100 + 131)
+    t.double()
+    win.change_property(t.d.intern_atom("_MOTIF_WM_HINTS"), t.d.intern_atom("_MOTIF_WM_HINTS"), 32, [2, 0, 0, 0, 0])
+    t.settle()
+    eq(t.frame(win), (100, 100, 200, 100))
+    win.configure(x=150)
+    t.settle()
+    eq(t.frame(win)[0], 150)
+
+
+@test()
+def shaped_without_frame(t):
+    """枠がなく四角でないウィンドウは、形の外に後ろが見える。途中で形が変わっても同じ"""
+    win = t.window(100, 100, "s", pos=(100, 100), motif=0)
+    def seen():
+        t.grab()
+        return t.px(110, 110), t.px(190, 190)
+    whole = seen()
+    win.shape_rectangles(shape.SO.Set, shape.SK.Bounding, 0, 0, 0, [(0, 0, 50, 50)])
+    t.settle()
+    part = seen()
+    eq(part[0], whole[0])
+    assert part[1] not in (whole[1], L), part
+
+
+@test()
+def group_modal_over_panel_dialog(t):
+    dock = t.root.create_window(0, 0, 300, 60, 0, X.CopyFromParent)
+    dock.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                         [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
+    dock.map()
+    def member(parent, modal):
+        w = t.root.create_window(50, 100, 100, 60, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=dock)
+        w.set_wm_transient_for(parent)
+        if modal:
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    a = member(dock, False)
+    b = member(t.root, True)
+    eq(t.stack(dock, a, b), [dock, a, b])
+    # 前に出たモーダルの子と、それだけを遮る別のグループのモーダル
+    other = t.window(100, 60, "other", pos=(500, 300))
+    c = t.root.create_window(300, 100, 100, 60, 0, X.CopyFromParent)
+    d = t.root.create_window(320, 120, 100, 60, 0, X.CopyFromParent)
+    for w in (c, d):
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=other)
+    c.set_wm_transient_for(b)
+    d.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    for w in (c, d):
+        w.map()
+        t.settle()
+    eq(t.stack(dock, b, c, d), [dock, b, c, d])
+
+
+@test()
+def focus_holder_dies(t):
+    """WM_TAKE_FOCUS に応えないアプリを待つ間に、フォーカスの残っていたウィンドウが消える"""
+    a = t.window(200, 100, "a", pos=(50, 50))
+    w = t.root.create_window(300, 50, 100, 60, 0, X.CopyFromParent)
+    w.set_wm_hints(flags=Xutil.InputHint, input=0)
+    w.set_wm_protocols([t.d.intern_atom("WM_TAKE_FOCUS")])
+    w.map()
+    t.settle()
+    eq(t.focus(), a.id)
+    a.destroy()
+    t.settle()
+    assert t.focus() not in (X.PointerRoot, X.NONE, t.root.id)
+
+
+@test()
+def hints_after_maximize_and_move(t):
+    win = t.window(200, 100, "w", pos=(100, 100))
+    t.move(100 + 192, 100 + 131)
+    t.double()
+    t.drag(200, 10, 230, 50)
+    x, y, w, h = t.frame(win)
+    eq((x, y), (30, 40))
+    win.set_wm_normal_hints(flags=Xutil.PResizeInc, width_inc=7, height_inc=13)
+    t.settle()
+    eq(t.frame(win), (x, y, w, h))
+
+
+@test()
+def wheel_while_dragging(t):
+    win = t.window(200, 100, "w", pos=(100, 100))
+    t.move(200, 110)
+    t.press()
+    t.move(230, 130)
+    t.click(230, 130, 4)
+    t.release()
+    eq(t.frame(win)[:2], (130, 120))
+
+
+@test()
+def take_focus_modal(t):
+    """WM_TAKE_FOCUS だけのモーダルが開いたら、アプリがフォーカスを移す前でも、親には入力させない"""
+    a = t.window(200, 100, "a", pos=(50, 50))
+    m = t.root.create_window(300, 50, 100, 60, 0, X.CopyFromParent)
+    m.set_wm_transient_for(a)
+    m.set_wm_hints(flags=Xutil.InputHint, input=0)
+    m.set_wm_protocols([t.d.intern_atom("WM_TAKE_FOCUS")])
+    m.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    m.map()
+    t.settle()
+    assert t.focus() != a.id
+
+
+@test()
+def slow_take_focus(t):
+    """WM_TAKE_FOCUS に応えないアプリをはさんでも、モーダルに遮られたウィンドウには入力させない"""
+    def lazy(x, parent=None):
+        w = t.root.create_window(x, 50, 100, 60, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.InputHint, input=0)
+        w.set_wm_protocols([t.d.intern_atom("WM_TAKE_FOCUS")])
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if parent:
+            w.set_wm_transient_for(parent)
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    a = t.window(200, 100, "a", pos=(50, 50))
+    lazy(300)
+    eq(t.focus(), a.id)
+    lazy(450, a)
+    assert t.focus() != a.id
+
+
+@test()
+def shrink_off_screen(t):
+    win = t.window(500, 100, "w", pos=(100, 100))
+    t.drag(400, 110, 0, 110)
+    eq(t.frame(win)[0], -300)
+    win.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=200, max_height=100)
+    t.settle()
+    eq(t.frame(win)[:3], (16 - 202, 100, 202))
+
+
+@test()
+def modal_blocks_only_parent(t):
+    def child(x, parent, modal):
+        w = t.root.create_window(x, 300, 100, 60, 0, X.CopyFromParent)
+        w.set_wm_transient_for(parent)
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if modal:
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    a = t.window(200, 100, "a", pos=(50, 50))
+    b = child(50, a, False)
+    c = child(250, b, True)
+    t.click(100, 120)
+    eq(t.focus(), a.id)
+    t.click(100, 340)
+    eq(t.focus(), c.id)
+
+
+@test()
+def input_only(t):
+    w = t.root.create_window(0, 0, 50, 50, 0, 0, X.InputOnly, X.CopyFromParent)
+    w.map()
+    t.settle()
+    eq((w.query_tree().parent, w.get_attributes().map_state), (t.root, X.IsViewable))
+
+
+@test()
+def type_change(t):
+    a = t.window(200, 100, "a")
+    b = t.window(200, 100, "b")
+    kind = t.d.intern_atom("_NET_WM_WINDOW_TYPE")
+    b.change_property(kind, Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DESKTOP")])
+    t.settle()
+    eq(t.focus(), a.id)
+    eq(t.stack(a, b), [b, a])
+    b.change_property(kind, Xatom.ATOM, 32, [t.d.intern_atom("UNKNOWN_TYPE")])
+    t.settle()
+    eq(t.frame(b)[2:], (202, 141))
+
+
+@test()
+def many_children(t):
+    a = t.window(300, 200, "a", pos=(100, 100))
+    kids = []
+    for i in range(40):
+        k = t.root.create_window(0, 0, 20, 20, 0, X.CopyFromParent)
+        k.set_wm_transient_for(a)
+        k.map()
+        kids.append(k)
+    t.settle(0.5)
+    b = t.window(200, 100, "b", pos=(450, 100))
+    order = t.stack(*kids)
+    t.click(110, 110)
+    eq(t.focus(), a.id)
+    eq(t.stack(a, b, *kids), [b, a, *order])
+
+
+@test()
+def configure_respects_hints(t):
+    win = t.window(200, 100, "c", fixed=True)
+    win.configure(width=50, height=50)
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (200, 100))
+    win.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PMaxSize, min_width=50, max_width=50, min_height=60,
+                            max_height=60)
+    t.settle()
+    g = win.get_geometry()
+    eq((g.width, g.height), (50, 60))
+
+
+@test()
+def window_type_wins(t):
+    a = t.window(300, 200, "a")
+    b = t.d.screen().root.create_window(0, 0, 80, 40, 0, X.CopyFromParent)
+    b.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                      [t.d.intern_atom("_NET_WM_WINDOW_TYPE_UTILITY")])
+    b.set_wm_transient_for(a)
+    b.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PMaxSize, min_width=80, max_width=80, min_height=40,
+                          max_height=40)
+    b.map()
+    t.settle()
+    eq(t.frame(b)[2:], (82, 63))
+
+
+@test()
+def transient_set_later(t):
+    a = t.window(200, 100, "a", pos=(100, 100))
+    b = t.window(200, 100, "b", pos=(150, 150))
+    c = t.window(200, 100, "c", pos=(400, 100))
+    a.set_wm_transient_for(b)
+    t.settle()
+    eq(t.stack(a, b, c), [b, a, c])
+    eq(t.focus(), c.id)
+    b.set_wm_transient_for(a)               # 循環したら、親がないものとして扱う
+    t.settle()
+    eq(t.stack(a, b, c), [b, a, c])
+    t.window(100, 100, "d")
+
+
+@test()
+def no_input_window(t):
+    c = t.window(200, 100, "c")
+    a = t.window(200, 100, "a")
+    b = t.d.screen().root.create_window(0, 0, 100, 100, 0, X.CopyFromParent)
+    b.set_wm_hints(flags=Xutil.InputHint, input=0)
+    b.map()
+    t.settle()
+    eq(t.stack(a, b), [a, b])
+    eq(t.focus(), a.id)
+    c.configure(stack_mode=X.Above)
+    t.settle()
+    b.configure(stack_mode=X.Above)
+    t.settle()
+    eq(t.focus(), c.id)                     # フォーカスは元のまま
+    c.destroy()                             # フォーカスを持っていたウィンドウが消えても、ほかのアプリには移さない
+    t.settle()
+    assert t.focus() not in (a.id, b.id)
+
+
+@test()
+def focus_after_app_took_it(t):
+    """アプリが自分でフォーカスを移した後でも、次のウィンドウにフォーカスが移る"""
+    a = t.window(200, 100, "a")
+    b = t.window(200, 100, "b")
+    b.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle(0.3)
+    b.destroy()
+    t.settle()
+    eq(t.focus(), a.id)
+    t.root.set_input_focus(X.RevertToParent, X.CurrentTime)
+    x, y, w, h = t.frame(a)
+    t.click(x + 20, y + 10)
+    eq(t.focus(), a.id)
+
+
+@test()
+def stolen_window(t):
+    """アプリが別の親へ移したウィンドウをクリックしても、ポインタが固まらない"""
+    a = t.window(200, 100, "a", pos=(50, 100))
+    b = t.window(200, 100, "b", pos=(400, 100))
+    home = t.root.create_window(50, 300, 300, 200, 0, X.CopyFromParent, override_redirect=1)
+    home.map()
+    a.reparent(home, 0, 0)
+    a.map()
+    t.settle()
+    for name in ("WM_STATE", "_NET_FRAME_EXTENTS"):
+        eq(a.get_full_property(t.d.intern_atom(name), X.AnyPropertyType), None)
+    while t.d.pending_events():
+        t.d.next_event()
+    t.click(100, 350)
+    t.click(100, 350)
+    n = sum(e.type == X.ButtonPress for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+    eq(n, 2)
+
+
+@test()
+def shaped_app(t):
+    t.run("xeyes", "-geometry", "150x100+200+200")
+    time.sleep(0.6)
+    t.check(200, 200, [(L, 2, 23, 5, 25)])
+
+
+@test()
+def fixed_while_maximized(t):
+    win = t.window(200, 100, "m")
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    eq(t.frame(win)[2], 768)
+    win.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PMaxSize, min_width=220, max_width=220, min_height=90,
+                            max_height=90)
+    t.settle()
+    eq(t.frame(win), (x, y, 222, 113))
+
+
+@test()
+def synthetic_configure(t):
+    win = t.d.screen().root.create_window(100, 100, 200, 100, 5, X.CopyFromParent, event_mask=X.StructureNotifyMask)
+    win.map()
+    t.settle()
+    x, y, w, h = t.frame(win)
+    while t.d.pending_events():
+        t.d.next_event()
+    win.configure(x=300, y=200)
+    t.settle()
+    ev = [e for e in (t.d.next_event() for _ in range(t.d.pending_events())) if e.type == X.ConfigureNotify][-1]
+    x, y, w, h = t.frame(win)
+    eq((ev.x, ev.y, ev.border_width), (x + 1 - 5, y + 22 - 5, 5))
+
+
+@test()
+def close_button(t):
+    other = display.Display(t.name)
+    keep = t.window(200, 100, "keep")
+    win = t.window(200, 100, "bye", delete=True)
+    x, y, w, h = t.frame(win)
+    cx, cy = x + w - 10, y + 12
+    t.move(cx, cy)
+    t.press()
+    t.grab()
+    eq(t.px(x + w - 17, y + 5), D)
+    t.move(cx - 60, cy + 40)
+    t.release()                            # 外で離す
+    while t.d.pending_events():
+        t.d.next_event()
+    t.click(cx, cy)
+    msgs = [e for e in (t.d.next_event() for _ in range(t.d.pending_events())) if e.type == X.ClientMessage]
+    eq(len(msgs), 1)
+    eq(msgs[0].data[1][0], t.d.intern_atom("WM_DELETE_WINDOW"))
+    win.destroy()
+    t.settle()
+    eq(t.focus(), keep.id)
+    rude = t.window(200, 100, "rude", d=other)   # WM_DELETE_WINDOW に対応しない
+    x, y, w, h = t.frame(rude)
+    t.click(x + w - 10, y + 12)
+    time.sleep(0.3)
+    ids = [c.id for f in t.root.query_tree().children for c in f.query_tree().children]
+    assert rude.id not in ids, "閉じていない"
+
+
+@test()
+def undecorated(t):
+    win = t.window(200, 100, "csd", motif=0)
+    eq(t.frame(win)[2:], (200, 100))
+
+
+@test()
+def withdraw_and_remap(t):
+    win = t.window(200, 100, "w")
+    win.unmap()
+    t.settle()
+    state = win.get_full_property(t.d.intern_atom("WM_STATE"), X.AnyPropertyType).value[0]
+    eq((state, win.query_tree().parent), (0, t.root))
+    win.map()
+    t.settle()
+    assert win.query_tree().parent != t.root
+    eq(win.get_full_property(t.d.intern_atom("WM_STATE"), X.AnyPropertyType).value[0], 1)
+
+
+@test()
+def remap_keeps_place(t):
+    """位置を指定したウィンドウを、隠して出し直してもずれない"""
+    for g in (X.NorthWestGravity, X.SouthEastGravity, X.StaticGravity):
+        win = t.window(200, 100, "w", pos=(150, 160), win_gravity=g)
+        at = t.frame(win)
+        for _ in range(2):
+            win.unmap()
+            t.settle()
+            win.map()
+            t.settle()
+            eq(t.frame(win), at)
+        win.destroy()
+
+
+@test()
+def fake_reparent(t):
+    """合成の ReparentNotify があっても、隠しただけのウィンドウを壊さない"""
+    win = t.window(200, 100, "w")
+    t.d.grab_server()
+    win.unmap()
+    frame = win.query_tree().parent
+    win.send_event(event.ReparentNotify(event=win, window=win, parent=t.root, x=0, y=0, override=0),
+                   event_mask=X.StructureNotifyMask)
+    t.d.ungrab_server()
+    t.settle()
+    win.map()
+    t.settle()
+    assert win.query_tree().parent != t.root
+    eq(win.get_attributes().map_state, X.IsViewable)
+
+
+@test()
+def app_grabs_a_button(t):
+    """アプリが一部のボタンをグラブしていても、クリックで前に出て、モーダルなウィンドウは操作を遮る"""
+    a = t.window(200, 100, "a", pos=(50, 50))
+    a.grab_button(1, X.ControlMask, False, X.ButtonPressMask, X.GrabModeAsync, X.GrabModeAsync, 0, 0)
+    a.change_attributes(event_mask=X.ButtonPressMask)
+    b = t.window(200, 100, "b", pos=(300, 250))
+    t.click(150, 120)
+    eq(t.focus(), a.id)
+    m = t.root.create_window(300, 50, 100, 60, 0, X.CopyFromParent)
+    m.set_wm_transient_for(a)
+    m.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+    m.map()
+    t.settle()
+    while t.d.pending_events():
+        t.d.next_event()
+    t.click(150, 120)
+    assert not any(e.type == X.ButtonPress for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+    eq(t.focus(), m.id)
+
+
+@test()
+def quick_click_on_title(t):
+    """アクティブでない枠を、待たずに押して離しても、ドラッグが残らない"""
+    a = t.window(200, 100, "a", pos=(50, 50))
+    b = t.window(200, 100, "b", pos=(300, 250))
+    for win, x, y in ((a, 100, 60), (b, 350, 260)) * 5:
+        t.move(x, y)
+        xtest.fake_input(t.d, X.ButtonPress, 1)
+        xtest.fake_input(t.d, X.ButtonRelease, 1)
+        t.settle()
+        eq(t.focus(), win.id)
+        t.move(x + 40, y + 40)
+        t.settle()
+        eq(t.root.grab_pointer(False, 0, X.GrabModeAsync, X.GrabModeAsync, 0, 0, X.CurrentTime), X.GrabSuccess)
+        t.d.ungrab_pointer(X.CurrentTime)
+        t.d.sync()
+    eq((t.frame(a)[:2], t.frame(b)[:2]), ((50, 50), (300, 250)))
+
+
+@test()
+def map_while_quitting(t):
+    win = t.root.create_window(50, 50, 100, 60, 0, X.CopyFromParent)
+    t.d.sync()
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.send_signal(signal.SIGSTOP)
+    win.map()
+    t.d.flush()  # 止まった WM がサーバーをグラブしていると、sync は戻らない
+    t.wm.send_signal(signal.SIGCONT)
+    eq(t.wm.wait(10), 0)
+    t.d.sync()
+    eq(win.get_attributes().map_state, X.IsViewable)
+    t.start_wm()
+
+
+@test()
+def adopt_then_maximize(t):
+    """起動したときに動かした分は、途中で最大化して戻しても、終了するときに戻す"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    win = t.root.create_window(100, 0, 200, 100, 0, X.CopyFromParent)
+    win.map()
+    t.settle()
+    t.start_wm()
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    eq(t.frame(win)[:2], (0, 0))
+    _, _, fw, fh = t.frame(win)
+    time.sleep(0.6)
+    t.move(fw - 10, fh - 10)
+    t.double()
+    eq(t.frame(win), (x, y, w, h))
+    t.wm.send_signal(signal.SIGTERM)
+    eq(t.wm.wait(10), 0)
+    g = win.get_geometry()
+    eq((g.x, g.y), (100, 0))
+    t.start_wm()
+
+
+@test()
+def group_change_keeps_focus(t):
+    a = t.window(200, 100, "a", pos=(50, 50))
+    field = a.create_window(0, 0, 50, 20, 0, X.CopyFromParent)
+    field.map()
+    field.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    a.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=a)
+    t.settle()
+    eq(t.focus(), field.id)
+
+
+@test()
+def popup_keeps_focus(t):
+    """管理していないポップアップがフォーカスを持っているとき、ほかのウィンドウが閉じても奪わない"""
+    a = t.window(200, 100, "a", pos=(50, 50))
+    b = t.window(200, 100, "b", pos=(300, 250))
+    p = t.root.create_window(400, 50, 50, 50, 0, X.CopyFromParent, override_redirect=True)
+    p.map()
+    p.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+    t.settle()
+    a.destroy()
+    t.settle()
+    eq(t.focus(), p.id)
+
+
+@test()
+def panel_dialog_stays_on_quit(t):
+    def dock(x):
+        w = t.root.create_window(x, 0, 300, 60, 0, X.CopyFromParent)
+        w.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                          [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
+        w.map()
+        t.settle()
+        return w
+    p = dock(0)
+    dlg = t.window(200, 100, "d", dialog=p, pos=(10, 10))
+    q = dock(100)
+    dlg.configure(stack_mode=X.Above)
+    t.settle()
+    before = t.stack(p, dlg, q)
+    t.wm.send_signal(signal.SIGTERM)
+    eq(t.wm.wait(10), 0)
+    ids = {w.id: w for w in (p, dlg, q)}
+    eq([ids[w.id] for w in t.root.query_tree().children if w.id in ids], before)
+    t.start_wm()
+
+
+@test()
+def focus_model_changes(t):
+    a = t.window(200, 100, "a", pos=(50, 50))
+    b = t.root.create_window(300, 50, 100, 60, 0, X.CopyFromParent)
+    b.set_wm_hints(flags=Xutil.InputHint, input=0)
+    b.set_wm_protocols([t.d.intern_atom("WM_TAKE_FOCUS")])
+    b.map()
+    t.settle()
+    eq(t.focus(), a.id)
+    b.set_wm_hints(flags=Xutil.InputHint, input=1)
+    t.settle()
+    eq(t.focus(), b.id)
+
+
+@test()
+def drag_on_second_monitor(t):
+    for name, x, out in (("L", 0, "screen"), ("R", 384, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"384/100x512/130+{x}+0", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    t.settle()
+    win = t.window(200, 100, "w", pos=(450, 100))
+    t.drag(500, 110, 760, 310)                          # 半分以上が画面の外に出る
+    eq(t.frame(win)[:2], (710, 300))
+    win.configure(x=2000, y=300)
+    t.settle()
+    eq(t.frame(win)[:2], (768 - 16, 300))
+
+
+@test()
+def lower_behind(t):
+    """後ろのウィンドウが自分で下がっても、アクティブなウィンドウは変わらない"""
+    c = t.window(200, 100, "c", pos=(300, 250))
+    a = t.window(200, 100, "a", pos=(50, 50))
+    t.window(100, 50, "b", dialog=a, pos=(60, 200))
+    t.click(150, 60)
+    eq(t.focus(), a.id)
+    c.configure(stack_mode=X.Below)
+    t.settle()
+    eq(t.focus(), a.id)
+
+
+@test()
+def increments_below_base(t):
+    win = t.window(200, 100, "w")
+    win.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PBaseSize | Xutil.PResizeInc, min_width=100, min_height=50,
+                            base_width=120, base_height=50, width_inc=10, height_inc=1)
+    win.configure(width=115)
+    t.settle()
+    eq(win.get_geometry().width, 110)
+
+
+@test()
+def configure_request(t):
+    win = t.window(200, 100, "c", pos=(100, 100))
+    eq(t.frame(win)[:2], (100, 100))
+    win.configure(x=150, y=160, width=250, height=120)
+    t.settle()
+    eq(t.frame(win), (150, 160, 252, 120 + 41))
+    win.configure(width=260)                # 大きさだけ変えても位置は動かない
+    t.settle()
+    eq(t.frame(win)[:2], (150, 160))
+    s = t.window(100, 100, "static", pos=(300, 200), win_gravity=X.StaticGravity)
+    eq(t.frame(s)[:2], (299, 178))
+    se = t.window(100, 100, "se", pos=(500, 300), win_gravity=X.SouthEastGravity)
+    eq(t.frame(se)[:2], (498, 259))
+
+
+@test()
+def hints_change(t):
+    win = t.window(200, 100, "h")
+    win.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PMaxSize, min_width=200, max_width=200, min_height=100,
+                            max_height=100)
+    t.settle()
+    eq(t.frame(win)[3], 22 + 100 + 1)
+
+
+@test()
+def title_change(t):
+    win = t.window(300, 50, "")
+    x, y, w, h = t.frame(win)
+    t.check(x, y, [(W, 60, 6, 236, 19)])
+    small = t.window(80, 50, "")
+    sx, sy, _, _ = t.frame(small)
+    t.check(sx, sy, [(K, 28, 4, 47, 4)])
+    small.destroy()
+    t.settle()
+    win.change_property(t.d.intern_atom("_NET_WM_NAME"), t.d.intern_atom("UTF8_STRING"), 8,
+                        "変更 \U0001f600 \u0301é".encode() + b"\xff\xe3\x81")
+    t.settle()
+    t.grab()
+    assert any(t.px(i, j) == K for i in range(x + 60, x + 237) for j in range(y + 7, y + 19))
+    win.change_property(t.d.intern_atom("_NET_WM_NAME"), t.d.intern_atom("UTF8_STRING"), 8, ("長" * 200).encode())
+    t.settle()
+    t.check(x, y, [(W, 9 + 2, 6, 302 - 27, 6), (W, 302 - 25, 5, 302 - 25, 19), (D, 279, 4, 284, 19)])
+
+
+@test()
+def tiny_window(t):
+    win = t.window(5, 5, "tiny", fixed=True)
+    eq(t.frame(win)[2:], (7, 28))
+
+
+@test()
+def restart(t):
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    t.wm = None
+    win = t.window(200, 100, "already", pos=(120, 130))
+    other = t.window(200, 100, "other", pos=(140, 150))
+    hidden = t.root.create_window(0, 0, 10, 10, 0, X.CopyFromParent)
+    for _ in range(2):
+        t.start_wm()
+        eq(t.frame(win), (119, 108, 202, 141))
+        eq(hidden.query_tree().parent, t.root)
+        eq(t.stack(win, other), [win, other])
+        t.wm.send_signal(signal.SIGTERM)
+        eq(t.wm.wait(10), 0)
+        g = win.get_geometry()
+        eq((win.query_tree().parent, g.x, g.y), (t.root, 120, 130))
+        eq(win.get_attributes().map_state, X.IsViewable)
+    t.wm = None
+
+
+@test()
+def second_instance(t):
+    p = subprocess.run([WM], env=t.env(), stderr=subprocess.PIPE, timeout=10)
+    eq(p.returncode, 1)
+    old = t.wm
+    win = t.window(200, 100)
+    t.start_wm("-replace")
+    eq(old.wait(10), 0)
+    wait(lambda: win.query_tree().parent != t.root, "引き継いだウィンドウに枠がない")
+
+
+@test()
+def vanishing_windows(t):
+    """すぐに消えるウィンドウを続けて開いても落ちない"""
+    for i in range(60):
+        other = display.Display(t.name)
+        w = other.screen().root.create_window(0, 0, 50, 50, 0, X.CopyFromParent)
+        w.map()
+        other.flush()
+        if i % 2:
+            other.sync()
+        other.close()
+    t.settle(0.5)
+    win = t.window()
+    assert win.query_tree().parent != t.root
+
+
+@test(1, 2)
+def xterm_and_xclock(t):
+    t.run("xterm", "-title", "端末")
+    t.run("xclock")
+    def managed():
+        return [c for f in t.root.query_tree().children for c in f.query_tree().children
+                if c.get_wm_class() and c.get_wm_class()[1] in ("XTerm", "XClock")]
+    wait(lambda: len(managed()) == 2, "xterm と xclock に枠が付かない")
+
+
+@test(1, 2)
+def screenshot(t):
+    """見た目を確かめるための画面。SXW_SHOT に保存先を指定したときだけ残す"""
+    s = t.s
+    t.window(586 * s, 230 * s, "シャーペン A:¥TEXT1.PEN")
+    win = t.window(530 * s, 260 * s, "日本語のタイトル")
+    t.window(220 * s, 60 * s, "確認", fixed=True, dialog=win)
+    t.window(386 * s, 102 * s, "コントロールパネル", fixed=True, pos=(93 * s, 290 * s))
+    if os.environ.get("SXW_SHOT"):
+        t.save(f"{os.environ['SXW_SHOT']}-{s}.png")
+
+
+def main():
+    want = sys.argv[2:]
+    failed = 0
+    for name, f, s in TESTS:
+        if want and not any(w in name for w in want):
+            continue
+        t = None
+        try:
+            t = Session(scale=s, size=f"{768 * s}x{512 * s}")
+            f(t)
+            t.close()
+            print("ok  ", name)
+        except Exception:
+            failed += 1
+            print("FAIL", name)
+            traceback.print_exc()
+            if t:
+                for f in (lambda: t.save(f"build/fail-{name}.png"), t.close):
+                    try:
+                        f()
+                    except Exception as e:
+                        print("   ", e)
+    print("失敗:", failed)
+    sys.exit(failed > 0)
+
+
+main()
