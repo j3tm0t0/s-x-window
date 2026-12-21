@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define VERSION "0.1.0"
+
 /* 画面の部品は、SX-Window と同じ寸法 (論理ドット) の Canvas に描き、
    画面に送るときに scale 倍する。クライアントの大きさと位置は画面の画素で持つ。 */
 
@@ -57,6 +59,7 @@ struct Client {
     bool filled;           /* 最大化した位置から動かしていない */
     bool rehinted;         /* 最大化している間に WM_NORMAL_HINTS が変わった */
     bool sunmoved;         /* 最大化する前の unmoved */
+    int mx, my;            /* client_arrange の作業用 */
     int rank;              /* client_layer の作業用 */
     int last_layer;        /* 終了するときの作業用 */
     bool mark;             /* 重なり順を替えるときの作業用 */
@@ -75,10 +78,11 @@ Time server_time(void);
 extern Atom WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, UTF8_STRING, _NET_WM_NAME,
     _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_UTILITY,
     _NET_WM_WINDOW_TYPE_TOOLBAR, _NET_WM_WINDOW_TYPE_MENU, _NET_WM_WINDOW_TYPE_DIALOG, _NET_WM_WINDOW_TYPE_DOCK, _NET_WM_WINDOW_TYPE_DESKTOP,
-    _NET_WM_WINDOW_TYPE_SPLASH, _NET_WM_WINDOW_TYPE_NOTIFICATION, _MOTIF_WM_HINTS, _NET_FRAME_EXTENTS;
+    _NET_WM_WINDOW_TYPE_SPLASH, _NET_WM_WINDOW_TYPE_NOTIFICATION, _MOTIF_WM_HINTS, _NET_FRAME_EXTENTS, _SXW_SAVED;
 Rect monitor_at(int x, int y);
 bool monitor_shows(int x, int y, int w, int keep);
 void trap_errors(void);
+void window_menu_gone(const Client *c);
 bool untrap_errors(void);  /* 囲んだ範囲でエラーが起きていれば true */
 
 /* draw.c */
@@ -108,7 +112,7 @@ int client_layer(const Client *c);
 Client *client_by_window(Window w);       /* アプリのウィンドウか枠から探す */
 void client_manage(Window w, bool existing);
 void client_unmanage(Client *c, bool withdrawn);
-void client_release_all(void);
+void client_release_all(bool restarting);
 void client_adopted(Window focus);
 void client_focus_moved(void);
 bool client_moved_away(const Client *c);
@@ -127,6 +131,45 @@ bool client_has_siblings(const Client *c);
 void client_send_configure(const Client *c);
 void client_configure_request(XConfigureRequestEvent *e);
 void client_property(Client *c, Atom a);
+
+void client_raise_last(void);             /* 一番後ろのウィンドウを最前面に出す */
+void client_lower_first(void);            /* 最前面のウィンドウを、親子をまとめて一番後ろに下げる */
+void client_close_all(void);
+void client_arrange(void);                /* 重なりをずらして並べ直す */
+
+/* menu.c */
+typedef enum {
+    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_ARRANGE,
+    ACT_MAXIMIZE, ACT_CLOSE,
+} Action;
+typedef struct { char *label; Action act; char *cmd; } MenuItem;
+typedef struct { MenuItem *item; int n; } Menu;
+void menu_add(Menu *m, const char *label, Action act, const char *cmd);
+void menu_clear(Menu *m);
+bool menu_active(void);
+void menu_open(const Menu *m, int rx, int ry);
+void menu_raise(void);
+void menu_close(void);
+void menu_press(unsigned int button, int rx, int ry);
+void menu_motion(int rx, int ry);
+const MenuItem *menu_release(unsigned int button, int rx, int ry);
+void menu_expose(Window w);
+int menu_timeout(void);
+void menu_tick(void);
+
+/* desktop.c */
+extern Window launcher;
+void desktop_init(void);
+void desktop_place(void);
+void desktop_clear_launcher(int w, int *x, int y);
+void desktop_tini(void);
+void desktop_expose(Window w);
+void desktop_press(const XButtonEvent *e);
+void desktop_window_menu(Client *c, int rx, int ry);
+void spawn(const char *cmd);
+
+/* about.c */
+int about_main(void);
 
 /* xid.c */
 int same_client(Display *d, XID a, XID b);

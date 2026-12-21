@@ -334,12 +334,14 @@ void client_keep_reachable(Client *c)
 {
     Extents e = frame_extents(c);
     int fw = e.l + c->w + e.r, keep = 16 * scale, x = c->x, y = c->y;
-    if (monitor_shows(x, y, fw, keep)) return;
+    desktop_clear_launcher(fw, &x, y);
+    if (x == c->x && monitor_shows(x, y, fw, keep)) return;
     Rect m = monitor_at(x + fw / 2, y + keep / 2);
     if (x > m.x + m.w - keep) x = m.x + m.w - keep;
     if (x < m.x + keep - fw) x = m.x + keep - fw;
     if (y > m.y + m.h - keep) y = m.y + m.h - keep;
     if (y < m.y) y = m.y;
+    desktop_clear_launcher(fw, &x, y);
     if (x != c->x || y != c->y) client_place(c, x, y, c->w, c->h);
 }
 
@@ -376,6 +378,8 @@ static void place_resized(Client *c, int x, int y, int w, int h)
     c->dy = dy;
     c->unmoved = unmoved;
 }
+
+static Rect fill_size(Client *c, int *w, int *h);
 
 /* 位置をアプリに任せるウィンドウか。パネルなどは、画面の端に隠れていることもある */
 static bool app_places(const Client *c)
@@ -462,13 +466,15 @@ static void restack(void)
     int n = 0;
     for (Client *c = clients; c; c = c->next) n++;
     if (!n) return;
-    Window *w = malloc(n * sizeof *w);
+    Window *w = malloc((n + 1) * sizeof *w);
     if (!w) return;
     n = 0;
     rank_all();
-    for (int l = LAYER_NOTIFY; l >= LAYER_DESKTOP; l--)
+    for (int l = LAYER_NOTIFY; l >= LAYER_DESKTOP; l--) {
+        if (l == LAYER_DOCK && launcher) w[n++] = launcher;
         for (Client *c = clients; c; c = c->next)
             if (c->rank == l) w[n++] = c->frame;
+    }
     /* 一番前のものは、前回の並びで一番前だった枠のすぐ前に置く。XRaiseWindow を使うと、
        アプリが開いているメニュー (override_redirect) より前に出てしまう */
     static Window *last;
@@ -481,6 +487,7 @@ static void restack(void)
     else if (below != w[0])
         XConfigureWindow(dpy, w[0], CWSibling | CWStackMode, &(XWindowChanges){.sibling = below, .stack_mode = Above});
     XRestackWindows(dpy, w, n);
+    menu_raise();
     free(last);
     last = w;
     nlast = n;
@@ -807,6 +814,19 @@ void client_lower(Client *c, bool next)
     activate_or_modal(with_active || next ? usable(clients) : active, false, false);
 }
 
+void client_raise_last(void)
+{
+    Client *last = NULL;
+    for (Client *c = usable(clients); c; c = usable(c->next)) last = c;
+    if (last) client_raise(last);
+}
+
+void client_lower_first(void)
+{
+    Client *c = usable(clients);
+    if (c) client_lower(c, true);
+}
+
 /* ICCCM の win_gravity に従い、アプリが求めた位置から枠の左上の位置を求める */
 static void apply_gravity(const Client *c, int bw, int *x, int *y)
 {
@@ -826,9 +846,10 @@ static void apply_gravity(const Client *c, int bw, int *x, int *y)
 }
 
 /* 新しいウィンドウの位置。SX-Window と同じく (47,25) から右下へ 32 ドットずつずらす */
-static void initial_place(const Client *c, int *x, int *y)
+static int step;
+
+static void initial_place(const Client *c, bool cascade, int *x, int *y)
 {
-    static int step;
     Extents e = frame_extents(c);
     int fw = e.l + c->w + e.r, fh = e.t + c->h + e.b;
     Client *parent = parent_of(c);
@@ -838,7 +859,7 @@ static void initial_place(const Client *c, int *x, int *y)
         *x = parent->x + (pe.l + parent->w + pe.r - fw) / 2;
         *y = parent->y + (pe.t + parent->h + pe.b - fh) / 2;
         m = monitor_at(parent->x + parent->w / 2, parent->y + parent->h / 2);
-    } else if (c->dialog || c->unmanaged_type) {
+    } else if (!cascade && (c->dialog || c->unmanaged_type)) {
         *x = m.x + (m.w - fw) / 2;
         *y = m.y + (m.h - fh) / 2;
     } else {
@@ -936,6 +957,23 @@ static void manage(Window w, bool existing)
         ox = c->x, oy = c->y;
         if (c->y < 0 && !app_places(c)) c->y = 0;  /* タイトルバーが見えるように下げる */
         fit_limits(c, &c->w, &c->h);
+        unsigned long n;
+        long *v = get_prop(w, _SXW_SAVED, XA_CARDINAL, &n);  /* 再起動の前に広げてあった */
+        bool sane = v && n == 7;  /* アプリも書けるので、範囲を確かめる */
+        for (int i = 0; sane && i < 7; i++) sane = (int)v[i] >= -2 * MAX_SIZE && (int)v[i] <= 2 * MAX_SIZE;
+        if (sane && (c->type == FRAME_NORMAL || c->type == FRAME_NONE)) {
+            c->saved = (Rect){(int)v[0], (int)v[1], (int)v[2], (int)v[3]};
+            fit_limits(c, &c->saved.w, &c->saved.h);
+            c->sdx = (int)v[4];
+            c->sdy = (int)v[5];
+            c->rehinted = v[6];
+            c->maximized = true;
+            int fw, fh;
+            Rect m = fill_size(c, &fw, &fh);
+            c->filled = c->w == fw && c->h == fh && c->x == m.x && c->y == m.y;
+        }
+        if (v) XFree(v);
+        XDeleteProperty(dpy, w, _SXW_SAVED);
     } else {
         client_constrain(c, 0, &c->w, &c->h);
         if (app_places(c) || c->hints.flags & USPosition || (c->hints.flags & PPosition && (a.x || a.y))) {
@@ -943,7 +981,7 @@ static void manage(Window w, bool existing)
             c->y = a.y;
             apply_gravity(c, a.border_width, &c->x, &c->y);
         } else {
-            initial_place(c, &c->x, &c->y);
+            initial_place(c, false, &c->x, &c->y);
         }
     }
 
@@ -1036,6 +1074,7 @@ void client_adopted(Window focus)
 void client_unmanage(Client *c, bool withdrawn)
 {
     drag_client_gone(c);
+    window_menu_gone(c);
     bool was_active = c == active;
     if (was_active) active = NULL;
     if (c == focused) focused = NULL;
@@ -1070,7 +1109,7 @@ void client_unmanage(Client *c, bool withdrawn)
 }
 
 /* 終了するとき、すべてのウィンドウを表示したまま root に戻す。重なり順は後ろから戻して保つ。サーバーをグラブして呼ぶ */
-void client_release_all(void)
+void client_release_all(bool restarting)
 {
     Window focus;
     int revert;
@@ -1087,6 +1126,10 @@ void client_release_all(void)
         bool away = client_moved_away(c);
         unlink_client(c);
         trap_errors();
+        if (restarting && c->maximized && !away) {
+            long v[7] = {c->saved.x, c->saved.y, c->saved.w, c->saved.h, c->sdx, c->sdy, c->rehinted};
+            XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 7);
+        }
         if (away) forget_window(c);
         else let_go(c, c->x - c->dx + e.l - c->old_border, c->y - c->dy + e.t - c->old_border);
         untrap_errors();
@@ -1115,7 +1158,10 @@ static void fill_screen(Client *c)
 {
     int w, h;
     Rect m = fill_size(c, &w, &h);
-    client_place(c, m.x, m.y, w, h);
+    Extents e = frame_extents(c);
+    int x = m.x;
+    desktop_clear_launcher(e.l + w + e.r, &x, m.y);  /* 最大サイズが小さいと、アイコンの後ろに隠れる */
+    client_place(c, x, m.y, w, h);
     c->filled = true;
 }
 
@@ -1182,6 +1228,98 @@ void client_close(Client *c)
     ev.xclient.data.l[0] = WM_DELETE_WINDOW;
     ev.xclient.data.l[1] = last_time;
     XSendEvent(dpy, c->win, False, NoEventMask, &ev);
+}
+
+void client_close_all(void)
+{
+    /* client_close は一覧を変えない。実際に消えるのは、アプリが閉じた後 */
+    for (Client *c = clients; c; c = c->next) {
+        if (c->unmanaged_type) continue;
+        if (c->delete_window) {
+            client_close(c);
+            continue;
+        }
+        /* 対応していないウィンドウは、接続ごとに 1 回だけ切る。同じ接続に、閉じるよう求められる書類があれば残す */
+        bool spare = false, first = true, before = true;
+        for (const Client *k = clients; k; k = k->next) {
+            if (k == c) {
+                before = false;
+                continue;
+            }
+            if (!same_client(dpy, k->win, c->win)) continue;
+            if (k->delete_window || k->unmanaged_type) spare = true;
+            else if (before) first = false;
+        }
+        if (spare || !first) continue;
+        trap_errors();
+        XKillClient(dpy, c->win);
+        untrap_errors();
+    }
+}
+
+void client_arrange(void)
+{
+    int n = 0;
+    for (Client *c = clients; c; c = c->next) n++;
+    Client **list = malloc((n + 1) * sizeof *list);
+    if (!list) return;
+    n = 0;
+    for (Client *c = clients; c; c = c->next)
+        if (!c->unmanaged_type && !parent_of(c)) list[n++] = c;
+    step = 0;
+    while (n--) {
+        Client *c = list[n];
+        bool center = c->maximized;  /* 広げた親の上では、子がどちらの大きさに合わせて置かれたか分からない */
+        int w = c->w, h = c->h;
+        if (c->maximized) {
+            c->maximized = false;
+            w = c->saved.w;
+            h = c->saved.h;
+            if (c->rehinted) client_constrain(c, 0, &w, &h);  /* 広げている間にヒントが変わった */
+            c->rehinted = false;
+        }
+        /* 置く位置は戻した後の大きさで決める。client_place には今の大きさとの違いを渡す */
+        int ow = c->w, oh = c->h, x, y;
+        c->w = w;
+        c->h = h;
+        initial_place(c, true, &x, &y);
+        c->w = ow;
+        c->h = oh;
+        int dx = x - c->x, dy = y - c->y;
+        client_place(c, x, y, w, h);
+        /* 子は親と一緒に動かす。親を広げてあったときは、子がどちらの大きさに合わせて置かれたか分からないので、
+           開いたときと同じく親の中央に置く。孫は、その子と一緒に動かす。先に全部の移動量を決める */
+        for (Client *k = clients; k; k = k->next) {
+            if (!descends(k, c)) continue;
+            k->mx = dx;
+            k->my = dy;
+            if (!center) continue;
+            const Client *child = k;
+            while (parent_of(child) != c) child = parent_of(child);
+            Client normal = *child;
+            if (child->maximized) {
+                normal.x = child->saved.x;
+                normal.y = child->saved.y;
+                normal.w = child->saved.w;
+                normal.h = child->saved.h;
+            }
+            initial_place(&normal, true, &x, &y);
+            k->mx = x - normal.x;
+            k->my = y - normal.y;
+        }
+        for (Client *k = clients; k; k = k->next) {
+            if (!descends(k, c) || app_places(k)) continue;  /* 通知などは、アプリが決めた位置から動かさない */
+            if (k->maximized) {  /* 元に戻したときに親に付いてくるようにする */
+                k->saved.x += k->mx;
+                k->saved.y += k->my;
+                k->sdx = k->sdy = 0;
+            } else {
+                client_place(k, k->x + k->mx, k->y + k->my, k->w, k->h);
+                client_keep_reachable(k);
+            }
+        }
+    }
+    free(list);
 }
 
 /* アプリの都合で大きさが w、h に変わるとき、win_gravity の示す側が動かないように位置を直す */
@@ -1256,6 +1394,7 @@ void client_property(Client *c, Atom a)
         if (t != c->type) {
             drag_client_gone(c);
             Extents old = frame_extents(c);
+            window_menu_gone(c);  /* 選べる項目が変わる */
             c->type = t;
             if (c->unmoved) {  /* 中身は枠の厚さの分だけずれるが、終わるときは元の位置に戻す */
                 c->dx += frame_extents(c).l - old.l;
