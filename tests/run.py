@@ -3542,18 +3542,20 @@ def control_panel_and_display(t):
 
 
 FAKE_WPCTL = r"""#!/bin/sh
-# 音量を $STATE に「音量 消音」で持つ wpctl の代わり
+# 音量を $STATE に「音量 消音」で持つ wpctl の代わり。既定の出力の ID は 42。ID を決めずに変えようとすると失敗する
 [ -n "$SLOW" ] && SLEEP "$SLOW"
 read v m < "$STATE"
-case "$1 $2" in
-"set-mute @DEFAULT_AUDIO_SINK@") if [ "$3" = toggle ]; then m=$((1 - m)); else m=$3; fi ;;
-"set-volume -l") n=${5%%%+}; v=$((v + n)); [ $v -gt 100 ] && v=100 ;;
-"set-volume @DEFAULT_AUDIO_SINK@") n=${3%%%-}; v=$((v - n)); [ $v -lt 0 ] && v=0 ;;
-"get-volume @DEFAULT_AUDIO_SINK@") printf 'Volume: %d.%02d' $((v / 100)) $((v % 100)); [ $m = 1 ] && printf ' [MUTED]'; echo ;;
+echo "$*" >> "$STATE.log"
+case "$1" in
+inspect) [ "$2" = @DEFAULT_AUDIO_SINK@ ] && echo "id 42, type PipeWire:Interface:Node" && exit 0 ;;
+set-mute) [ "$2" = 42 ] || exit 1; if [ "$3" = toggle ]; then m=$((1 - m)); else m=$3; fi ;;
+set-volume)
+    if [ "$2" = -l ]; then [ "$4" = 42 ] || exit 1; n=${5%%%+}; v=$((v + n)); [ $v -gt 100 ] && v=100
+    else [ "$2" = 42 ] || exit 1; n=${3%%%-}; v=$((v - n)); [ $v -lt 0 ] && v=0; fi ;;
+get-volume) [ "$2" = 42 ] || exit 1; printf 'Volume: %d.%02d' $((v / 100)) $((v % 100)); [ $m = 1 ] && printf ' [MUTED]'; echo ;;
 *) exit 1 ;;
 esac
 echo "$v $m" > "$STATE"
-echo "$*" >> "$STATE.log"
 """
 
 
@@ -3665,7 +3667,7 @@ def volume_unmute_after_cap(t):
         wait(lambda: open(tmp + "/state").read().split() == ["100", "0"], "100% で消音が解けない")
         with open(tmp + "/state.log") as f:
             log = [l.split()[0] for l in f]
-        eq(log[:2], ["set-volume", "set-mute"])
+        eq(log[:3], ["inspect", "set-volume", "set-mute"])
 
 
 @test()
