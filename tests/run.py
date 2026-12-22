@@ -3656,12 +3656,12 @@ def volume_keys_order(t):
 
 @test()
 def volume_wpctl_hangs(t):
-    """wpctl が 1 回あたり 5 秒で終わらなければ止め、「変えられない」と表示する。その後のキーはまた使える"""
+    """wpctl が 5 秒で終わらなければ止め、「変えられない」と表示する。その後のキーはまた使える"""
     with tempfile.TemporaryDirectory() as tmp:
         volume_session(t, tmp, "20 0", slow="30")
-        volume_key(t, XF86_LOWER)               # set-volume と get-volume の 2 回なので 10 秒待つ
-        t.settle(9)
-        assert not volume_osd(t), "10 秒たつ前に表示した"
+        volume_key(t, XF86_LOWER)
+        t.settle(4)
+        assert not volume_osd(t), "5 秒たつ前に表示した"
         wait(lambda: volume_osd(t), "止めた後に表示しない", 4)
         os.remove(tmp + "/wpctl")
         with open(tmp + "/wpctl", "w") as f:
@@ -3708,6 +3708,21 @@ def volume_above_outline(t):
         ids = [c.id for c in kids]
         assert ids.index(osd) > ids.index(outlines[-1]), "輪郭が音量の表示より前に出た"
         t.key("Escape")
+
+
+@test()
+def volume_above_popup(t):
+    """音量の表示中にアプリが開いたメニュー (override_redirect) より、音量の表示を前に出す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "音量が表示されない")
+        osd = volume_osd(t).id
+        pop = t.root.create_window(300, 360, 200, 100, 0, X.CopyFromParent, override_redirect=True)
+        pop.map()
+        t.settle(0.3)
+        ids = [c.id for c in t.root.query_tree().children]
+        assert ids.index(osd) > ids.index(pop.id), "アプリのメニューが音量の表示より前に出た"
 
 
 @test()

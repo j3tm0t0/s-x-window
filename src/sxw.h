@@ -4,6 +4,7 @@
 #include <X11/Xutil.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #define VERSION "0.2.0"
 
@@ -240,11 +241,11 @@ void xsettings_tini(void);
 
 /* volume.c */
 void volume_change(int dir);  /* 1 で上げ、-1 で下げ、0 で消音を切り替える */
-int volume_fd(void);
-void volume_read(void);
+void volume_reaped(pid_t pid, int status);
 int volume_timeout(void);
 void volume_tick(void);
 void volume_raise(void);
+void volume_raise_over(Window w);  /* w が開いたとき */
 void volume_expose(Window w);
 void volume_tini(void);
 

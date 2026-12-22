@@ -507,6 +507,9 @@ static void handle(XEvent *e)
         if (e->xconfigure.window == root && !e->xconfigure.send_event) screen_changed(e);
         break;
     case ConfigureRequest: client_configure_request(&e->xconfigurerequest); break;
+    case MapNotify:  /* アプリが開いたメニューなどより、音量の表示を前に出す */
+        if (e->xmap.event == root && e->xmap.override_redirect) volume_raise_over(e->xmap.window);
+        break;
     case UnmapNotify:
         c = client_by_window(e->xunmap.window);
         if (!c || c->win != e->xunmap.window) break;
@@ -695,7 +698,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
     unsetenv("SXW_RESTARTED");
 
-    struct pollfd fds[3] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN}, {.events = POLLIN}};
+    struct pollfd fds[2] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN}};
     while (running) {
         /* イベントが途切れなくても終了のシグナルを見るように、ときどき抜ける */
         for (int n = 0; n < 100 && running && XPending(dpy); n++) {
@@ -707,15 +710,17 @@ int main(int argc, char **argv)
         int t = menu_timeout(), h = hold_timeout(), v = volume_timeout();
         if (t < 0 || (h >= 0 && h < t)) t = h;
         if (t < 0 || (v >= 0 && v < t)) t = v;
-        fds[2].fd = volume_fd();  /* 負なら poll は見ない */
-        if (poll(fds, 3, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
+        if (poll(fds, 2, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
         menu_tick();
         hold_tick();
         volume_tick();
-        if (fds[2].fd >= 0 && fds[2].revents) volume_read();
         struct signalfd_siginfo si;
         while (read(sfd, &si, sizeof si) == sizeof si) {
-            if (si.ssi_signo == SIGCHLD) while (waitpid(-1, NULL, WNOHANG) > 0);
+            if (si.ssi_signo == SIGCHLD) {
+                pid_t pid;
+                int status;
+                while ((pid = waitpid(-1, &status, WNOHANG)) > 0) volume_reaped(pid, status);
+            }
             else running = false;
         }
     }
