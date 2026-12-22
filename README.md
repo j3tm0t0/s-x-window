@@ -89,7 +89,7 @@ announce-scale no
 
 倍率が 2 以上のときは、s-x-window がアプリに倍率を知らせるため、テーマやフォントを設定するプログラム (xfsettingsd など) を後から起動しても動かないことがある。そのときは `announce-scale no` を指定する。
 
-`bind` に書ける操作: `next`、`prev` (ウィンドウの切り替え)、`raise-last`、`lower-first` (左端のアイコンの左右の矢印と同じ)、`close`、`maximize`、`fullscreen`、`move`、`resize`、`window-menu`、`system-menu`、`apps-menu`、`desktop-menu`、`volume-up`、`volume-down`、`volume-mute` (音量)、`exec コマンド`、`none`。既定の割り当ては[仕様書](docs/spec.md#キーボード)にある。
+`bind` に書ける操作: `next`、`prev` (ウィンドウの切り替え)、`raise-last`、`lower-first` (左端のアイコンの左右の矢印と同じ)、`close`、`maximize`、`fullscreen`、`move`、`resize`、`window-menu`、`system-menu`、`apps-menu`、`desktop-menu`、`volume-up`、`volume-down`、`volume-mute` (音量)、`suspend` (スリープ)、`exec コマンド`、`none`。既定の割り当ては[仕様書](docs/spec.md#キーボード)にある。
 
 ## 試験
 

@@ -1,5 +1,6 @@
 /* キーボードでの操作。どのアプリが入力を受け取っていても使えるように、root でキーをグラブする */
 #include "sxw.h"
+#include <X11/XF86keysym.h>
 #include <X11/keysym.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,13 +10,13 @@
 typedef enum {
     KEY_NONE, KEY_NEXT, KEY_PREV, KEY_CLOSE, KEY_MAXIMIZE, KEY_FULLSCREEN, KEY_MOVE, KEY_RESIZE, KEY_WINDOW_MENU,
     KEY_SYSTEM_MENU, KEY_APPS_MENU, KEY_DESKTOP_MENU, KEY_RAISE_LAST, KEY_LOWER_FIRST, KEY_EXEC,
-    KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_VOLUME_MUTE,
+    KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_VOLUME_MUTE, KEY_SUSPEND,
 } KeyAction;
 
 static const char *const names[] = {
     "none", "next", "prev", "close", "maximize", "fullscreen", "move", "resize", "window-menu",
     "system-menu", "apps-menu", "desktop-menu", "raise-last", "lower-first", "exec",
-    "volume-up", "volume-down", "volume-mute",
+    "volume-up", "volume-down", "volume-mute", "suspend",
 };
 
 typedef struct {
@@ -79,8 +80,16 @@ void keys_defaults(void)
         {"Alt+F10", "maximize"}, {"Alt+F11", "fullscreen"}, {"Alt+space", "window-menu"}, {"Alt+F1", "apps-menu"},
         {"Alt+F2", "system-menu"}, {"Alt+F3", "desktop-menu"},
         {"XF86AudioRaiseVolume", "volume-up"}, {"XF86AudioLowerVolume", "volume-down"}, {"XF86AudioMute", "volume-mute"},
+        {"XF86PowerOff", "suspend"},
     };
     for (size_t i = 0; i < sizeof def / sizeof *def; i++) keys_bind(def[i][0], def[i][1], "");
+}
+
+bool keys_handles_power(void)
+{
+    for (int i = nbind - 1; i >= 0; i--)
+        if (!bind[i].mods && bind[i].sym == XF86XK_PowerOff) return bind[i].act != KEY_NONE;
+    return false;
 }
 
 /* キーの割り当て。Tab と ISO_Left_Tab のように、名前が違っても同じキーなら、後で割り当てたほうを使う */
@@ -233,6 +242,7 @@ const MenuItem *keys_press(XKeyEvent *e)
     case KEY_RAISE_LAST: client_raise_last(); return NULL;
     case KEY_LOWER_FIRST: client_lower_first(); return NULL;
     case KEY_EXEC: spawn(b->cmd); return NULL;
+    case KEY_SUSPEND: spawn("exec systemctl suspend"); return NULL;
     default: break;
     }
     if (!active) return NULL;

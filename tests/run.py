@@ -2941,6 +2941,7 @@ def keys_menu(t):
     eq((x, y, len(t.root.query_tree().children)), (45, 8, n + 1))
     t.key("Up")                                         # 一番上から上へ動かすと、一番下 (終了)
     t.key("Return")
+    logout(t)
     eq(t.wm.wait(10), 0)
     t.start_wm()
 
@@ -3247,6 +3248,7 @@ def menu_second_button(t):
     time.sleep(0.2)
     eq(t.wm.poll(), None)
     t.release(3)
+    logout(t)
     eq(t.wm.wait(10), 0)
 
 
@@ -3844,8 +3846,85 @@ def restart_and_quit(t):
     t.double()
     eq(t.frame(big), (400, 200, 202, 141))              # 広げる前の大きさに戻せる
     t.press_menu(22, 15, 16 * 4 + 10)                   # 終了
+    logout(t)
     eq(t.wm.wait(10), 0)
     eq(win.query_tree().parent, t.root)
+
+
+@test()
+def power_key_and_quit_menu(t):
+    """電源ボタンでスリープする。その間 logind に電源ボタンを処理させない。「終了」では終わり方を選ぶ"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in (("systemctl", f'echo "$*" >> {tmp}/log\n'),
+                           ("systemd-inhibit", f'echo "$*" > {tmp}/inhibit\nexec "$@" > /dev/null 2>&1 || :\n')):
+            with open(f"{tmp}/{name}", "w") as f:
+                f.write("#!/bin/sh\n" + body)
+            os.chmod(f"{tmp}/{name}", 0o755)
+        # systemd-inhibit の代わりは、最後の引数 (cat) だけを動かす
+        with open(f"{tmp}/systemd-inhibit", "w") as f:
+            f.write(f'#!/bin/sh\necho "$*" > {tmp}/inhibit\nfor a; do last=$a; done\nexec $last > /dev/null\n')
+        t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
+        t.start_wm()
+        wait(lambda: os.path.exists(tmp + "/inhibit"), "logind の電源ボタンの処理を止めない")
+        eq(open(tmp + "/inhibit").read().split()[0], "--what=handle-power-key")
+        volume_key(t, 0x1008FF2A)                       # XF86PowerOff
+        wait(lambda: os.path.exists(tmp + "/log"), "電源ボタンでスリープしない")
+        eq(open(tmp + "/log").read(), "suspend\n")
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        x, y, w, h = menu_rect(t)
+        eq((x, y, h), (45 * t.s, 8 * t.s, (16 * 4 + 4) * t.s))  # スリープ、ログアウト、パソコンを再起動、電源を切る
+        t.key("Down")
+        t.key("Down")
+        t.key("Down")
+        t.key("Return")                                 # 電源を切る
+        wait(lambda: open(tmp + "/log").read().endswith("poweroff\n"), "電源を切れない")
+        eq(t.wm.poll(), None)
+        t.press_menu(22, 15, 16 * 4 + 10)
+        t.settle(0.3)
+        t.key("Escape")                                 # 取り消す
+        t.settle()
+        eq(t.wm.poll(), None)
+        cat = subprocess.run(["pgrep", "-f", "-x", "cat"], capture_output=True, text=True).stdout.split()
+        eq(len(cat) >= 1, True)
+        t.press_menu(22, 15, 16 * 4 + 10)
+        logout(t)
+        eq(t.wm.wait(10), 0)
+        wait(lambda: not set(cat) & set(subprocess.run(["pgrep", "-f", "-x", "cat"], capture_output=True, text=True).stdout.split()),
+             "終了しても logind の処理を止めたまま")
+    t.wm_env = None
+    t.start_wm()
+
+
+@test()
+def power_key_unbound(t):
+    """電源ボタンの割り当てを外すと、logind の電源ボタンの処理を止めない"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(f"{tmp}/systemd-inhibit", "w") as f:
+            f.write(f"#!/bin/sh\n: > {tmp}/inhibit\nexec cat\n")
+        os.chmod(f"{tmp}/systemd-inhibit", 0o755)
+        with open(f"{tmp}/config", "w") as f:
+            f.write("bind XF86PowerOff none\n")
+        t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
+        t.wm_args = ["-config", tmp + "/config"]
+        t.start_wm()
+        time.sleep(0.5)
+        eq(os.path.exists(tmp + "/inhibit"), False)
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    t.wm_env, t.wm_args = None, []
+    t.start_wm()
+
+
+def logout(t):
+    """「終了」で開くメニューから「ログアウト」を選ぶ"""
+    t.settle(0.3)
+    t.key("Down")
+    t.key("Return")
 
 
 def state(t, win):
@@ -3981,6 +4060,7 @@ def menu_target_forgotten(t):
     t.key("Alt_L", "F2")
     t.key("Up")                                         # 最後は「終了」
     t.key("Return")
+    logout(t)
     eq(t.wm.wait(10), 0)
     t.start_wm()
 

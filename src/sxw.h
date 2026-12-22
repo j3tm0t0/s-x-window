@@ -179,7 +179,7 @@ void client_arrange(void);                /* 重なりをずらして並べ直�
 /* menu.c */
 long long now_ms(void);
 typedef enum {
-    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_ARRANGE,
+    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_ARRANGE,
     ACT_MAXIMIZE, ACT_CLOSE, ACT_WINDOW,
 } Action;
 typedef struct { char *label; Action act; char *cmd; Window win; } MenuItem;
@@ -211,6 +211,7 @@ void desktop_expose(Window w);
 void desktop_press(const XButtonEvent *e);
 void desktop_window_menu(Client *c, int rx, int ry, bool keys);
 void desktop_menu_keys(int which);
+void desktop_quit_menu(void);  /* 「終了」の選択肢 */
 int desktop_launcher_right(Rect m);
 void spawn(const char *cmd);
 
@@ -232,6 +233,11 @@ void keys_client_gone(const Client *c);
 const MenuItem *keys_press(XKeyEvent *e);
 void keys_release(XKeyEvent *e);
 bool keys_menu_closed(const MenuItem *it);
+bool keys_handles_power(void);  /* XF86PowerOff に操作を割り当ててある */
+
+/* power.c */
+void power_init(void);
+void power_tini(void);
 
 /* xsettings.c */
 double xft_dpi(void);

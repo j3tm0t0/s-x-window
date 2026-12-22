@@ -331,7 +331,8 @@ static void run_item(const MenuItem *it)
     }
     case ACT_CLOSE_ALL: client_close_all(); break;
     case ACT_RESTART: restart(); break;
-    case ACT_QUIT: running = false; break;
+    case ACT_QUIT: desktop_quit_menu(); break;
+    case ACT_LOGOUT: running = false; break;
     case ACT_ARRANGE: client_arrange(); break;
     case ACT_MAXIMIZE: if (c) client_set_maximized(c, !c->maximized); break;
     case ACT_CLOSE: if (c) client_close(c, last_time); break;
@@ -693,6 +694,7 @@ int main(int argc, char **argv)
     desktop_init();
     ewmh_init(selection_owner);
     keys_grab();
+    power_init();
     xsettings_init();
     manage_existing();
     if (!getenv("SXW_RESTARTED"))
@@ -728,6 +730,7 @@ int main(int argc, char **argv)
     menu_close();
     drag_cancel();
     volume_tini();
+    power_tini();
     /* 戻している途中でアプリが位置や親を変えると、その要求が失われるか、ウィンドウを奪い返してしまう */
     XGrabServer(dpy);
     XSync(dpy, False);

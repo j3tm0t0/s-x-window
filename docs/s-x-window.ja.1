@@ -74,6 +74,14 @@ startx /etc/X11/Xsession s\-x\-window
 音量を 5% 上げる、5% 下げる、消音を切り替える。変えた後の音量を画面に表示する。音量は WirePlumber の
 .BR wpctl (1)
 で変える。
+.TP
+.B XF86PowerOff
+.B systemctl suspend
+でスリープする。s-x-window が動いている間は、
+.B "systemd\-inhibit \-\-what=handle\-power\-key"
+で systemd-logind に電源ボタンを処理させない。割り当てを
+.B none
+にしたときは、logind が処理する。
 .SH 設定
 設定を 1 行に 1 つずつ書く。# で始まる行は読み飛ばす。誤りのある行は、標準エラー出力に理由を表示して読み飛ばす。
 設定の変更は、SX のロゴを右クリックし、「再起動」を選ぶと反映される。
@@ -98,7 +106,7 @@ startx /etc/X11/Xsession s\-x\-window
 .BR next 、 prev 、 raise\-last 、 lower\-first 、 close 、 maximize 、
 .BR fullscreen 、 move 、 resize 、 window\-menu 、 system\-menu 、
 .BR apps\-menu 、 desktop\-menu 、 volume\-up 、 volume\-down 、
-.BR volume\-mute 、 none 、
+.BR volume\-mute 、 suspend 、 none 、
 と、後ろにコマンドを書く
 .BR exec 。
 .TP
