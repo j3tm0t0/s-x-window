@@ -3950,7 +3950,8 @@ def power_key_and_quit_menu(t):
         t.press_menu(22, 15, 16 * 4 + 10)
         logout(t)
         eq(t.wm.wait(10), 0)
-        wait(lambda: not os.path.exists(f"/proc/{pid}"), "終了しても logind の処理を止めたまま")
+        wait(lambda: proc_state(pid) in (None, "Z"),  # 親が終わった後の子は、コンテナの PID 1 が回収しないとゾンビで残る
+             lambda: f"終了しても logind の処理を止めたまま (状態 {proc_state(pid)})")
     power_end(t)
 
 
@@ -4215,6 +4216,15 @@ def power_key_taken(t):
         t.wm.wait(10)
     other.close()
     power_end(t)
+
+
+def proc_state(pid):
+    """プロセスの状態 (R、S、Z など)。なければ None"""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return None
 
 
 def logout(t):
