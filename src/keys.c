@@ -125,6 +125,14 @@ void keys_grab(void)
         bool failed = untrap_errors();  /* ほかのプログラムが使っているキーは、そちらに譲る */
         if (!failed && !bind[i].mods && bind[i].sym == XF86XK_PowerOff) power_grabbed = true;
     }
+    /* 電源ボタンは、修飾キーを押したままでも受け取る (logind の処理を止めているので、届かないと何も起きない)。
+       ほかのプログラムが修飾付きの組み合わせをグラブしていて失敗しても、修飾なしのグラブは残る */
+    KeyCode pk = XKeysymToKeycode(dpy, XF86XK_PowerOff);
+    if (power_grabbed && pk) {
+        trap_errors();
+        XGrabKey(dpy, pk, AnyModifier, root, False, GrabModeAsync, GrabModeAsync);
+        untrap_errors();
+    }
     power_update();  /* 電源ボタンを受け取れるときだけ、logind の処理を止める */
 }
 

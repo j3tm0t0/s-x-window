@@ -4002,6 +4002,13 @@ def power_key_while_switching(t):
         wait(lambda: os.path.exists(tmp + "/log"), "切り替えている間はスリープしない")
         xtest.fake_input(t.d, X.KeyRelease, alt)
         t.settle()
+        time.sleep(2.1)
+        shift = t.d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(t.d, X.KeyPress, shift)        # アプリにフォーカスがあるときの Shift+電源ボタン
+        volume_key(t, XF86_POWER)
+        xtest.fake_input(t.d, X.KeyRelease, shift)
+        t.d.sync()
+        wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "修飾キーを押したままではスリープしない")
         t.wm.send_signal(signal.SIGTERM)
         t.wm.wait(10)
     power_end(t)
