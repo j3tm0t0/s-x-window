@@ -246,7 +246,7 @@ class Session:
 def wait(cond, msg, t=10):
     end = time.time() + t
     while not cond():
-        assert time.time() < end, msg
+        assert time.time() < end, msg() if callable(msg) else msg
         time.sleep(0.05)
 
 
@@ -3901,8 +3901,16 @@ def power_key_and_quit_menu(t):
         volume_key(t, XF86_POWER)
         wait(lambda: os.path.exists(tmp + "/log"), "電源ボタンでスリープしない")
         volume_key(t, XF86_POWER)                       # 復帰させた押下が届いても、続けてスリープしない
+        time.sleep(2.1)
+        xtest.fake_input(t.d, X.KeyPress, t.d.keysym_to_keycode(XF86_POWER))  # 離す前にスリープに入っても
+        t.d.sync()
+        wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", lambda: "続けて押した電源ボタンでスリープしない: " + repr(open(tmp + "/log").read()))
+        other = display.Display(t.name)                 # 画面ロックがキーボードをグラブできる
+        eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
+        other.close()
+        xtest.fake_input(t.d, X.KeyRelease, t.d.keysym_to_keycode(XF86_POWER))
+        t.d.sync()
         t.settle(0.3)
-        eq(open(tmp + "/log").read(), "suspend\n")
         t.press_menu(22, 15, 16 * 4 + 10)               # 終了
         t.settle(0.3)
         x, y, w, h = menu_rect(t)

@@ -119,6 +119,8 @@ void power_suspend(void)
     keys_end_switch();
     menu_close();
     drag_cancel();
+    /* キーのグラブは、押したキーを離すまで続く。離す前にスリープに入ることがあるので放す */
+    XUngrabKeyboard(dpy, CurrentTime);
     XSync(dpy, False);
     asked = clock_ms(CLOCK_MONOTONIC);
     asked_gap = clock_ms(CLOCK_BOOTTIME) - asked;
@@ -131,7 +133,7 @@ void power_key(void)
     if (asked >= 0) {
         long long now = clock_ms(CLOCK_MONOTONIC);
         /* CLOCK_MONOTONIC はスリープ中に進まず、CLOCK_BOOTTIME は進む。差が増えていれば、指示の後にスリープした */
-        bool slept = clock_ms(CLOCK_BOOTTIME) - now - asked_gap > 1000;
+        bool slept = clock_ms(CLOCK_BOOTTIME) - now - asked_gap > 100;  /* 読み取りのずれは 1 ミリ秒もない */
         /* 電源ボタンで復帰すると、復帰させた押下が届くことがある。スリープした後の最初の押下は、指示からの
            CLOCK_MONOTONIC の経過 (スリープに入るまでと、復帰してからの時間) が 10 秒未満なら捨てる。
            スリープに入る前に続けて押したときも、2 秒未満なら捨てる */
