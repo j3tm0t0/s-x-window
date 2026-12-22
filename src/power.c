@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <time.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -12,7 +13,9 @@ static pid_t inhibitor;
 static int keep = -1;    /* これが閉じると、止めていた分が戻る */
 static int ready = -1;   /* logind が止めるのを認めると、1 行届く */
 static bool given_up;    /* 止められなかった。何度も試さない */
-static Time since;       /* logind が止めるのを認めたと分かったときの X サーバーの時刻 */
+static bool agreed;      /* logind が止めるのを認めた */
+static Time since;       /* 認めたと分かったときの X サーバーの時刻 */
+static long long since_ms;  /* そのときの CLOCK_MONOTONIC */
 static bool no_systemd;  /* systemd が動いていない。logind もないので、電源ボタンをほかのキーと同じに扱う */
 
 static void stop(void)
@@ -21,7 +24,7 @@ static void stop(void)
     if (ready >= 0) close(ready);
     keep = ready = -1;
     inhibitor = 0;
-    since = 0;
+    agreed = false;
 }
 
 /* 電源ボタンを受け取れるなら、logind の電源ボタンの処理を止める。受け取れなくなったら戻す */
@@ -84,17 +87,28 @@ int power_fd(void)
 void power_tick(void)
 {
     char c;
-    if (ready < 0 || read(ready, &c, 1) != 1) return;
+    if (ready < 0) return;
+    ssize_t n = read(ready, &c, 1);
+    if (n < 0) return;  /* まだ届いていない */
+    /* 1 行届いたら認めた。届かずに閉じたら (n == 0) 認めていない。どちらも以後は見ない */
     close(ready);
     ready = -1;
-    since = server_time();
+    if (n == 1) {
+        agreed = true;
+        since = server_time();
+        since_ms = now_ms();
+    }
 }
 
 /* time に押された電源ボタンのときに、logind の処理を止めていたか。認める前に押されてキューに残っていた
    押下は、logind が処理している */
 bool power_inhibited(Time time)
 {
-    return inhibitor && ready < 0 && (long)(time - since) >= 0;
+    if (!inhibitor || !agreed) return false;
+    /* 認める前の押下がキューに残っていても、すぐに処理される。X の時刻は 32 ビットで一周するので、
+       比べるのは認めてから 10 秒の間だけにする */
+    if (now_ms() - since_ms < 10000 && (int32_t)(uint32_t)(time - since) < 0) return false;
+    return true;
 }
 
 /* 電源ボタンを logind に任せるので、s-x-window では何もしない */
