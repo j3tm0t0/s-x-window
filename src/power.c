@@ -33,14 +33,19 @@ void power_update(void)
     /* s-x-window が異常終了したときも止めたままにならないように、cat の標準入力をパイプにする。
        s-x-window が終わると書く側が閉じ、cat と systemd-inhibit が終わる */
     int in[2], out[2];
-    if (pipe2(in, O_CLOEXEC) < 0) return;
+    if (pipe2(in, O_CLOEXEC) < 0) {
+        perror("s-x-window: 電源ボタンを logind から引き取れなかった");
+        return;
+    }
     if (pipe2(out, O_CLOEXEC | O_NONBLOCK) < 0) {
+        perror("s-x-window: 電源ボタンを logind から引き取れなかった");
         close(in[0]);
         close(in[1]);
         return;
     }
     pid_t p = fork();
     if (p < 0) {
+        perror("s-x-window: 電源ボタンを logind から引き取れなかった");
         close(in[0]);
         close(in[1]);
         close(out[0]);
@@ -68,7 +73,7 @@ void power_update(void)
 }
 
 /* logind が止めるのを認めたか */
-static bool inhibited(void)
+bool power_inhibited(void)
 {
     if (!inhibitor) return false;
     if (ready < 0) return true;
@@ -107,11 +112,9 @@ void power_suspend(void)
     spawn("exec systemctl suspend");
 }
 
-/* 押されたキーで、スリープする。button は修飾なしの電源ボタン */
-void power_key(bool button)
+/* 操作 suspend を割り当てたキーが押された。電源ボタンで logind の処理を止められていないときは、呼ばれない */
+void power_key(void)
 {
-    /* 電源ボタンを止められていなければ logind が処理するので、重ねてスリープしない */
-    if (button && !inhibited()) return;
     if (asked >= 0) {
         long long now = clock_ms(CLOCK_MONOTONIC);
         /* CLOCK_MONOTONIC はスリープ中に進まず、CLOCK_BOOTTIME は進む。差が増えていれば、指示の後にスリープした */

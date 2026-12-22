@@ -34,7 +34,8 @@ for name in ("systemd-inhibit", "systemctl"):
 
 def runnable(path):
     """偽のコマンドを実行できるか確かめる。noexec の一時ディレクトリでは、PATH の後ろの本物が動いてしまう"""
-    assert os.access(path, os.X_OK), f"{path} を実行できない (noexec の可能性)"
+    if not os.access(path, os.X_OK):  # python -O でも確かめる
+        raise RuntimeError(f"{path} を実行できない (noexec の可能性)")
 
 
 for name in ("systemd-inhibit", "systemctl"):
@@ -4004,7 +4005,7 @@ def power_key_taken(t):
         time.sleep(0.5)
         eq(os.path.exists(tmp + "/inhibit"), False)
     other.close()
-    t.wm_env = None
+    power_end(t)
 
 
 def logout(t):
