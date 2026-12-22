@@ -102,6 +102,8 @@ make check
 
 ## 権利
 
+`fonts/` の東雲フォントを除き、MIT ライセンス ([LICENSE](LICENSE)) で公開する。
+
 シャープのプログラム、ROM、フォント、アイコン画像は含まない。
 
 `fonts/` の東雲フォントはパブリックドメイン ([LICENSE.shinonome](fonts/LICENSE.shinonome))。
