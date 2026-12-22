@@ -80,8 +80,8 @@ startup nm-applet
 bind Super+t exec x-terminal-emulator
 bind Alt+F4 none
 
-# 最大化するとき、左端のアイコンを避ける
-maximize-beside-icons yes
+# 最大化したウィンドウを、オリジナルと同じく画面いっぱいに広げる (既定は yes で、左端のアイコンを避ける)
+maximize-beside-icons no
 
 # 倍率をアプリに知らせない
 announce-scale no

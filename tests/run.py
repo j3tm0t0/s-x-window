@@ -18,6 +18,10 @@ K, D, L, W, G = (3, 3, 3), (0x75, 0x7C, 0x7C), (0xAA, 0xB9, 0xB9), (0xDE, 0xEE, 
 NAMES = {K: "K", D: "D", L: "L", W: "W", G: "G"}
 
 
+ORIGINAL_CONF = os.path.join(tempfile.mkdtemp(), "config")
+with open(ORIGINAL_CONF, "w") as f:
+    f.write("maximize-beside-icons no\n")
+
 class Session:
     def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
         r, w = os.pipe()
@@ -41,7 +45,10 @@ class Session:
 
     def start_wm(self, *extra):
         self.log = tempfile.TemporaryFile("w+")
-        wm = subprocess.Popen([self.wm_path, *(["-scale", str(self.s)] if self.s else []), *self.wm_args, *extra], env=self.wm_env or self.env(), stderr=self.log)
+        env = self.wm_env or self.env()
+        # 設定ファイルを読む試験でなければ、最大化はオリジナルと同じく画面いっぱいにして確かめる
+        orig = ["-config", ORIGINAL_CONF] if env.get("XDG_CONFIG_HOME") == "/nonexistent" and "-config" not in self.wm_args else []
+        wm = subprocess.Popen([self.wm_path, *(["-scale", str(self.s)] if self.s else []), *orig, *self.wm_args, *extra], env=env, stderr=self.log)
         atom = self.d.intern_atom("WM_S0")
         wait(lambda: self.d.get_selection_owner(atom) != X.NONE, "WM が起動しない")
         self.settle(0.3)
@@ -3067,6 +3074,19 @@ maximize-beside-icons yes
 menu apps "試験 1" touch @/menu
 menu desktop 試験2 touch @/desk
 """, body, files={"a.bdf": bdf})
+
+
+@test()
+def maximize_beside_by_default(t):
+    """設定ファイルがなければ、最大化したウィンドウは左端のアイコンの右に収まる"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    with tempfile.TemporaryDirectory() as tmp:
+        t.wm_env = dict(t.env(), XDG_CONFIG_HOME=tmp)
+        t.start_wm()
+        win = t.window(300, 100, "A", pos=(100, 100))
+        t.key("Alt_L", "F10")
+        eq(t.frame(win), (45, 0, 768 - 45, 512))
 
 
 @test()

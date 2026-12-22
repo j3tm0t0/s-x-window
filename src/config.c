@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-Config conf = {.announce = true};
+Config conf = {.announce = true, .beside = true};
 
 static const char *file;
 static int line;
