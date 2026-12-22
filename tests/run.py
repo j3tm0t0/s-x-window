@@ -3639,6 +3639,54 @@ def volume_keys_burst(t):
 
 
 @test()
+def volume_keys_order(t):
+    """wpctl の実行中に「上げる、消音」と押したら、その順に実行して消音で終わる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, "20 0", slow="0.3")
+        volume_key(t, XF86_LOWER)
+        volume_key(t, XF86_RAISE)
+        volume_key(t, XF86_MUTE)
+        wait(lambda: open(tmp + "/state").read().split() == ["20", "1"], "押した順に実行しない")
+        t.settle(1)
+        eq(open(tmp + "/state").read().split(), ["20", "1"])
+
+
+@test()
+def volume_wpctl_hangs(t):
+    """wpctl が 5 秒で終わらなければ止め、「変えられない」と表示する。その後のキーはまた使える"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, "20 0", slow="30")
+        volume_key(t, XF86_RAISE)
+        t.settle(4)
+        assert not volume_osd(t), "5 秒たつ前に表示した"
+        wait(lambda: volume_osd(t), "止めた後に表示しない", 4)
+        os.remove(tmp + "/wpctl")
+        with open(tmp + "/wpctl", "w") as f:
+            f.write(FAKE_WPCTL.replace('[ -n "$SLOW" ] && sleep "$SLOW"', ""))
+        os.chmod(tmp + "/wpctl", 0o755)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: open(tmp + "/state").read().split() == ["25", "0"], "止めた後のキーで変わらない")
+
+
+@test()
+def volume_above_menu(t):
+    """音量の表示中に開いたメニューより、音量の表示を前に出す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "音量が表示されない")
+        osd = volume_osd(t).id
+        t.key("Alt_L", "F1")
+        kids = [c.id for c in t.root.query_tree().children]
+        menus = [c.id for c in t.root.query_tree().children
+                 if c.get_attributes().override_redirect and c.get_attributes().map_state == X.IsViewable and c.id != osd
+                 and c.get_geometry().height > 50]
+        assert menus, "メニューが開かない"
+        assert kids.index(osd) > kids.index(menus[-1]), "メニューが音量の表示より前に出た"
+        t.key("Escape")
+
+
+@test()
 def volume_without_wpctl(t):
     """wpctl がなければ、変えられないことを表示する。キーを外すと何もしない"""
     with tempfile.TemporaryDirectory() as tmp:

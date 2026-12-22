@@ -22,11 +22,16 @@
 
 static Window win;
 static long long hide_at;
+#define WAIT_MS 5000 /* wpctl がこれより長くかかったら止める */
+#define MAXQ 32
+
 static int fd = -1;              /* 実行中の wpctl の出力 */
+static pid_t child;
+static long long kill_at;
 static char out[256];
 static size_t nout;
-static int pending_steps;        /* 実行中に押された分。終わってからまとめて変える */
-static bool pending_mute;
+static int queue[MAXQ];          /* 実行中に押された操作。終わってから、押された順にまとめて実行する */
+static int nqueue;
 static enum { SHOW_LEVEL, SHOW_FAILED } shown;
 static int level;                /* 0–100 */
 static bool muted;
@@ -81,17 +86,23 @@ static void show(void)
     hide_at = now_ms() + SHOW_MS;
 }
 
-static void start(int steps, bool mute)
+/* 操作を押された順に実行し、最後に音量を読む。op は正なら上げる幅、負なら下げる幅、0 なら消音の切り替え */
+static void start(const int *ops, int n)
 {
-    char cmd[256];
-    const char *sink = "@DEFAULT_AUDIO_SINK@";
-    if (mute)
-        snprintf(cmd, sizeof cmd, "wpctl set-mute %s toggle && wpctl get-volume %s", sink, sink);
-    else if (steps > 0)  /* 上げるときは消音を解く */
-        snprintf(cmd, sizeof cmd, "wpctl set-mute %s 0 && wpctl set-volume -l 1.0 %s %d%%+ && wpctl get-volume %s",
-                 sink, sink, steps * STEP, sink);
-    else
-        snprintf(cmd, sizeof cmd, "wpctl set-volume %s %d%%- && wpctl get-volume %s", sink, -steps * STEP, sink);
+    static const char sink[] = "@DEFAULT_AUDIO_SINK@";
+    char cmd[MAXQ * 112 + 64];
+    size_t len = 0;
+    for (int i = 0; i < n; i++) {
+        int op = ops[i];
+        if (!op)
+            len += snprintf(cmd + len, sizeof cmd - len, "wpctl set-mute %s toggle && ", sink);
+        else if (op > 0)  /* 上げるときは消音を解く */
+            len += snprintf(cmd + len, sizeof cmd - len, "wpctl set-mute %s 0 && wpctl set-volume -l 1.0 %s %d%%+ && ",
+                            sink, sink, op * STEP);
+        else
+            len += snprintf(cmd + len, sizeof cmd - len, "wpctl set-volume %s %d%%- && ", sink, -op * STEP);
+    }
+    snprintf(cmd + len, sizeof cmd - len, "wpctl get-volume %s", sink);
     int p[2];
     if (pipe2(p, O_CLOEXEC) < 0) return;
     pid_t pid = fork();
@@ -104,6 +115,7 @@ static void start(int steps, bool mute)
         sigset_t none;
         sigemptyset(&none);
         sigprocmask(SIG_SETMASK, &none, NULL);
+        setpgid(0, 0);  /* 止めるときに、sh と wpctl をまとめて止める */
         dup2(p[1], 1);
         int null = open("/dev/null", O_WRONLY);
         if (null >= 0) dup2(null, 2);
@@ -114,17 +126,20 @@ static void start(int steps, bool mute)
     close(p[1]);
     fcntl(p[0], F_SETFL, O_NONBLOCK);
     fd = p[0];
+    child = pid;
     nout = 0;
+    kill_at = now_ms() + WAIT_MS;
 }
 
 void volume_change(int dir)
 {
-    if (fd >= 0) {  /* 順番が入れ替わらないように、前の分が終わるのを待つ */
-        if (dir) pending_steps += dir;
-        else pending_mute = !pending_mute;
+    if (fd < 0) {
+        start(&dir, 1);
         return;
     }
-    start(dir, !dir);
+    /* 順番が入れ替わらないように、前の分が終わるのを待つ。同じ向きが続いたら 1 つにまとめる */
+    if (dir && nqueue && queue[nqueue - 1] && (queue[nqueue - 1] > 0) == (dir > 0)) queue[nqueue - 1] += dir;
+    else if (nqueue < MAXQ) queue[nqueue++] = dir;
 }
 
 int volume_fd(void)
@@ -132,7 +147,29 @@ int volume_fd(void)
     return fd;
 }
 
-/* wpctl の出力を読む。終わったら表示し、待っていた分を続けて変える */
+/* 「Volume: 0.55」の数を、ロケールによらずに百分率で読む */
+static bool parse(const char *s, int *pct)
+{
+    const char *v = strstr(s, "Volume: ");
+    if (!v) return false;
+    v += 8;
+    if (*v < '0' || *v > '9') return false;
+    long n = 0;
+    while (*v >= '0' && *v <= '9' && n < 1000) n = n * 10 + (*v++ - '0');
+    n *= 100;
+    if (*v == '.') {
+        v++;
+        for (int d = 10; d >= 1; d /= 10) {
+            if (*v < '0' || *v > '9') break;
+            n += (*v++ - '0') * d;
+        }
+        if (*v >= '5' && *v <= '9') n++;  /* 3 桁目で四捨五入する */
+    }
+    *pct = n > 100 ? 100 : (int)n;
+    return true;
+}
+
+/* wpctl の出力を読む。終わったら表示し、待っていた分を続けて実行する */
 void volume_read(void)
 {
     if (fd < 0) return;
@@ -151,40 +188,41 @@ void volume_read(void)
     }
     close(fd);
     fd = -1;
+    kill_at = 0;
     out[nout] = 0;
-    /* 出力は「Volume: 0.50」。消音中は後ろに「 [MUTED]」が付く */
-    char *v = strstr(out, "Volume: ");
-    double f;
-    if (v && sscanf(v + 8, "%lf", &f) == 1) {
+    /* 消音中は、数の後ろに「 [MUTED]」が付く */
+    if (parse(out, &level)) {
         shown = SHOW_LEVEL;
-        level = f < 0 ? 0 : f > 1 ? 100 : (int)(f * 100 + 0.5);
-        muted = strstr(v, "[MUTED]") != NULL;
+        muted = strstr(out, "[MUTED]") != NULL;
     } else {
         shown = SHOW_FAILED;
-        pending_steps = 0;
-        pending_mute = false;
+        nqueue = 0;
     }
     show();
-    if (pending_mute) {
-        pending_mute = false;
-        start(0, true);
-    } else if (pending_steps) {
-        int s = pending_steps;
-        pending_steps = 0;
-        start(s, false);
+    if (nqueue) {
+        int ops[MAXQ], n = nqueue;
+        memcpy(ops, queue, sizeof ops);
+        nqueue = 0;
+        start(ops, n);
     }
 }
 
 int volume_timeout(void)
 {
-    if (!hide_at) return -1;
-    long long t = hide_at - now_ms();
+    long long at = hide_at && (!kill_at || hide_at < kill_at) ? hide_at : kill_at;
+    if (!at) return -1;
+    long long t = at - now_ms();
     return t > 0 ? (int)t : 0;
 }
 
 void volume_tick(void)
 {
-    if (!hide_at || now_ms() < hide_at) return;
+    long long now = now_ms();
+    if (kill_at && now >= kill_at) {  /* 止めると出力が閉じ、読めなかったことになる */
+        kill(-child, SIGKILL);
+        kill_at = 0;
+    }
+    if (!hide_at || now < hide_at) return;
     hide_at = 0;
     XUnmapWindow(dpy, win);
 }
@@ -204,6 +242,11 @@ void volume_tini(void)
     if (win) XDestroyWindow(dpy, win);
     win = None;
     hide_at = 0;
-    if (fd >= 0) close(fd);
+    if (fd >= 0) {
+        kill(-child, SIGKILL);
+        close(fd);
+    }
     fd = -1;
+    kill_at = 0;
+    nqueue = 0;
 }

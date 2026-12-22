@@ -183,6 +183,7 @@ static void open_at(const Menu *m, int rx, int ry, bool center)
     u.win = XCreateWindow(dpy, root, u.x, u.y, u.w * u.s, u.h * u.s, 0, CopyFromParent, InputOutput,
                           CopyFromParent, CWOverrideRedirect | CWBackPixmap | CWSaveUnder | CWEventMask | CWCursor, &a);
     XMapRaised(dpy, u.win);
+    volume_raise();  /* 音量の表示は、メニューよりも前に出す */
     u.sel = -1;  /* 画面の端では、押した位置に項目が重なることがある */
     u.moved = false;
     /* 失敗しても、ポインターで開いたときはポインターだけで操作できる */
