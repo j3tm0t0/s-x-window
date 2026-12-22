@@ -85,6 +85,7 @@ void keys_defaults(void)
     for (size_t i = 0; i < sizeof def / sizeof *def; i++) keys_bind(def[i][0], def[i][1], "");
 }
 
+static bool power_taken[256];  /* 電源ボタンの修飾キーの組み合わせのうち、ほかのプログラムがグラブしているもの */
 static bool power_grabbed;  /* 修飾なしの XF86PowerOff に操作を割り当て、グラブできた */
 
 bool keys_handles_power(void)
@@ -129,6 +130,7 @@ void keys_grab(void)
        組み合わせごとにグラブし、ほかのプログラムがグラブしている組み合わせだけを譲る。
        修飾付きの割り当てがない組み合わせは、修飾なしの割り当てを使う。none の組み合わせはグラブしない */
     power_grabbed = false;
+    memset(power_taken, 0, sizeof power_taken);
     int plain = pk ? lookup(0, pk) : -1;
     for (unsigned int m = 0; pk && m < 256; m++) {
         int i = lookup(m & MODS, pk);
@@ -137,6 +139,7 @@ void keys_grab(void)
         trap_errors();
         XGrabKey(dpy, pk, m, root, False, GrabModeAsync, GrabModeAsync);
         bool failed = untrap_errors();
+        power_taken[m] = failed;  /* ほかのプログラムに譲った */
         if (!m && !failed) power_grabbed = true;  /* 修飾なしを受け取れれば、logind の処理を止める */
     }
     power_update();  /* 電源ボタンを受け取れるときだけ、logind の処理を止める */
@@ -230,6 +233,8 @@ void keys_client_gone(const Client *c)
 const MenuItem *keys_press(XKeyEvent *e)
 {
     KeySym k = XLookupKeysym(e, 0);
+    /* ほかのプログラムに譲った組み合わせは、メニューなどでキーボードをグラブしていて届いても処理しない */
+    if (k == XF86XK_PowerOff && power_taken[e->state & 0xff]) return NULL;
     const Bind *b = find(e);
     /* ウィンドウの切り替え中など、修飾キーを押したままでも、電源ボタンには修飾なしの割り当てを使う */
     if (!b && k == XF86XK_PowerOff && lookup(e->state & MODS, e->keycode) < 0) {  /* none を割り当てた組み合わせは除く */

@@ -4030,6 +4030,15 @@ def power_key_partly_taken(t):
         xtest.fake_input(t.d, X.KeyRelease, shift)
         t.d.sync()
         wait(lambda: os.path.exists(tmp + "/log"), "Shift+電源ボタンでスリープしない")
+        t.click(22, 15, 3)                              # メニューでキーボードをグラブしていても
+        t.settle()
+        ctrl = t.d.keysym_to_keycode(XK.string_to_keysym("Control_L"))
+        xtest.fake_input(t.d, X.KeyPress, ctrl)
+        volume_key(t, XF86_POWER)                       # 譲った Ctrl+電源ボタンでは
+        xtest.fake_input(t.d, X.KeyRelease, ctrl)
+        t.settle(0.5)
+        eq(open(tmp + "/log").read(), "suspend\n")     # スリープしない
+        t.key("Escape")
         time.sleep(2.1)
         volume_key(t, XF86_POWER)                       # 修飾なしも受け取り、logind の処理を止めている
         wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "電源ボタンでスリープしない")
