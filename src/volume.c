@@ -104,11 +104,15 @@ static void start(const int *ops, int n)
     }
     snprintf(cmd + len, sizeof cmd - len, "wpctl get-volume %s", sink);
     int p[2];
-    if (pipe2(p, O_CLOEXEC) < 0) return;
-    pid_t pid = fork();
-    if (pid < 0) {
+    pid_t pid = -1;
+    if (pipe2(p, O_CLOEXEC) == 0 && (pid = fork()) < 0) {
         close(p[0]);
         close(p[1]);
+    }
+    if (pid < 0) {  /* 実行できなければ、読めなかったときと同じにする */
+        shown = SHOW_FAILED;
+        nqueue = 0;
+        show();
         return;
     }
     if (!pid) {
