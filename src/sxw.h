@@ -244,6 +244,7 @@ void power_suspend(void);
 bool power_inhibited(Time time);  /* その時刻に、logind の電源ボタンの処理を止めていた */
 bool power_defers(Time time);     /* その時刻の電源ボタンは logind に任せる */
 int power_fd(void);
+bool power_systemd(void);  /* systemd が動いている */
 void power_tick(void);
 void keys_end_switch(void);
 void power_reaped(pid_t pid, int status);

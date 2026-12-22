@@ -29,9 +29,14 @@ static void stop(void)
 }
 
 /* 電源ボタンを受け取れるなら、logind の電源ボタンの処理を止める。受け取れなくなったら戻す */
+bool power_systemd(void)
+{
+    return access("/run/systemd/system", F_OK) == 0;
+}
+
 void power_update(void)
 {
-    no_systemd = access("/run/systemd/system", F_OK) != 0;
+    no_systemd = !power_systemd();
     if (!keys_handles_power()) {
         stop();
         return;

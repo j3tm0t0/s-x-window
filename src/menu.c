@@ -304,7 +304,8 @@ void menu_press(unsigned int button, int rx, int ry)
         return;
     }
     /* 終わり方のメニューでは、外を押したら取り消す。押したまま項目まで動かして離しても、電源を切らない */
-    if (u.confirm && (rx < u.x || ry < u.y || rx >= u.x + u.w * u.s || ry >= u.y + u.h * u.s)) {
+    /* 開いてすぐ (続けて押した 2 回目) の、動かしていない押下は除く */
+    if (u.confirm && (u.moved || (uint32_t)(last_time - u.pressed) > 500) && (rx < u.x || ry < u.y || rx >= u.x + u.w * u.s || ry >= u.y + u.h * u.s)) {
         menu_close();
         return;
     }

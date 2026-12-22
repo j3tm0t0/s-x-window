@@ -140,7 +140,9 @@ void keys_grab(void)
         XGrabKey(dpy, pk, m, root, False, GrabModeAsync, GrabModeAsync);
         bool failed = untrap_errors();
         power_taken[m] = failed;  /* ほかのプログラムに譲った */
-        if (!m && !failed) power_grabbed = true;  /* 修飾なしを受け取れれば、logind の処理を止める */
+        if (!m && !failed) power_grabbed = true;
+        /* 修飾なしを譲ったら、logind があれば電源ボタンはそちらとほかのプログラムに任せるので、ほかもグラブしない */
+        if (!m && failed && power_systemd()) break;  /* 修飾なしを受け取れれば、logind の処理を止める */
     }
     power_update();  /* 電源ボタンを受け取れるときだけ、logind の処理を止める */
 }
