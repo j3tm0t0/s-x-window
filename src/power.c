@@ -6,7 +6,6 @@
 #include <fcntl.h>
 #include <time.h>
 #include <stdio.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 static pid_t inhibitor;
@@ -94,12 +93,13 @@ bool power_defers(void)
 /* 止めているプロセスが終わったら、logind の処理に戻っている */
 void power_reaped(pid_t pid, int status)
 {
+    (void)status;
     if (!inhibitor || pid != inhibitor) return;
     stop();
     given_up = true;
-    /* systemd-inhibit を動かせず (127)、systemd も動いていなければ、logind もないので黙る。
-       systemd が動いていれば、systemd-inhibit を動かせなかっただけなので、電源ボタンは logind に任せる */
-    no_systemd = WIFEXITED(status) && WEXITSTATUS(status) == 127 && access("/run/systemd/system", F_OK) != 0;
+    /* systemd が動いていなければ、logind もないので黙る。電源ボタンはほかのキーと同じに扱う。
+       systemd が動いていれば、止められなかっただけなので、電源ボタンは logind に任せる */
+    no_systemd = access("/run/systemd/system", F_OK) != 0;
     if (!no_systemd)
         fprintf(stderr, "s-x-window: 電源ボタンを logind から引き取れなかった。電源ボタンは logind が処理する\n");
 }

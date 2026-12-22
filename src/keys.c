@@ -235,7 +235,7 @@ const MenuItem *keys_press(XKeyEvent *e)
     KeySym k = XLookupKeysym(e, 0);
     const Bind *b = find(e);
     /* ウィンドウの切り替え中など、修飾キーを押したままでも、電源ボタンには修飾なしの割り当てを使う */
-    if (!b && k == XF86XK_PowerOff) {
+    if (!b && k == XF86XK_PowerOff && lookup(e->state & MODS, e->keycode) < 0) {  /* none を割り当てた組み合わせは除く */
         int i = lookup(0, e->keycode);
         if (i >= 0 && bind[i].act != KEY_NONE) b = &bind[i];
     }

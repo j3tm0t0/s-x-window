@@ -4036,6 +4036,25 @@ def power_key_partly_taken(t):
 
 
 @test()
+def power_key_none_with_mods(t):
+    """none を割り当てた修飾付きの電源ボタンは、メニューを開いている間もスリープしない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp, "bind Ctrl+XF86PowerOff none\n")
+        t.click(22, 15, 3)                              # 開いたままのメニュー (キーボードをグラブしている)
+        t.settle()
+        ctrl = t.d.keysym_to_keycode(XK.string_to_keysym("Control_L"))
+        xtest.fake_input(t.d, X.KeyPress, ctrl)
+        volume_key(t, XF86_POWER)
+        xtest.fake_input(t.d, X.KeyRelease, ctrl)
+        t.settle(0.5)
+        eq(os.path.exists(tmp + "/log"), False)
+        t.key("Escape")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
 def power_key_other_action(t):
     """電源ボタンにほかの操作を割り当てても、スリープの直後の押下ではその操作をしない"""
     with tempfile.TemporaryDirectory() as tmp:
