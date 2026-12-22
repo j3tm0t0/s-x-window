@@ -534,6 +534,7 @@ static void handle(XEvent *e)
         break;
     case Expose:
         menu_expose(e->xexpose.window);
+        volume_expose(e->xexpose.window);
         desktop_expose(e->xexpose.window);
         c = client_by_window(e->xexpose.window);
         if (c && c->frame == e->xexpose.window && !e->xexpose.count) frame_draw(c);
@@ -694,7 +695,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
     unsetenv("SXW_RESTARTED");
 
-    struct pollfd fds[2] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN}};
+    struct pollfd fds[3] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN}, {.events = POLLIN}};
     while (running) {
         /* イベントが途切れなくても終了のシグナルを見るように、ときどき抜ける */
         for (int n = 0; n < 100 && running && XPending(dpy); n++) {
@@ -703,11 +704,15 @@ int main(int argc, char **argv)
             handle(&e);
         }
         if (!running) break;
-        int t = menu_timeout(), h = hold_timeout();
+        int t = menu_timeout(), h = hold_timeout(), v = volume_timeout();
         if (t < 0 || (h >= 0 && h < t)) t = h;
-        if (poll(fds, 2, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
+        if (t < 0 || (v >= 0 && v < t)) t = v;
+        fds[2].fd = volume_fd();  /* 負なら poll は見ない */
+        if (poll(fds, 3, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
         menu_tick();
         hold_tick();
+        volume_tick();
+        if (fds[2].fd >= 0 && fds[2].revents) volume_read();
         struct signalfd_siginfo si;
         while (read(sfd, &si, sizeof si) == sizeof si) {
             if (si.ssi_signo == SIGCHLD) while (waitpid(-1, NULL, WNOHANG) > 0);
@@ -716,6 +721,7 @@ int main(int argc, char **argv)
     }
     menu_close();
     drag_cancel();
+    volume_tini();
     /* 戻している途中でアプリが位置や親を変えると、その要求が失われるか、ウィンドウを奪い返してしまう */
     XGrabServer(dpy);
     XSync(dpy, False);

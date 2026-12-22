@@ -1,4 +1,4 @@
-.TH S-X-WINDOW 1 2026-12-19 "s-x-window 0.1.0" "ユーザーコマンド"
+.TH S-X-WINDOW 1 2026-12-23 "s-x-window 0.2.0" "ユーザーコマンド"
 .na
 .SH 名前
 s-x-window \- X68000 の SX-Window の見た目と操作を再現するウィンドウマネージャ
@@ -69,6 +69,11 @@ startx /etc/X11/Xsession s\-x\-window
 .TP
 .BR Alt+F1 、 Alt+F2 、 Alt+F3
 順に、X68000 本体、SX のロゴ、背景のメニューを開く。
+.TP
+.BR XF86AudioRaiseVolume 、 XF86AudioLowerVolume 、 XF86AudioMute
+音量を 5% 上げる、5% 下げる、消音を切り替える。変えた後の音量を画面に表示する。音量は WirePlumber の
+.BR wpctl (1)
+で変える。
 .SH 設定
 設定を 1 行に 1 つずつ書く。# で始まる行は読み飛ばす。誤りのある行は、標準エラー出力に理由を表示して読み飛ばす。
 設定の変更は、SX のロゴを右クリックし、「再起動」を選ぶと反映される。
@@ -92,7 +97,8 @@ startx /etc/X11/Xsession s\-x\-window
 修飾キーは Shift、Ctrl、Alt、Super で、+ でつなぐ。操作は
 .BR next 、 prev 、 raise\-last 、 lower\-first 、 close 、 maximize 、
 .BR fullscreen 、 move 、 resize 、 window\-menu 、 system\-menu 、
-.BR apps\-menu 、 desktop\-menu 、 none 、
+.BR apps\-menu 、 desktop\-menu 、 volume\-up 、 volume\-down 、
+.BR volume\-mute 、 none 、
 と、後ろにコマンドを書く
 .BR exec 。
 .TP

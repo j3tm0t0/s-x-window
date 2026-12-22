@@ -3541,6 +3541,123 @@ def control_panel_and_display(t):
             eq(f.read().split(), [t.name, "x11"])
 
 
+FAKE_WPCTL = r"""#!/bin/sh
+# 音量を $STATE に「音量 消音」で持つ wpctl の代わり
+[ -n "$SLOW" ] && sleep "$SLOW"
+read v m < "$STATE"
+case "$1 $2" in
+"set-mute @DEFAULT_AUDIO_SINK@") if [ "$3" = toggle ]; then m=$((1 - m)); else m=$3; fi ;;
+"set-volume -l") n=${5%%%+}; v=$((v + n)); [ $v -gt 100 ] && v=100 ;;
+"set-volume @DEFAULT_AUDIO_SINK@") n=${3%%%-}; v=$((v - n)); [ $v -lt 0 ] && v=0 ;;
+"get-volume @DEFAULT_AUDIO_SINK@") printf 'Volume: %d.%02d' $((v / 100)) $((v % 100)); [ $m = 1 ] && printf ' [MUTED]'; echo ;;
+*) exit 1 ;;
+esac
+echo "$v $m" > "$STATE"
+echo "$*" >> "$STATE.log"
+"""
+
+
+def volume_session(t, tmp, state="50 0", wpctl=True, slow=""):
+    with open(tmp + "/state", "w") as f:
+        f.write(state + "\n")
+    if wpctl:
+        with open(tmp + "/wpctl", "w") as f:
+            f.write(FAKE_WPCTL)
+        os.chmod(tmp + "/wpctl", 0o755)
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin", STATE=tmp + "/state", SLOW=slow)
+    t.start_wm()
+    t.settle(0.5)  # キーをグラブするのは、WM_S0 を取った後
+
+
+def volume_key(t, sym):
+    time.sleep(0.05)
+    xtest.fake_input(t.d, X.KeyPress, t.d.keysym_to_keycode(sym))
+    xtest.fake_input(t.d, X.KeyRelease, t.d.keysym_to_keycode(sym))
+    t.d.sync()
+
+
+def volume_osd(t):
+    """表示している音量の窓。なければ None"""
+    for c in t.root.query_tree().children:
+        a = c.get_attributes()
+        g = c.get_geometry()
+        if a.override_redirect and a.map_state == X.IsViewable and (g.width, g.height) == (159 * t.s, 40 * t.s):
+            return c
+    return None
+
+
+XF86_RAISE, XF86_LOWER, XF86_MUTE = 0x1008FF13, 0x1008FF11, 0x1008FF12
+
+
+@test(1, 2)
+def volume_keys(t):
+    """音量キーで wpctl を呼び、画面の下寄りの中央に音量を表示し、しばらくして消す"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp)
+        t.move(10, 10)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "音量が表示されない")
+        with open(tmp + "/state") as f:
+            eq(f.read().split(), ["55", "0"])
+        osd = volume_osd(t)
+        g = osd.get_geometry()
+        eq((g.x, g.y), ((768 * s - 159 * s) // 2, 512 * s * 3 // 4 - 20 * s))
+        t.settle(0.2)
+        t.grab()
+        # 55% は 20 目盛りのうち 11。11 個目は D、12 個目は W
+        x0, y0 = g.x + (8 + 2) * s, g.y + (22 + 2) * s
+        eq(t.px(x0 + 10 * 7 * s, y0), D)
+        eq(t.px(x0 + 11 * 7 * s, y0), W)
+        volume_key(t, XF86_MUTE)
+        wait(lambda: open(tmp + "/state").read().split() == ["55", "1"], "消音にならない")
+        t.settle(0.2)
+        t.grab()
+        eq(t.px(x0, y0), L)                 # 消音中の目盛りは L
+        volume_key(t, XF86_LOWER)
+        wait(lambda: open(tmp + "/state").read().split() == ["50", "1"], "下げられない")
+        wait(lambda: not volume_osd(t), "音量の表示が消えない", 5)
+        volume_key(t, XF86_RAISE)           # 上げると消音を解く
+        wait(lambda: open(tmp + "/state").read().split() == ["55", "0"], "上げても消音が解けない")
+
+
+@test()
+def volume_keys_burst(t):
+    """続けて押した分は、前の wpctl が終わってからまとめて変える。押された回数だけ変わる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, "20 0", slow="0.3")
+        for _ in range(6):
+            volume_key(t, XF86_RAISE)
+        wait(lambda: open(tmp + "/state").read().split() == ["50", "0"], "押した回数だけ上がらない")
+        with open(tmp + "/state.log") as f:      # 2 回目以降は、まとめて変えている
+            assert sum("set-volume" in l for l in f) < 6, "押すたびに wpctl を呼んだ"
+        for _ in range(12):
+            volume_key(t, XF86_RAISE)
+        wait(lambda: open(tmp + "/state").read().split() == ["100", "0"], "100% で止まらない")
+
+
+@test()
+def volume_without_wpctl(t):
+    """wpctl がなければ、変えられないことを表示する。キーを外すと何もしない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, wpctl=False)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "変えられないことが表示されない")
+        os.makedirs(tmp + "/cfg/s-x-window")
+        with open(tmp + "/cfg/s-x-window/config", "w") as f:
+            f.write("bind XF86AudioRaiseVolume none\n")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+        t.wm_env = dict(t.wm_env, XDG_CONFIG_HOME=tmp + "/cfg")
+        t.start_wm()
+        t.settle(0.5)
+        volume_key(t, XF86_RAISE)
+        t.settle(0.5)
+        assert not volume_osd(t), "外したキーで音量を表示した"
+
+
 @test(1, 2)
 def about(t):
     s = t.s

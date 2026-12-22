@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define VERSION "0.1.0"
+#define VERSION "0.2.0"
 
 /* 画面の部品は、SX-Window と同じ寸法 (論理ドット) の Canvas に描き、
    画面に送るときに scale 倍する。クライアントの大きさと位置は画面の画素で持つ。 */
@@ -237,6 +237,16 @@ double xft_dpi(void);
 void xsettings_init(void);
 bool xsettings_lost(Window w);
 void xsettings_tini(void);
+
+/* volume.c */
+void volume_change(int dir);  /* 1 で上げ、-1 で下げ、0 で消音を切り替える */
+int volume_fd(void);
+void volume_read(void);
+int volume_timeout(void);
+void volume_tick(void);
+void volume_raise(void);
+void volume_expose(Window w);
+void volume_tini(void);
 
 /* about.c */
 int about_main(void);
