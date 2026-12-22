@@ -4,6 +4,8 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <fcntl.h>
+#include <stdio.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static pid_t inhibitor;
@@ -36,6 +38,32 @@ void power_init(void)
     close(fd[0]);
     keep = fd[1];
     inhibitor = p;
+}
+
+/* 止めているプロセスが終わったら、logind の処理に戻っている */
+void power_reaped(pid_t pid, int status)
+{
+    if (!inhibitor || pid != inhibitor) return;
+    if (keep >= 0) close(keep);
+    keep = -1;
+    inhibitor = 0;
+    /* 127 は systemd-inhibit がない (systemd のない環境)。そのときは logind もないので黙る */
+    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 127))
+        fprintf(stderr, "s-x-window: 電源ボタンを logind から引き取れなかった。電源ボタンは logind が処理する\n");
+}
+
+/* 電源ボタンが押された */
+void power_key(void)
+{
+    static long long last = -1000000;
+    /* 止められていなければ logind が処理するので、重ねてスリープしない */
+    if (!inhibitor) return;
+    /* 電源ボタンで復帰すると、復帰させた押下が届くことがある。CLOCK_MONOTONIC はスリープ中に進まないので、
+       スリープの指示から 2 秒以内の押下は、復帰させた押下とみなして捨てる */
+    long long now = now_ms();
+    if (now - last < 2000) return;
+    last = now;
+    spawn("exec systemctl suspend");
 }
 
 void power_tini(void)

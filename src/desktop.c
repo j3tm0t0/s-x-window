@@ -267,7 +267,7 @@ void desktop_menu_keys(int which)
 /* 「終了」を選んだら、どう終わるかを選ぶメニューを、システムメニューと同じ位置に開く */
 void desktop_quit_menu(void)
 {
-    menu_open_keys(&menu_quit, false, 0);
+    menu_open_system(&menu_quit);
 }
 
 /* 左端のアイコンのあるモニターなら、その右端。それ以外は、モニターの左端 */

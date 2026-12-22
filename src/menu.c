@@ -232,6 +232,17 @@ bool menu_open_keys(const Menu *m, bool center, int sel)
     return true;
 }
 
+/* menu_open_keys と同じ位置に開く。キーボードをグラブできなくても、ポインターで選べるように開いたままにする */
+void menu_open_system(const Menu *m)
+{
+    if (menu_open_keys(m, false, 0)) return;
+    Rect s = monitor_at(0, 0);
+    open_at(m, desktop_launcher_right(s) + 4 * scale, s.y, false);
+    if (u.m != m) return;
+    u.sticky = true;
+    u.button = 0;
+}
+
 /* 左ボタンの長押しで開いた。動かさずに離したら、開いたままにする */
 void menu_hold(void)
 {

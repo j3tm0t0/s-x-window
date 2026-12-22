@@ -190,6 +190,7 @@ bool menu_active(void);
 void menu_open(const Menu *m, int rx, int ry);
 void menu_raise(void);
 void menu_close(void);
+void menu_open_system(const Menu *m);
 bool menu_open_keys(const Menu *m, bool center, int sel);
 void menu_hold(void);
 const MenuItem *menu_key(KeySym k);
@@ -237,6 +238,8 @@ bool keys_handles_power(void);  /* XF86PowerOff に操作を割り当ててあ�
 
 /* power.c */
 void power_init(void);
+void power_key(void);
+void power_reaped(pid_t pid, int status);
 void power_tini(void);
 
 /* xsettings.c */

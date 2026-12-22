@@ -22,6 +22,12 @@ ORIGINAL_CONF = os.path.join(tempfile.mkdtemp(), "config")
 with open(ORIGINAL_CONF, "w") as f:
     f.write("maximize-beside-icons no\n")
 
+# 試験を動かしている機械の logind に、電源ボタンの処理を止めさせない
+FAKE_BIN = tempfile.mkdtemp()
+with open(FAKE_BIN + "/systemd-inhibit", "w") as f:
+    f.write("#!/bin/sh\nexec cat\n")
+os.chmod(FAKE_BIN + "/systemd-inhibit", 0o755)
+
 class Session:
     def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
         r, w = os.pipe()
@@ -41,7 +47,7 @@ class Session:
             self.start_wm()
 
     def env(self):
-        return dict(os.environ, DISPLAY=self.name, LC_ALL="C.UTF-8", HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent")
+        return dict(os.environ, PATH=FAKE_BIN + ":" + os.environ["PATH"], DISPLAY=self.name, LC_ALL="C.UTF-8", HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent")
 
     def start_wm(self, *extra):
         self.log = tempfile.TemporaryFile("w+")
@@ -3616,6 +3622,7 @@ def volume_osd(t):
 
 
 XF86_RAISE, XF86_LOWER, XF86_MUTE = 0x1008FF13, 0x1008FF11, 0x1008FF12
+XF86_POWER = 0x1008FF2A
 
 
 @test(1, 2)
@@ -3851,26 +3858,35 @@ def restart_and_quit(t):
     eq(win.query_tree().parent, t.root)
 
 
+def power_session(t, tmp):
+    """偽の systemctl と systemd-inhibit を置いて、WM を起動し直す"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    for name, body in (("systemctl", f'echo "$*" >> {tmp}/log\n'),
+                       ("systemd-inhibit", f'echo "$*" > {tmp}/inhibit\necho $$ > {tmp}/pid\nexec cat > /dev/null\n')):
+        with open(f"{tmp}/{name}", "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(f"{tmp}/{name}", 0o755)
+    t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
+    t.start_wm()
+    wait(lambda: os.path.exists(tmp + "/pid"), "logind の電源ボタンの処理を止めない")
+
+
+def power_end(t):
+    t.wm_env = None
+    t.start_wm()
+
+
 @test()
 def power_key_and_quit_menu(t):
     """電源ボタンでスリープする。その間 logind に電源ボタンを処理させない。「終了」では終わり方を選ぶ"""
-    t.wm.send_signal(signal.SIGTERM)
-    t.wm.wait(10)
     with tempfile.TemporaryDirectory() as tmp:
-        for name, body in (("systemctl", f'echo "$*" >> {tmp}/log\n'),
-                           ("systemd-inhibit", f'echo "$*" > {tmp}/inhibit\nexec "$@" > /dev/null 2>&1 || :\n')):
-            with open(f"{tmp}/{name}", "w") as f:
-                f.write("#!/bin/sh\n" + body)
-            os.chmod(f"{tmp}/{name}", 0o755)
-        # systemd-inhibit の代わりは、最後の引数 (cat) だけを動かす
-        with open(f"{tmp}/systemd-inhibit", "w") as f:
-            f.write(f'#!/bin/sh\necho "$*" > {tmp}/inhibit\nfor a; do last=$a; done\nexec $last > /dev/null\n')
-        t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
-        t.start_wm()
-        wait(lambda: os.path.exists(tmp + "/inhibit"), "logind の電源ボタンの処理を止めない")
+        power_session(t, tmp)
         eq(open(tmp + "/inhibit").read().split()[0], "--what=handle-power-key")
-        volume_key(t, 0x1008FF2A)                       # XF86PowerOff
+        volume_key(t, XF86_POWER)
         wait(lambda: os.path.exists(tmp + "/log"), "電源ボタンでスリープしない")
+        volume_key(t, XF86_POWER)                       # 復帰させた押下が届いても、続けてスリープしない
+        t.settle(0.3)
         eq(open(tmp + "/log").read(), "suspend\n")
         t.press_menu(22, 15, 16 * 4 + 10)               # 終了
         t.settle(0.3)
@@ -3887,15 +3903,35 @@ def power_key_and_quit_menu(t):
         t.key("Escape")                                 # 取り消す
         t.settle()
         eq(t.wm.poll(), None)
-        cat = subprocess.run(["pgrep", "-f", "-x", "cat"], capture_output=True, text=True).stdout.split()
-        eq(len(cat) >= 1, True)
+        pid = int(open(tmp + "/pid").read())
         t.press_menu(22, 15, 16 * 4 + 10)
         logout(t)
         eq(t.wm.wait(10), 0)
-        wait(lambda: not set(cat) & set(subprocess.run(["pgrep", "-f", "-x", "cat"], capture_output=True, text=True).stdout.split()),
-             "終了しても logind の処理を止めたまま")
-    t.wm_env = None
-    t.start_wm()
+        wait(lambda: not os.path.exists(f"/proc/{pid}"), "終了しても logind の処理を止めたまま")
+    power_end(t)
+
+
+@test()
+def power_key_in_menu(t):
+    """メニューを開いている間も、電源ボタンでスリープする。キーボードをグラブされていても「終了」は選べる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        t.click(22, 15, 3)                              # 開いたままのメニュー
+        t.settle()
+        volume_key(t, XF86_POWER)
+        wait(lambda: os.path.exists(tmp + "/log"), "メニューを開いている間はスリープしない")
+        t.key("Escape")
+        other = display.Display(t.name)
+        eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
+        other.sync()
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        mx, my, _, _ = menu_rect(t)
+        eq((mx, my), (45 * t.s, 8 * t.s))
+        t.click(mx + 20, my + 16 + 10)                  # ログアウト
+        eq(t.wm.wait(10), 0)
+        other.close()
+    power_end(t)
 
 
 @test()

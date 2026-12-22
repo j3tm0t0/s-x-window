@@ -722,7 +722,10 @@ int main(int argc, char **argv)
             if (si.ssi_signo == SIGCHLD) {
                 pid_t pid;
                 int status;
-                while ((pid = waitpid(-1, &status, WNOHANG)) > 0) volume_reaped(pid, status);
+                while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+                    volume_reaped(pid, status);
+                    power_reaped(pid, status);
+                }
             }
             else running = false;
         }

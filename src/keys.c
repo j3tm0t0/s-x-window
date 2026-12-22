@@ -214,6 +214,11 @@ const MenuItem *keys_press(XKeyEvent *e)
         volume_change(b->act == KEY_VOLUME_UP ? 1 : b->act == KEY_VOLUME_DOWN ? -1 : 0);
         return NULL;
     }
+    /* 電源ボタンも、メニューやドラッグの途中で受け付ける。logind には処理させていない */
+    if (b && b->act == KEY_SUSPEND) {
+        if (!(e->keycode == released && e->time == released_at)) power_key();
+        return NULL;
+    }
     /* 押し続けると、離したのと同じ時刻にまた押したことになる */
     bool repeat = e->keycode == released && e->time == released_at;
     if (repeat && (menu_active() || drag_active()) &&
@@ -242,7 +247,6 @@ const MenuItem *keys_press(XKeyEvent *e)
     case KEY_RAISE_LAST: client_raise_last(); return NULL;
     case KEY_LOWER_FIRST: client_lower_first(); return NULL;
     case KEY_EXEC: spawn(b->cmd); return NULL;
-    case KEY_SUSPEND: spawn("exec systemctl suspend"); return NULL;
     default: break;
     }
     if (!active) return NULL;
