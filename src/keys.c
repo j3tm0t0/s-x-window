@@ -252,6 +252,7 @@ const MenuItem *keys_press(XKeyEvent *e)
         keys_end_switch();
         menu_close();
         drag_cancel();
+        hold_cancel();
     }
     /* 音量は、メニューやドラッグの途中でも変える。押し続けたときも繰り返して変える */
     if (b && (b->act == KEY_VOLUME_UP || b->act == KEY_VOLUME_DOWN || b->act == KEY_VOLUME_MUTE)) {

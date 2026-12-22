@@ -4093,6 +4093,29 @@ def power_key_before_inhibited(t):
 
 
 @test()
+def quit_menu_press_outside(t):
+    """終わり方のメニューの外を押したら閉じる。押したまま「電源を切る」まで動かして離しても、電源を切らない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        x, y, w, h = menu_rect(t)
+        t.move(x + w + 40 * t.s, y + h + 40 * t.s)
+        xtest.fake_input(t.d, X.ButtonPress, 1)
+        t.d.sync()
+        t.settle()
+        t.move(x + w // 2, y + h - 6 * t.s)             # 「電源を切る」の上で離す
+        xtest.fake_input(t.d, X.ButtonRelease, 1)
+        t.d.sync()
+        t.settle(0.5)
+        assert menu_rect(t) != (x, y, w, h), "メニューが閉じない"
+        eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
 def power_key_other_action(t):
     """電源ボタンにほかの操作を割り当てても、スリープの直後の押下ではその操作をしない"""
     with tempfile.TemporaryDirectory() as tmp:

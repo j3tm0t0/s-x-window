@@ -22,6 +22,7 @@ static struct {
     int press_x, press_y;
     Time pressed;
     bool sticky;
+    bool confirm;  /* 「終了」の終わり方のメニュー。外を押したら、すぐに閉じる */
     unsigned int button;  /* 離すのを待っているボタン */
     bool grabbed;         /* キーボードをグラブした */
     bool held;            /* 長押しで開いた */
@@ -170,7 +171,7 @@ static void open_at(const Menu *m, int rx, int ry, bool center)
     if (u.y < s.y) u.y = s.y;
     u.m = m;
     u.phase = 0;
-    u.sticky = u.held = u.keys = false;
+    u.sticky = u.held = u.keys = u.confirm = false;
     u.button = Button3;
     u.press_x = u.px = rx;
     u.press_y = u.py = ry;
@@ -251,6 +252,7 @@ void menu_open_system(const Menu *m)
         u.press_x = u.px = x;
         u.press_y = u.py = y;
     }
+    u.confirm = u.m == m;
 }
 
 /* 左ボタンの長押しで開いた。動かさずに離したら、開いたままにする */
@@ -299,6 +301,11 @@ void menu_press(unsigned int button, int rx, int ry)
 {
     if (button == Button4 || button == Button5) {
         scroll_menu(button == Button4 ? -1 : 1);
+        return;
+    }
+    /* 終わり方のメニューでは、外を押したら取り消す。押したまま項目まで動かして離しても、電源を切らない */
+    if (u.confirm && (rx < u.x || ry < u.y || rx >= u.x + u.w * u.s || ry >= u.y + u.h * u.s)) {
+        menu_close();
         return;
     }
     if (u.sticky && !u.button) u.button = button;  /* 最初に押したボタンを離したときだけ選ぶ */
