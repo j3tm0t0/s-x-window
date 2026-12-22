@@ -160,9 +160,9 @@ static void begin(void)
     nstages = 0;
     for (int i = 0; i < nops; i++) {
         if (!ops[i]) stages[nstages++] = (Stage){RUN_MUTE, 0};
-        else if (ops[i] > 0) {  /* 上げるときは消音を解く */
-            stages[nstages++] = (Stage){RUN_UNMUTE, 0};
+        else if (ops[i] > 0) {  /* 上げるときは消音を解く。100% より上げてあっても大きな音が出ないよう、先に抑える */
             stages[nstages++] = (Stage){RUN_UP, ops[i] * STEP};
+            stages[nstages++] = (Stage){RUN_UNMUTE, 0};
         } else {
             stages[nstages++] = (Stage){RUN_DOWN, -ops[i] * STEP};
         }

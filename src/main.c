@@ -505,9 +505,10 @@ static void handle(XEvent *e)
         break;
     case ConfigureNotify:  /* xrandr --setmonitor のときは、これだけが届く */
         if (e->xconfigure.window == root && !e->xconfigure.send_event) screen_changed(e);
+        else if (e->xconfigure.event == root && e->xconfigure.override_redirect) volume_raise_over(e->xconfigure.window);
         break;
     case ConfigureRequest: client_configure_request(&e->xconfigurerequest); break;
-    case MapNotify:  /* アプリが開いたメニューなどより、音量の表示を前に出す */
+    case MapNotify:  /* アプリが開いたメニューなどより、音量の表示を前に出す。前に出し直したときは ConfigureNotify */
         if (e->xmap.event == root && e->xmap.override_redirect) volume_raise_over(e->xmap.window);
         break;
     case UnmapNotify:

@@ -3543,7 +3543,7 @@ def control_panel_and_display(t):
 
 FAKE_WPCTL = r"""#!/bin/sh
 # 音量を $STATE に「音量 消音」で持つ wpctl の代わり
-[ -n "$SLOW" ] && sleep "$SLOW"
+[ -n "$SLOW" ] && SLEEP "$SLOW"
 read v m < "$STATE"
 case "$1 $2" in
 "set-mute @DEFAULT_AUDIO_SINK@") if [ "$3" = toggle ]; then m=$((1 - m)); else m=$3; fi ;;
@@ -3557,19 +3557,21 @@ echo "$*" >> "$STATE.log"
 """
 
 
+def write_wpctl(tmp, slow=True):
+    with open(tmp + "/wpctl", "w") as f:
+        f.write(FAKE_WPCTL.replace("SLEEP", shutil.which("sleep") if slow else ":"))
+    os.chmod(tmp + "/wpctl", 0o755)
+
+
 def volume_session(t, tmp, state="50 0", wpctl=True, slow=""):
     with open(tmp + "/state", "w") as f:
         f.write(state + "\n")
     if wpctl:
-        with open(tmp + "/wpctl", "w") as f:
-            f.write(FAKE_WPCTL)
-        os.chmod(tmp + "/wpctl", 0o755)
+        write_wpctl(tmp)
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
-    # 本物の wpctl を呼ばないように、PATH には偽の wpctl のあるところと、それが使う sleep のあるところだけを入れる
-    path = tmp if not wpctl else tmp + ":" + os.path.dirname(shutil.which("sleep"))
-    assert wpctl or not shutil.which("wpctl", path=path), "PATH に本物の wpctl がある"
-    t.wm_env = dict(t.env(), PATH=path, STATE=tmp + "/state", SLOW=slow, XDG_RUNTIME_DIR=tmp)
+    # 本物の wpctl を呼ばないように、PATH には偽の wpctl を置いたところだけを入れる
+    t.wm_env = dict(t.env(), PATH=tmp, STATE=tmp + "/state", SLOW=slow, XDG_RUNTIME_DIR=tmp)
     t.start_wm()
     t.settle(0.5)  # キーをグラブするのは、WM_S0 を取った後
 
@@ -3655,6 +3657,18 @@ def volume_keys_order(t):
 
 
 @test()
+def volume_unmute_after_cap(t):
+    """100% より上げて消音してあるとき、上げると先に 100% に抑えてから消音を解く"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, "150 1")
+        volume_key(t, XF86_RAISE)
+        wait(lambda: open(tmp + "/state").read().split() == ["100", "0"], "100% で消音が解けない")
+        with open(tmp + "/state.log") as f:
+            log = [l.split()[0] for l in f]
+        eq(log[:2], ["set-volume", "set-mute"])
+
+
+@test()
 def volume_wpctl_hangs(t):
     """wpctl が 5 秒で終わらなければ止め、「変えられない」と表示する。その後のキーはまた使える"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3664,9 +3678,7 @@ def volume_wpctl_hangs(t):
         assert not volume_osd(t), "5 秒たつ前に表示した"
         wait(lambda: volume_osd(t), "止めた後に表示しない", 4)
         os.remove(tmp + "/wpctl")
-        with open(tmp + "/wpctl", "w") as f:
-            f.write(FAKE_WPCTL.replace('[ -n "$SLOW" ] && sleep "$SLOW"', ""))
-        os.chmod(tmp + "/wpctl", 0o755)
+        write_wpctl(tmp, slow=False)
         volume_key(t, XF86_RAISE)
         wait(lambda: open(tmp + "/state").read().split() == ["25", "0"], "止めた後のキーで変わらない")
 
@@ -3723,6 +3735,10 @@ def volume_above_popup(t):
         t.settle(0.3)
         ids = [c.id for c in t.root.query_tree().children]
         assert ids.index(osd) > ids.index(pop.id), "アプリのメニューが音量の表示より前に出た"
+        pop.configure(stack_mode=X.Above)        # 開いたままのメニューが前に出ても、その前に出す
+        t.settle(0.3)
+        ids = [c.id for c in t.root.query_tree().children]
+        assert ids.index(osd) > ids.index(pop.id), "前に出たアプリのメニューが音量の表示より前にある"
 
 
 @test()
