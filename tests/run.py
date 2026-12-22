@@ -3566,7 +3566,10 @@ def volume_session(t, tmp, state="50 0", wpctl=True, slow=""):
         os.chmod(tmp + "/wpctl", 0o755)
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
-    t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin", STATE=tmp + "/state", SLOW=slow)
+    # 本物の wpctl を呼ばないように、PATH には偽の wpctl のあるところと、それが使う sleep のあるところだけを入れる
+    path = tmp if not wpctl else tmp + ":" + os.path.dirname(shutil.which("sleep"))
+    assert wpctl or not shutil.which("wpctl", path=path), "PATH に本物の wpctl がある"
+    t.wm_env = dict(t.env(), PATH=path, STATE=tmp + "/state", SLOW=slow, XDG_RUNTIME_DIR=tmp)
     t.start_wm()
     t.settle(0.5)  # キーをグラブするのは、WM_S0 を取った後
 
@@ -3653,12 +3656,12 @@ def volume_keys_order(t):
 
 @test()
 def volume_wpctl_hangs(t):
-    """wpctl が 5 秒で終わらなければ止め、「変えられない」と表示する。その後のキーはまた使える"""
+    """wpctl が 1 回あたり 5 秒で終わらなければ止め、「変えられない」と表示する。その後のキーはまた使える"""
     with tempfile.TemporaryDirectory() as tmp:
         volume_session(t, tmp, "20 0", slow="30")
-        volume_key(t, XF86_RAISE)
-        t.settle(4)
-        assert not volume_osd(t), "5 秒たつ前に表示した"
+        volume_key(t, XF86_LOWER)               # set-volume と get-volume の 2 回なので 10 秒待つ
+        t.settle(9)
+        assert not volume_osd(t), "10 秒たつ前に表示した"
         wait(lambda: volume_osd(t), "止めた後に表示しない", 4)
         os.remove(tmp + "/wpctl")
         with open(tmp + "/wpctl", "w") as f:
@@ -3687,12 +3690,38 @@ def volume_above_menu(t):
 
 
 @test()
+def volume_above_outline(t):
+    """音量の表示中に始めた移動の輪郭より、音量の表示を前に出す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp)
+        t.window(300, 200, pos=(200, 150))
+        t.settle(0.3)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "音量が表示されない")
+        osd = volume_osd(t).id
+        t.key("Alt_L", "F7")
+        t.key("Down")
+        kids = t.root.query_tree().children
+        outlines = [c.id for c in kids if c.id != osd and c.get_attributes().override_redirect
+                    and c.get_attributes().map_state == X.IsViewable and c.get_geometry().width > 250]
+        assert outlines, "輪郭が出ない"
+        ids = [c.id for c in kids]
+        assert ids.index(osd) > ids.index(outlines[-1]), "輪郭が音量の表示より前に出た"
+        t.key("Escape")
+
+
+@test()
 def volume_without_wpctl(t):
     """wpctl がなければ、変えられないことを表示する。キーを外すと何もしない"""
     with tempfile.TemporaryDirectory() as tmp:
         volume_session(t, tmp, wpctl=False)
         volume_key(t, XF86_RAISE)
         wait(lambda: volume_osd(t), "変えられないことが表示されない")
+        t.settle(0.2)
+        t.grab()
+        g = volume_osd(t).get_geometry()
+        eq(t.px(g.x + 8, g.y + 22), L)          # 目盛りの枠を描かない
+        eq(open(tmp + "/state").read().split(), ["50", "0"])
         os.makedirs(tmp + "/cfg/s-x-window")
         with open(tmp + "/cfg/s-x-window/config", "w") as f:
             f.write("bind XF86AudioRaiseVolume none\n")

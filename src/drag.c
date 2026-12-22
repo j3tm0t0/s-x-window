@@ -76,6 +76,7 @@ static void show_outline(bool reshape)
         free(r);
     }
     XMapRaised(dpy, d.outline);
+    volume_raise();  /* 音量の表示は、輪郭よりも前に出す */
 }
 
 static bool begin(Client *c, Part part, int rx, int ry, int sx, int sy, bool grab)

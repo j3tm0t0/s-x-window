@@ -22,7 +22,7 @@
 
 static Window win;
 static long long hide_at;
-#define WAIT_MS 5000 /* wpctl がこれより長くかかったら止める */
+#define WAIT_MS 5000 /* wpctl 1 回あたり。全体でこれの回数倍より長くかかったら止める */
 #define MAXQ 32
 
 static int fd = -1;              /* 実行中の wpctl の出力 */
@@ -92,8 +92,10 @@ static void start(const int *ops, int n)
     static const char sink[] = "@DEFAULT_AUDIO_SINK@";
     char cmd[MAXQ * 112 + 64];
     size_t len = 0;
+    int runs = 1;  /* 最後の get-volume */
     for (int i = 0; i < n; i++) {
         int op = ops[i];
+        runs += op > 0 ? 2 : 1;
         if (!op)
             len += snprintf(cmd + len, sizeof cmd - len, "wpctl set-mute %s toggle && ", sink);
         else if (op > 0)  /* 上げるときは消音を解く */
@@ -132,7 +134,7 @@ static void start(const int *ops, int n)
     fd = p[0];
     child = pid;
     nout = 0;
-    kill_at = now_ms() + WAIT_MS;
+    kill_at = now_ms() + (long long)WAIT_MS * runs;
 }
 
 void volume_change(int dir)
