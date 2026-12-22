@@ -2,6 +2,8 @@ s-x-window (0.2.0) resolute; urgency=medium
 
   * Change the volume with the volume keys and show it on the screen.
   * Publish under the MIT licence.
+  * Add a browser to the X68000 menu.
+  * Keep maximized windows clear of the icons at the left by default.
 
  -- j3tm0t0 <j3tm0t0@users.noreply.github.com>  Wed, 23 Dec 2026 02:00:00 +0900
 
