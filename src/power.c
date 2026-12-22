@@ -12,6 +12,7 @@ static pid_t inhibitor;
 static int keep = -1;    /* これが閉じると、止めていた分が戻る */
 static int ready = -1;   /* logind が止めるのを認めると、1 行届く */
 static bool given_up;    /* 止められなかった。何度も試さない */
+static Time since;       /* logind が止めるのを認めたと分かったときの X サーバーの時刻 */
 static bool no_systemd;  /* systemd が動いていない。logind もないので、電源ボタンをほかのキーと同じに扱う */
 
 static void stop(void)
@@ -20,6 +21,7 @@ static void stop(void)
     if (ready >= 0) close(ready);
     keep = ready = -1;
     inhibitor = 0;
+    since = 0;
 }
 
 /* 電源ボタンを受け取れるなら、logind の電源ボタンの処理を止める。受け取れなくなったら戻す */
@@ -73,22 +75,34 @@ void power_update(void)
     inhibitor = p;
 }
 
-/* logind が止めるのを認めたか */
-bool power_inhibited(void)
+/* poll で見るファイル記述子。logind が止めるのを認めると読める。なければ -1 */
+int power_fd(void)
 {
-    if (!inhibitor) return false;
-    if (ready < 0) return true;
+    return ready;
+}
+
+void power_tick(void)
+{
     char c;
-    if (read(ready, &c, 1) != 1) return false;
+    if (ready < 0 || read(ready, &c, 1) != 1) return;
     close(ready);
     ready = -1;
-    return true;
+    since = server_time();
+}
+
+/* time に押された電源ボタンのときに、logind の処理を止めていたか。認める前に押されてキューに残っていた
+   押下は、logind が処理している */
+bool power_inhibited(Time time)
+{
+    return inhibitor && ready < 0 && (long)(time - since) >= 0;
 }
 
 /* 電源ボタンを logind に任せるので、s-x-window では何もしない */
-bool power_defers(void)
+bool power_defers(Time time)
 {
-    return !no_systemd && !power_inhibited();
+    /* systemd-inhibit が動いている間は、認めるまで logind に任せる。動いていなければ、logind があれば任せる */
+    if (inhibitor) return !power_inhibited(time);
+    return !no_systemd;
 }
 
 /* 止めているプロセスが終わったら、logind の処理に戻っている */

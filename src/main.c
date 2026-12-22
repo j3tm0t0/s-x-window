@@ -707,7 +707,8 @@ int main(int argc, char **argv)
         for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
     unsetenv("SXW_RESTARTED");
 
-    struct pollfd fds[2] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN}};
+    struct pollfd fds[3] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN},
+                            {.fd = -1, .events = POLLIN}};
     while (running) {
         /* イベントが途切れなくても終了のシグナルを見るように、ときどき抜ける */
         for (int n = 0; n < 100 && running && XPending(dpy); n++) {
@@ -719,7 +720,9 @@ int main(int argc, char **argv)
         int t = menu_timeout(), h = hold_timeout(), v = volume_timeout();
         if (t < 0 || (h >= 0 && h < t)) t = h;
         if (t < 0 || (v >= 0 && v < t)) t = v;
-        if (poll(fds, 2, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
+        fds[2].fd = power_fd();  /* 負なら poll は見ない */
+        if (poll(fds, 3, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
+        power_tick();
         menu_tick();
         hold_tick();
         volume_tick();

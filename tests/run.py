@@ -4059,6 +4059,31 @@ def power_key_none_with_mods(t):
 
 
 @test()
+def power_key_before_inhibited(t):
+    """logind が止めるのを認める前に押された電源ボタンは、logind に任せて、s-x-window では処理しない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+        with open(f"{tmp}/systemctl", "w") as f:
+            f.write(f"#!/bin/sh\necho \"$*\" >> {shlex.quote(tmp + '/log')}\n")
+        with open(f"{tmp}/systemd-inhibit", "w") as f:  # 認めるまでに 1 秒かかる
+            f.write('#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\n/bin/sleep 1\nPATH=$PATH:/usr/bin:/bin exec "$@"\n')
+        for name in ("systemctl", "systemd-inhibit"):
+            os.chmod(f"{tmp}/{name}", 0o755)
+            runnable(f"{tmp}/{name}")
+        t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
+        t.start_wm()
+        volume_key(t, XF86_POWER)
+        time.sleep(1.5)
+        eq(os.path.exists(tmp + "/log"), False)
+        volume_key(t, XF86_POWER)
+        wait(lambda: os.path.exists(tmp + "/log"), "認めた後の電源ボタンでスリープしない")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
 def power_key_other_action(t):
     """電源ボタンにほかの操作を割り当てても、スリープの直後の押下ではその操作をしない"""
     with tempfile.TemporaryDirectory() as tmp:

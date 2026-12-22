@@ -238,7 +238,7 @@ const MenuItem *keys_press(XKeyEvent *e)
     }
     /* logind の処理を止められていない間の電源ボタンは、logind に任せる。何を割り当てていても重ねて処理しない */
     bool power = b && b->sym == XF86XK_PowerOff;  /* 修飾付きの割り当てでも、電源ボタンなら logind と重なる */
-    if (power && power_defers()) return NULL;
+    if (power && power_defers(e->time)) return NULL;
     /* 復帰させた押下は、何を割り当てていても捨てる */
     if (power && !(e->keycode == released && e->time == released_at) && power_wake_press()) return NULL;
     /* 音量は、メニューやドラッグの途中でも変える。押し続けたときも繰り返して変える */
