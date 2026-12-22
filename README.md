@@ -34,7 +34,7 @@ dpkg-buildpackage -us -uc -b
 
 どの方法でも、X.Org の X サーバー (`xserver-xorg`) が要る。Wayland のセッションでは動かない。
 
-終了するには、左端の SX のロゴを右クリックし、「終了」を選ぶ。オプションと設定ファイルの説明は `man s-x-window` でも読める。
+終了するには、左端の SX のロゴを右クリックし、「終了」を選び、続けて開くメニューで「ログアウト」を選ぶ。同じメニューで、スリープ、パソコンの再起動、電源を切ることもできる。オプションと設定ファイルの説明は `man s-x-window` でも読める。
 
 ## ビルド
 
@@ -89,7 +89,7 @@ announce-scale no
 
 倍率が 2 以上のときは、s-x-window がアプリに倍率を知らせるため、テーマやフォントを設定するプログラム (xfsettingsd など) を後から起動しても動かないことがある。そのときは `announce-scale no` を指定する。
 
-`bind` に書ける操作: `next`、`prev` (ウィンドウの切り替え)、`raise-last`、`lower-first` (左端のアイコンの左右の矢印と同じ)、`close`、`maximize`、`fullscreen`、`move`、`resize`、`window-menu`、`system-menu`、`apps-menu`、`desktop-menu`、`volume-up`、`volume-down`、`volume-mute` (音量)、`exec コマンド`、`none`。既定の割り当ては[仕様書](docs/spec.md#キーボード)にある。
+`bind` に書ける操作: `next`、`prev` (ウィンドウの切り替え)、`raise-last`、`lower-first` (左端のアイコンの左右の矢印と同じ)、`close`、`maximize`、`fullscreen`、`move`、`resize`、`window-menu`、`system-menu`、`apps-menu`、`desktop-menu`、`volume-up`、`volume-down`、`volume-mute` (音量)、`suspend` (スリープ)、`exec コマンド`、`none`。既定の割り当ては[仕様書](docs/spec.md#キーボード)にある。
 
 ## 試験
 

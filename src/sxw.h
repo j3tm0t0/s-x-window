@@ -105,6 +105,7 @@ void trap_errors(void);
 void window_menu_gone(const Client *c);
 void window_menu(Client *c, int rx, int ry, bool keys);
 void restart(void);
+void hold_cancel(void);
 bool untrap_errors(void);  /* 囲んだ範囲でエラーが起きていれば true */
 
 /* draw.c */
@@ -179,7 +180,7 @@ void client_arrange(void);                /* 重なりをずらして並べ直�
 /* menu.c */
 long long now_ms(void);
 typedef enum {
-    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_ARRANGE,
+    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE,
     ACT_MAXIMIZE, ACT_CLOSE, ACT_WINDOW,
 } Action;
 typedef struct { char *label; Action act; char *cmd; Window win; } MenuItem;
@@ -190,6 +191,7 @@ bool menu_active(void);
 void menu_open(const Menu *m, int rx, int ry);
 void menu_raise(void);
 void menu_close(void);
+void menu_open_system(const Menu *m);
 bool menu_open_keys(const Menu *m, bool center, int sel);
 void menu_hold(void);
 const MenuItem *menu_key(KeySym k);
@@ -211,6 +213,7 @@ void desktop_expose(Window w);
 void desktop_press(const XButtonEvent *e);
 void desktop_window_menu(Client *c, int rx, int ry, bool keys);
 void desktop_menu_keys(int which);
+void desktop_quit_menu(void);  /* 「終了」の選択肢 */
 int desktop_launcher_right(Rect m);
 void spawn(const char *cmd);
 
@@ -232,6 +235,20 @@ void keys_client_gone(const Client *c);
 const MenuItem *keys_press(XKeyEvent *e);
 void keys_release(XKeyEvent *e);
 bool keys_menu_closed(const MenuItem *it);
+bool keys_handles_power(void);  /* XF86PowerOff に操作を割り当ててある */
+
+/* power.c */
+void power_update(void);
+bool power_wake_press(void);
+void power_suspend(void);
+bool power_inhibited(Time time);  /* その時刻に、logind の電源ボタンの処理を止めていた */
+bool power_defers(Time time);     /* その時刻の電源ボタンは logind に任せる */
+int power_fd(void);
+bool power_systemd(void);  /* systemd が動いている */
+void power_tick(void);
+void keys_end_switch(void);
+void power_reaped(pid_t pid, int status);
+void power_tini(void);
 
 /* xsettings.c */
 double xft_dpi(void);

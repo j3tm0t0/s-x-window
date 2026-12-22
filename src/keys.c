@@ -1,5 +1,6 @@
 /* キーボードでの操作。どのアプリが入力を受け取っていても使えるように、root でキーをグラブする */
 #include "sxw.h"
+#include <X11/XF86keysym.h>
 #include <X11/keysym.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,13 +10,13 @@
 typedef enum {
     KEY_NONE, KEY_NEXT, KEY_PREV, KEY_CLOSE, KEY_MAXIMIZE, KEY_FULLSCREEN, KEY_MOVE, KEY_RESIZE, KEY_WINDOW_MENU,
     KEY_SYSTEM_MENU, KEY_APPS_MENU, KEY_DESKTOP_MENU, KEY_RAISE_LAST, KEY_LOWER_FIRST, KEY_EXEC,
-    KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_VOLUME_MUTE,
+    KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_VOLUME_MUTE, KEY_SUSPEND,
 } KeyAction;
 
 static const char *const names[] = {
     "none", "next", "prev", "close", "maximize", "fullscreen", "move", "resize", "window-menu",
     "system-menu", "apps-menu", "desktop-menu", "raise-last", "lower-first", "exec",
-    "volume-up", "volume-down", "volume-mute",
+    "volume-up", "volume-down", "volume-mute", "suspend",
 };
 
 typedef struct {
@@ -79,8 +80,17 @@ void keys_defaults(void)
         {"Alt+F10", "maximize"}, {"Alt+F11", "fullscreen"}, {"Alt+space", "window-menu"}, {"Alt+F1", "apps-menu"},
         {"Alt+F2", "system-menu"}, {"Alt+F3", "desktop-menu"},
         {"XF86AudioRaiseVolume", "volume-up"}, {"XF86AudioLowerVolume", "volume-down"}, {"XF86AudioMute", "volume-mute"},
+        {"XF86PowerOff", "suspend"},
     };
     for (size_t i = 0; i < sizeof def / sizeof *def; i++) keys_bind(def[i][0], def[i][1], "");
+}
+
+static bool power_taken[256];  /* 電源ボタンの修飾キーの組み合わせのうち、ほかのプログラムがグラブしているもの */
+static bool power_grabbed;  /* 修飾なしの XF86PowerOff に操作を割り当て、グラブできた */
+
+bool keys_handles_power(void)
+{
+    return power_grabbed;
 }
 
 /* キーの割り当て。Tab と ISO_Left_Tab のように、名前が違っても同じキーなら、後で割り当てたほうを使う */
@@ -101,9 +111,10 @@ void keys_grab(void)
         if (m->modifiermap[i] == nl) numlock = 1u << (i / m->max_keypermod);
     if (m) XFreeModifiermap(m);
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
+    KeyCode pk = XKeysymToKeycode(dpy, XF86XK_PowerOff);
     for (int i = 0; i < nbind; i++) {
         KeyCode k = XKeysymToKeycode(dpy, bind[i].sym);
-        if (!k || bind[i].act == KEY_NONE || lookup(bind[i].mods, k) != i) continue;
+        if (!k || k == pk || bind[i].act == KEY_NONE || lookup(bind[i].mods, k) != i) continue;
         trap_errors();
         /* NumLock と CapsLock がどの状態でも届くようにする */
         XGrabKey(dpy, k, bind[i].mods, root, False, GrabModeAsync, GrabModeAsync);
@@ -114,6 +125,26 @@ void keys_grab(void)
         }
         untrap_errors();  /* ほかのプログラムが使っているキーは、そちらに譲る */
     }
+    /* 電源ボタンは、修飾キー (NumLock、CapsLock、AltGr なども) を押したままでも受け取る。logind の処理を
+       止めているので、届かないと何も起きない。AnyModifier は 1 つでも競合すると全体が失敗するので、
+       組み合わせごとにグラブし、ほかのプログラムがグラブしている組み合わせだけを譲る。
+       修飾付きの割り当てがない組み合わせは、修飾なしの割り当てを使う。none の組み合わせはグラブしない */
+    power_grabbed = false;
+    memset(power_taken, 0, sizeof power_taken);
+    int plain = pk ? lookup(0, pk) : -1;
+    for (unsigned int m = 0; pk && m < 256; m++) {
+        int i = lookup(m & MODS, pk);
+        if (i < 0) i = plain;
+        if (i < 0 || bind[i].act == KEY_NONE) continue;
+        trap_errors();
+        XGrabKey(dpy, pk, m, root, False, GrabModeAsync, GrabModeAsync);
+        bool failed = untrap_errors();
+        power_taken[m] = failed;  /* ほかのプログラムに譲った */
+        if (!m && !failed) power_grabbed = true;
+        /* 修飾なしを譲ったら、logind があれば電源ボタンはそちらとほかのプログラムに任せるので、ほかもグラブしない */
+        if (!m && failed && power_systemd()) break;  /* 修飾なしを受け取れれば、logind の処理を止める */
+    }
+    power_update();  /* 電源ボタンを受け取れるときだけ、logind の処理を止める */
 }
 
 static const Bind *find(const XKeyEvent *e)
@@ -127,6 +158,12 @@ static Time released_at;
 static Menu windows;             /* 切り替えるウィンドウの一覧 */
 static bool switching;
 static unsigned int switch_mods; /* 離したら決まる修飾キー */
+
+/* スリープする前に、切り替えの途中なら取りやめる */
+void keys_end_switch(void)
+{
+    switching = false;
+}
 
 static void run_switch(const MenuItem *it)
 {
@@ -198,11 +235,36 @@ void keys_client_gone(const Client *c)
 const MenuItem *keys_press(XKeyEvent *e)
 {
     KeySym k = XLookupKeysym(e, 0);
+    /* ほかのプログラムに譲った組み合わせは、メニューなどでキーボードをグラブしていて届いても処理しない */
+    if (k == XF86XK_PowerOff && power_taken[e->state & 0xff]) return NULL;
     const Bind *b = find(e);
+    /* ウィンドウの切り替え中など、修飾キーを押したままでも、電源ボタンには修飾なしの割り当てを使う */
+    if (!b && k == XF86XK_PowerOff && lookup(e->state & MODS, e->keycode) < 0) {  /* none を割り当てた組み合わせは除く */
+        int i = lookup(0, e->keycode);
+        if (i >= 0 && bind[i].act != KEY_NONE) b = &bind[i];
+    }
+    /* logind の処理を止められていない間の電源ボタンは、logind に任せる。何を割り当てていても重ねて処理しない */
+    bool power = b && b->sym == XF86XK_PowerOff;  /* 修飾付きの割り当てでも、電源ボタンなら logind と重なる */
+    if (power && power_defers(e->time)) return NULL;
+    /* 復帰させた押下は、何を割り当てていても捨てる */
+    if (power && !(e->keycode == released && e->time == released_at) && power_wake_press()) return NULL;
+    /* 電源ボタンに割り当てた操作は、メニューやドラッグの途中でもする。logind には処理させていないので、
+       捨てると何も起きない。メニュー、ドラッグ、切り替えはやめる */
+    if (power && b->act != KEY_SUSPEND && (menu_active() || drag_active())) {
+        keys_end_switch();
+        menu_close();
+        drag_cancel();
+        hold_cancel();
+    }
     /* 音量は、メニューやドラッグの途中でも変える。押し続けたときも繰り返して変える */
     if (b && (b->act == KEY_VOLUME_UP || b->act == KEY_VOLUME_DOWN || b->act == KEY_VOLUME_MUTE)) {
         if (b->act == KEY_VOLUME_MUTE && e->keycode == released && e->time == released_at) return NULL;
         volume_change(b->act == KEY_VOLUME_UP ? 1 : b->act == KEY_VOLUME_DOWN ? -1 : 0);
+        return NULL;
+    }
+    /* 電源ボタンも、メニューやドラッグの途中で受け付ける。logind には処理させていない */
+    if (b && b->act == KEY_SUSPEND) {
+        if (!(e->keycode == released && e->time == released_at)) power_suspend();
         return NULL;
     }
     /* 押し続けると、離したのと同じ時刻にまた押したことになる */

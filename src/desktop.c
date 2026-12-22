@@ -12,7 +12,7 @@
 #define CELL_H 31
 
 Window launcher;
-static Menu menu_logo, menu_machine, menu_desktop, menu_window;
+static Menu menu_logo, menu_machine, menu_desktop, menu_window, menu_quit;
 
 /* 幅 2 ドットの線を引く */
 static void line(Canvas *v, int x0, int y0, int x1, int y1, enum color c)
@@ -188,6 +188,11 @@ static void build_menus(void)
     menu_add(&menu_logo, "再起動", ACT_RESTART, NULL);
     menu_add(&menu_logo, "終了", ACT_QUIT, NULL);
 
+    menu_add(&menu_quit, "スリープ", ACT_SUSPEND, NULL);
+    menu_add(&menu_quit, "ログアウト", ACT_LOGOUT, NULL);
+    menu_add(&menu_quit, "パソコンを再起動", ACT_EXEC, "exec systemctl reboot");
+    menu_add(&menu_quit, "電源を切る", ACT_EXEC, "exec systemctl poweroff");
+
     if (conf.apps.n) add_config(&menu_machine, &conf.apps);  /* 設定ファイルに項目があれば、それだけを並べる */
     else add_default_apps();
 
@@ -232,6 +237,7 @@ void desktop_tini(void)
     menu_clear(&menu_machine);
     menu_clear(&menu_desktop);
     menu_clear(&menu_window);
+    menu_clear(&menu_quit);
 }
 
 void desktop_press(const XButtonEvent *e)
@@ -256,6 +262,12 @@ void desktop_menu_keys(int which)
 {
     const Menu *m[] = {&menu_logo, &menu_machine, &menu_desktop};
     menu_open_keys(m[which], false, 0);
+}
+
+/* 「終了」を選んだら、どう終わるかを選ぶメニューを、システムメニューと同じ位置に開く */
+void desktop_quit_menu(void)
+{
+    menu_open_system(&menu_quit);
 }
 
 /* 左端のアイコンのあるモニターなら、その右端。それ以外は、モニターの左端 */

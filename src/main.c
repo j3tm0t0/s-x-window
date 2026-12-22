@@ -277,6 +277,12 @@ static struct {
     long long until;    /* 0 なら待っていない */
 } hold;
 
+/* 長押しを待つのをやめる */
+void hold_cancel(void)
+{
+    hold.until = 0;
+}
+
 static void hold_start(const XButtonEvent *e, Window frame)
 {
     hold.frame = frame;
@@ -331,7 +337,9 @@ static void run_item(const MenuItem *it)
     }
     case ACT_CLOSE_ALL: client_close_all(); break;
     case ACT_RESTART: restart(); break;
-    case ACT_QUIT: running = false; break;
+    case ACT_QUIT: desktop_quit_menu(); break;
+    case ACT_LOGOUT: running = false; break;
+    case ACT_SUSPEND: power_suspend(); break;
     case ACT_ARRANGE: client_arrange(); break;
     case ACT_MAXIMIZE: if (c) client_set_maximized(c, !c->maximized); break;
     case ACT_CLOSE: if (c) client_close(c, last_time); break;
@@ -699,7 +707,8 @@ int main(int argc, char **argv)
         for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
     unsetenv("SXW_RESTARTED");
 
-    struct pollfd fds[2] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN}};
+    struct pollfd fds[3] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN},
+                            {.fd = -1, .events = POLLIN}};
     while (running) {
         /* イベントが途切れなくても終了のシグナルを見るように、ときどき抜ける */
         for (int n = 0; n < 100 && running && XPending(dpy); n++) {
@@ -711,7 +720,9 @@ int main(int argc, char **argv)
         int t = menu_timeout(), h = hold_timeout(), v = volume_timeout();
         if (t < 0 || (h >= 0 && h < t)) t = h;
         if (t < 0 || (v >= 0 && v < t)) t = v;
-        if (poll(fds, 2, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
+        fds[2].fd = power_fd();  /* 負なら poll は見ない */
+        if (poll(fds, 3, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
+        power_tick();
         menu_tick();
         hold_tick();
         volume_tick();
@@ -720,7 +731,10 @@ int main(int argc, char **argv)
             if (si.ssi_signo == SIGCHLD) {
                 pid_t pid;
                 int status;
-                while ((pid = waitpid(-1, &status, WNOHANG)) > 0) volume_reaped(pid, status);
+                while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+                    volume_reaped(pid, status);
+                    power_reaped(pid, status);
+                }
             }
             else running = false;
         }
@@ -728,6 +742,7 @@ int main(int argc, char **argv)
     menu_close();
     drag_cancel();
     volume_tini();
+    power_tini();
     /* 戻している途中でアプリが位置や親を変えると、その要求が失われるか、ウィンドウを奪い返してしまう */
     XGrabServer(dpy);
     XSync(dpy, False);

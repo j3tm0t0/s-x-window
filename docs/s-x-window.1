@@ -81,6 +81,14 @@ Raise the volume by 5%, lower it by 5%, toggle mute, and show the volume on the
 screen. This uses
 .BR wpctl (1)
 from WirePlumber.
+.TP
+.B XF86PowerOff
+Suspend with
+.BR "systemctl suspend" .
+While s-x-window runs, it asks systemd-logind not to handle the power button
+.RB ( "systemd-inhibit \-\-what=handle\-power\-key" ),
+unless the key is bound to
+.BR none .
 .SH CONFIGURATION
 One setting per line. Lines that start with # are ignored. Wrong lines are
 reported on standard error and skipped. Choose \(lq再起動\(rq (restart) in the
@@ -107,7 +115,7 @@ The modifiers are Shift, Ctrl, Alt and Super, joined with +. The actions are
 .BR next ", " prev ", " raise\-last ", " lower\-first ", " close ", " maximize ,
 .BR fullscreen ", " move ", " resize ", " window\-menu ", " system\-menu ,
 .BR apps\-menu ", " desktop\-menu ", " volume\-up ", " volume\-down ,
-.BR volume\-mute ", " none " and " exec
+.BR volume\-mute ", " suspend ", " none " and " exec
 followed by a command.
 .TP
 .BI maximize\-beside\-icons " yes | no"

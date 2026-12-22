@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -22,6 +23,27 @@ ORIGINAL_CONF = os.path.join(tempfile.mkdtemp(), "config")
 with open(ORIGINAL_CONF, "w") as f:
     f.write("maximize-beside-icons no\n")
 
+# 試験を動かしている機械の logind に、電源ボタンの処理を止めさせない
+FAKE_BIN = tempfile.mkdtemp()
+with open(FAKE_BIN + "/systemd-inhibit", "w") as f:
+    f.write('#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nPATH=$PATH:/usr/bin:/bin exec "$@"\n')
+with open(FAKE_BIN + "/systemctl", "w") as f:      # 試験の誤りで、動かしている機械をスリープさせない
+    f.write("#!/bin/sh\nexit 0\n")
+for name in ("systemd-inhibit", "systemctl"):
+    os.chmod(f"{FAKE_BIN}/{name}", 0o755)
+
+
+def runnable(path):
+    """偽のコマンドを実行できるか確かめる。noexec の一時ディレクトリでは、PATH の後ろの本物が動いてしまう"""
+    if not os.access(path, os.X_OK):  # python -O でも確かめる
+        raise RuntimeError(f"{path} を実行できない (noexec の可能性)")
+    if os.pathsep in path:  # PATH で分かれてしまい、後ろの本物が動く
+        raise RuntimeError(f"{path} に {os.pathsep} が含まれる")
+
+
+for name in ("systemd-inhibit", "systemctl"):
+    runnable(f"{FAKE_BIN}/{name}")
+
 class Session:
     def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
         r, w = os.pipe()
@@ -41,7 +63,7 @@ class Session:
             self.start_wm()
 
     def env(self):
-        return dict(os.environ, DISPLAY=self.name, LC_ALL="C.UTF-8", HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent")
+        return dict(os.environ, PATH=FAKE_BIN + ":" + os.environ["PATH"], DISPLAY=self.name, LC_ALL="C.UTF-8", HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent")
 
     def start_wm(self, *extra):
         self.log = tempfile.TemporaryFile("w+")
@@ -227,7 +249,7 @@ class Session:
 def wait(cond, msg, t=10):
     end = time.time() + t
     while not cond():
-        assert time.time() < end, msg
+        assert time.time() < end, msg() if callable(msg) else msg
         time.sleep(0.05)
 
 
@@ -2941,6 +2963,7 @@ def keys_menu(t):
     eq((x, y, len(t.root.query_tree().children)), (45, 8, n + 1))
     t.key("Up")                                         # 一番上から上へ動かすと、一番下 (終了)
     t.key("Return")
+    logout(t)
     eq(t.wm.wait(10), 0)
     t.start_wm()
 
@@ -3247,6 +3270,7 @@ def menu_second_button(t):
     time.sleep(0.2)
     eq(t.wm.poll(), None)
     t.release(3)
+    logout(t)
     eq(t.wm.wait(10), 0)
 
 
@@ -3551,7 +3575,7 @@ def control_panel_and_display(t):
         with open(app, "w") as f:
             f.write(f'#!/bin/sh\necho "$DISPLAY $GDK_BACKEND $WAYLAND_DISPLAY" > {tmp}/out.tmp\n/bin/mv {tmp}/out.tmp {tmp}/out\n')
         os.chmod(app, 0o755)
-        env = dict(t.env(), PATH=tmp, WAYLAND_DISPLAY="wayland-9")
+        env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN, WAYLAND_DISPLAY="wayland-9")
         del env["DISPLAY"]
         t.wm_env = env
         t.start_wm("-display", t.name)
@@ -3591,7 +3615,7 @@ def volume_session(t, tmp, state="50 0", wpctl=True, slow=""):
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
     # 本物の wpctl を呼ばないように、PATH には偽の wpctl を置いたところだけを入れる
-    t.wm_env = dict(t.env(), PATH=tmp, STATE=tmp + "/state", SLOW=slow, XDG_RUNTIME_DIR=tmp)
+    t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN, STATE=tmp + "/state", SLOW=slow, XDG_RUNTIME_DIR=tmp)
     t.start_wm()
     t.settle(0.5)  # キーをグラブするのは、WM_S0 を取った後
 
@@ -3614,6 +3638,7 @@ def volume_osd(t):
 
 
 XF86_RAISE, XF86_LOWER, XF86_MUTE = 0x1008FF13, 0x1008FF11, 0x1008FF12
+XF86_POWER = 0x1008FF2A
 
 
 @test(1, 2)
@@ -3785,7 +3810,7 @@ def browser_item(t):
         with open(tmp + "/x-www-browser", "w") as f:
             f.write(f"#!/bin/sh\n: > {tmp}/out\n")
         os.chmod(tmp + "/x-www-browser", 0o755)
-        t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
+        t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
         t.start_wm()
         t.press_menu(22, 45, 16 * 6 + 10)
         wait(lambda: os.path.exists(tmp + "/out"), "ブラウザが起動しない")
@@ -3844,8 +3869,359 @@ def restart_and_quit(t):
     t.double()
     eq(t.frame(big), (400, 200, 202, 141))              # 広げる前の大きさに戻せる
     t.press_menu(22, 15, 16 * 4 + 10)                   # 終了
+    logout(t)
     eq(t.wm.wait(10), 0)
     eq(win.query_tree().parent, t.root)
+
+
+def power_session(t, tmp, config=None):
+    """偽の systemctl と systemd-inhibit を置いて、WM を起動し直す"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    for name, body in (("systemctl", f'echo "$*" >> {shlex.quote(tmp + "/log")}\n'),
+                       ("systemd-inhibit", f'echo "$*" > {shlex.quote(tmp + "/inhibit")}\necho $$ > {shlex.quote(tmp + "/pid")}\n'
+                                           'while [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')):
+        with open(f"{tmp}/{name}", "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(f"{tmp}/{name}", 0o755)
+        runnable(f"{tmp}/{name}")
+    t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
+    if config:
+        with open(tmp + "/config", "w") as f:
+            f.write(config)
+        t.wm_args = ["-config", tmp + "/config"]
+    t.start_wm()
+    wait(lambda: os.path.exists(tmp + "/pid"), "logind の電源ボタンの処理を止めない")
+    t.settle(0.3)  # pid を書いてから、止めたことを知らせる 1 行が届くまで
+
+
+def power_end(t):
+    t.wm_env, t.wm_args = None, []
+    t.start_wm()
+
+
+@test()
+def power_key_and_quit_menu(t):
+    """電源ボタンでスリープする。その間 logind に電源ボタンを処理させない。「終了」では終わり方を選ぶ"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        eq(open(tmp + "/inhibit").read().split()[0], "--what=handle-power-key")
+        volume_key(t, XF86_POWER)
+        wait(lambda: os.path.exists(tmp + "/log"), "電源ボタンでスリープしない")
+        volume_key(t, XF86_POWER)                       # 復帰させた押下が届いても、続けてスリープしない
+        time.sleep(2.1)
+        xtest.fake_input(t.d, X.KeyPress, t.d.keysym_to_keycode(XF86_POWER))  # 離す前にスリープに入っても
+        t.d.sync()
+        wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", lambda: "続けて押した電源ボタンでスリープしない: " + repr(open(tmp + "/log").read()))
+        other = display.Display(t.name)                 # 画面ロックがキーボードをグラブできる
+        eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
+        other.close()
+        xtest.fake_input(t.d, X.KeyRelease, t.d.keysym_to_keycode(XF86_POWER))
+        t.d.sync()
+        win = t.window(200, 100, "w", pos=(300, 300))
+        x, y, _, _ = t.frame(win)
+        t.move(x + 100, y + 10)
+        t.press(1)                                      # タイトルバーをつかんだまま
+        t.move(x + 140, y + 30)
+        time.sleep(2.1)
+        volume_key(t, XF86_POWER)
+        wait(lambda: open(tmp + "/log").read().count("suspend") == 3, "ドラッグ中にスリープしない")
+        other = display.Display(t.name)                 # 画面ロックがポインターもグラブできる
+        eq(other.screen().root.grab_pointer(False, 0, X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE, X.CurrentTime), X.GrabSuccess)
+        other.close()
+        t.release(1)
+        t.settle(0.3)
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        x, y, w, h = menu_rect(t)
+        eq((x, y, h), (45 * t.s, 8 * t.s, (16 * 4 + 4) * t.s))  # スリープ、ログアウト、パソコンを再起動、電源を切る
+        t.key("Down")
+        t.key("Down")
+        t.key("Down")
+        t.key("Return")                                 # 電源を切る
+        wait(lambda: open(tmp + "/log").read().endswith("poweroff\n"), "電源を切れない")
+        eq(t.wm.poll(), None)
+        t.press_menu(22, 15, 16 * 4 + 10)
+        t.settle(0.3)
+        t.key("Escape")                                 # 取り消す
+        t.settle()
+        eq(t.wm.poll(), None)
+        pid = int(open(tmp + "/pid").read())
+        t.press_menu(22, 15, 16 * 4 + 10)
+        logout(t)
+        eq(t.wm.wait(10), 0)
+        wait(lambda: not os.path.exists(f"/proc/{pid}"), "終了しても logind の処理を止めたまま")
+    power_end(t)
+
+
+@test()
+def power_key_in_menu(t):
+    """メニューを開いている間も、電源ボタンでスリープする。キーボードをグラブされていても「終了」は選べる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        t.key("Return")                                 # スリープ
+        wait(lambda: os.path.exists(tmp + "/log"), "メニューからスリープしない")
+        volume_key(t, XF86_POWER)                       # 続けて押しても、重ねてスリープしない
+        t.settle(0.3)
+        eq(open(tmp + "/log").read(), "suspend\n")
+        time.sleep(2.1)
+        t.click(22, 15, 3)                              # 開いたままのメニュー
+        t.settle()
+        volume_key(t, XF86_POWER)
+        wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "メニューを開いている間はスリープしない")
+        other = display.Display(t.name)                 # スリープの前にメニューを閉じ、画面ロックがグラブできるようにする
+        eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
+        other.ungrab_keyboard(X.CurrentTime)
+        eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
+        other.sync()
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        mx, my, _, _ = menu_rect(t)
+        eq((mx, my), (45 * t.s, 8 * t.s))
+        t.click(mx + 20, my + 16 + 10)                  # ログアウト
+        eq(t.wm.wait(10), 0)
+        other.close()
+    power_end(t)
+
+
+@test()
+def power_key_while_switching(t):
+    """Alt+Tab で切り替えている間も、電源ボタンでスリープする"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        t.window(200, 100, "a", pos=(100, 100))
+        t.window(200, 100, "b", pos=(300, 300))
+        alt = t.d.keysym_to_keycode(XK.string_to_keysym("Alt_L"))
+        tab = t.d.keysym_to_keycode(XK.string_to_keysym("Tab"))
+        xtest.fake_input(t.d, X.KeyPress, alt)
+        xtest.fake_input(t.d, X.KeyPress, tab)
+        xtest.fake_input(t.d, X.KeyRelease, tab)
+        t.settle(0.3)
+        volume_key(t, XF86_POWER)
+        wait(lambda: os.path.exists(tmp + "/log"), "切り替えている間はスリープしない")
+        xtest.fake_input(t.d, X.KeyRelease, alt)
+        t.settle()
+        time.sleep(2.1)
+        shift = t.d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(t.d, X.KeyPress, shift)        # アプリにフォーカスがあるときの Shift+電源ボタン
+        volume_key(t, XF86_POWER)
+        xtest.fake_input(t.d, X.KeyRelease, shift)
+        t.d.sync()
+        wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "修飾キーを押したままではスリープしない")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
+def power_key_partly_taken(t):
+    """ほかのプログラムが Ctrl+電源ボタンと NumLock+電源ボタンをグラブしていても、Shift+電源ボタンと電源ボタンでスリープする"""
+    other = display.Display(t.name)
+    for mods in (X.ControlMask, X.Mod2Mask):            # Ctrl と NumLock の組み合わせを取られている
+        other.screen().root.grab_key(other.keysym_to_keycode(XF86_POWER), mods, False, X.GrabModeAsync, X.GrabModeAsync)
+    other.sync()
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        shift = t.d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(t.d, X.KeyPress, shift)
+        volume_key(t, XF86_POWER)
+        xtest.fake_input(t.d, X.KeyRelease, shift)
+        t.d.sync()
+        wait(lambda: os.path.exists(tmp + "/log"), "Shift+電源ボタンでスリープしない")
+        t.click(22, 15, 3)                              # メニューでキーボードをグラブしていても
+        t.settle()
+        ctrl = t.d.keysym_to_keycode(XK.string_to_keysym("Control_L"))
+        xtest.fake_input(t.d, X.KeyPress, ctrl)
+        volume_key(t, XF86_POWER)                       # 譲った Ctrl+電源ボタンでは
+        xtest.fake_input(t.d, X.KeyRelease, ctrl)
+        t.settle(0.5)
+        eq(open(tmp + "/log").read(), "suspend\n")     # スリープしない
+        t.key("Escape")
+        time.sleep(2.1)
+        volume_key(t, XF86_POWER)                       # 修飾なしも受け取り、logind の処理を止めている
+        wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "電源ボタンでスリープしない")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    other.close()
+    power_end(t)
+
+
+@test()
+def power_key_none_with_mods(t):
+    """none を割り当てた修飾付きの電源ボタンは、メニューを開いている間もスリープしない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp, "bind Ctrl+XF86PowerOff none\n")
+        t.click(22, 15, 3)                              # 開いたままのメニュー (キーボードをグラブしている)
+        t.settle()
+        ctrl = t.d.keysym_to_keycode(XK.string_to_keysym("Control_L"))
+        xtest.fake_input(t.d, X.KeyPress, ctrl)
+        volume_key(t, XF86_POWER)
+        xtest.fake_input(t.d, X.KeyRelease, ctrl)
+        t.settle(0.5)
+        eq(os.path.exists(tmp + "/log"), False)
+        t.key("Escape")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
+def power_key_before_inhibited(t):
+    """logind が止めるのを認める前に押された電源ボタンは、logind に任せて、s-x-window では処理しない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+        with open(f"{tmp}/systemctl", "w") as f:
+            f.write(f"#!/bin/sh\necho \"$*\" >> {shlex.quote(tmp + '/log')}\n")
+        with open(f"{tmp}/systemd-inhibit", "w") as f:  # 認めるまでに 1 秒かかる
+            f.write('#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\n/bin/sleep 1\nPATH=$PATH:/usr/bin:/bin exec "$@"\n')
+        for name in ("systemctl", "systemd-inhibit"):
+            os.chmod(f"{tmp}/{name}", 0o755)
+            runnable(f"{tmp}/{name}")
+        t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
+        t.start_wm()
+        volume_key(t, XF86_POWER)
+        time.sleep(2.5)
+        eq(os.path.exists(tmp + "/log"), False)
+        volume_key(t, XF86_POWER)
+        wait(lambda: os.path.exists(tmp + "/log"), "認めた後の電源ボタンでスリープしない")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
+def quit_menu_press_outside(t):
+    """終わり方のメニューの外を押したら閉じる。押したまま「電源を切る」まで動かして離しても、電源を切らない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        x, y, w, h = menu_rect(t)
+        t.move(x + w + 40 * t.s, y + h + 40 * t.s)
+        xtest.fake_input(t.d, X.ButtonPress, 1)
+        t.d.sync()
+        t.settle()
+        t.move(x + w // 2, y + h - 6 * t.s)             # 「電源を切る」の上で離す
+        xtest.fake_input(t.d, X.ButtonRelease, 1)
+        t.d.sync()
+        t.settle(0.5)
+        assert menu_rect(t) != (x, y, w, h), "メニューが閉じない"
+        eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")
+        t.press_menu(22, 15, 16 * 4 + 10)               # 開いてすぐ (続けて押した 2 回目) に外で押しても
+        xtest.fake_input(t.d, X.ButtonPress, 1)
+        t.d.sync()
+        t.move(x + w // 2, y + h - 6 * t.s)
+        xtest.fake_input(t.d, X.ButtonRelease, 1)
+        t.d.sync()
+        t.settle(0.5)
+        eq(menu_rect(t), (x, y, w, h))                  # 閉じず
+        eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")  # 電源も切らない
+        t.key("Escape")
+        t.settle(0.3)
+        t.move(x + w // 2, y + 6 * t.s)                 # ポインターを「スリープ」の上に置いたまま、キーで開いて
+        t.key("Alt_L", "F2")
+        t.key("Up")
+        ret = t.d.keysym_to_keycode(XK.string_to_keysym("Return"))
+        xtest.fake_input(t.d, X.KeyPress, ret)          # 終了。t.key は待つので、XTEST で直に押す
+        xtest.fake_input(t.d, X.KeyRelease, ret)
+        t.d.sync()
+        time.sleep(0.15)
+        xtest.fake_input(t.d, X.ButtonPress, 1)         # すぐにメニューの中で押しても
+        t.d.sync()
+        t.move(x + w // 2, y + h - 6 * t.s)
+        xtest.fake_input(t.d, X.ButtonRelease, 1)
+        t.d.sync()
+        t.settle(0.5)
+        eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")  # 選ばない
+        t.key("Escape")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
+def power_key_other_action(t):
+    """電源ボタンにほかの操作を割り当てても、スリープの直後の押下ではその操作をしない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp, f"bind XF86PowerOff exec touch {tmp}/pressed\n")
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        t.key("Return")                                 # スリープ
+        wait(lambda: os.path.exists(tmp + "/log"), "メニューからスリープしない")
+        volume_key(t, XF86_POWER)
+        t.settle(0.5)
+        eq(os.path.exists(tmp + "/pressed"), False)
+        time.sleep(2.1)
+        t.click(22, 15, 3)                              # 開いたままのメニューがあっても
+        t.settle()
+        volume_key(t, XF86_POWER)
+        wait(lambda: os.path.exists(tmp + "/pressed"), "電源ボタンに割り当てたコマンドが動かない")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
+def power_key_unbound(t):
+    """電源ボタンの割り当てを外すと、logind の電源ボタンの処理を止めない。ほかのキーの suspend は使える"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(f"{tmp}/systemd-inhibit", "w") as f:
+            f.write(f"#!/bin/sh\n: > {shlex.quote(tmp + "/inhibit")}\nexec cat\n")
+        os.chmod(f"{tmp}/systemd-inhibit", 0o755)
+        with open(f"{tmp}/systemctl", "w") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> {shlex.quote(tmp + "/log")}\n')
+        os.chmod(f"{tmp}/systemctl", 0o755)
+        runnable(f"{tmp}/systemctl")
+        runnable(f"{tmp}/systemd-inhibit")
+        with open(f"{tmp}/config", "w") as f:
+            f.write("bind XF86PowerOff none\nbind Super+F12 suspend\n")
+        t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
+        t.wm_args = ["-config", tmp + "/config"]
+        t.start_wm()
+        time.sleep(0.5)
+        eq(os.path.exists(tmp + "/inhibit"), False)
+        t.key("Super_L", "F12")
+        wait(lambda: os.path.exists(tmp + "/log"), "ほかのキーに割り当てた suspend が動かない")
+        eq(open(tmp + "/log").read(), "suspend\n")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    t.wm_env, t.wm_args = None, []
+    t.start_wm()
+
+
+@test()
+def power_key_taken(t):
+    """ほかのプログラムが電源ボタンをグラブしていれば、logind の電源ボタンの処理を止めない"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    other = display.Display(t.name)
+    other.screen().root.grab_key(other.keysym_to_keycode(XF86_POWER), 0, False, X.GrabModeAsync, X.GrabModeAsync)
+    other.sync()
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(f"{tmp}/systemd-inhibit", "w") as f:
+            f.write(f"#!/bin/sh\n: > {shlex.quote(tmp + "/inhibit")}\nexec cat\n")
+        os.chmod(f"{tmp}/systemd-inhibit", 0o755)
+        runnable(f"{tmp}/systemd-inhibit")
+        t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
+        t.start_wm()
+        time.sleep(0.5)
+        eq(os.path.exists(tmp + "/inhibit"), False)
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    other.close()
+    power_end(t)
+
+
+def logout(t):
+    """「終了」で開くメニューから「ログアウト」を選ぶ"""
+    t.settle(0.3)
+    t.key("Down")
+    t.key("Return")
 
 
 def state(t, win):
@@ -3981,6 +4357,7 @@ def menu_target_forgotten(t):
     t.key("Alt_L", "F2")
     t.key("Up")                                         # 最後は「終了」
     t.key("Return")
+    logout(t)
     eq(t.wm.wait(10), 0)
     t.start_wm()
 

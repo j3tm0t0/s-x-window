@@ -22,6 +22,7 @@ static struct {
     int press_x, press_y;
     Time pressed;
     bool sticky;
+    bool confirm;  /* 「終了」の終わり方のメニュー。外を押したら、すぐに閉じる */
     unsigned int button;  /* 離すのを待っているボタン */
     bool grabbed;         /* キーボードをグラブした */
     bool held;            /* 長押しで開いた */
@@ -170,7 +171,7 @@ static void open_at(const Menu *m, int rx, int ry, bool center)
     if (u.y < s.y) u.y = s.y;
     u.m = m;
     u.phase = 0;
-    u.sticky = u.held = u.keys = false;
+    u.sticky = u.held = u.keys = u.confirm = false;
     u.button = Button3;
     u.press_x = u.px = rx;
     u.press_y = u.py = ry;
@@ -232,6 +233,28 @@ bool menu_open_keys(const Menu *m, bool center, int sel)
     return true;
 }
 
+/* menu_open_keys と同じ位置に開く。キーボードをグラブできなくても、ポインターで選べるように開いたままにする */
+void menu_open_system(const Menu *m)
+{
+    if (!menu_open_keys(m, false, 0)) {
+        Rect s = monitor_at(0, 0);
+        open_at(m, desktop_launcher_right(s) + 4 * scale, s.y, false);
+        if (u.m != m) return;
+        u.sticky = true;
+        u.button = 0;
+    }
+    /* 「終了」の続けて押した 2 回目で項目を選ばないように、押した位置はポインターの位置にする。
+       メニューの原点のままだと、すぐに動かしたとみなされて、2 回目の押下で項目が決まる */
+    Window r, w;
+    int x, y, wx, wy;
+    unsigned int mask;
+    if (XQueryPointer(dpy, root, &r, &w, &x, &y, &wx, &wy, &mask)) {
+        u.press_x = u.px = x;
+        u.press_y = u.py = y;
+    }
+    u.confirm = u.m == m;
+}
+
 /* 左ボタンの長押しで開いた。動かさずに離したら、開いたままにする */
 void menu_hold(void)
 {
@@ -278,6 +301,14 @@ void menu_press(unsigned int button, int rx, int ry)
 {
     if (button == Button4 || button == Button5) {
         scroll_menu(button == Button4 ? -1 : 1);
+        return;
+    }
+    /* 終わり方のメニューでは、外を押したら取り消す。開いてすぐ (「終了」を続けて押した 2 回目) で動かして
+       いなければ、メニューの中でも外でも閉じずに無視する。どちらも、押したまま項目まで動かして離しても選ばない (電源を切らない) */
+    if (u.confirm && !u.moved && (uint32_t)(last_time - u.pressed) <= 500)
+        return;  /* メニューの中でも外でも。u.button を記録しないので、離しても選ばない */
+    if (u.confirm && (rx < u.x || ry < u.y || rx >= u.x + u.w * u.s || ry >= u.y + u.h * u.s)) {
+        menu_close();
         return;
     }
     if (u.sticky && !u.button) u.button = button;  /* 最初に押したボタンを離したときだけ選ぶ */
