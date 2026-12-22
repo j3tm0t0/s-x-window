@@ -69,6 +69,9 @@ void power_update(void)
         setsid();
         dup2(in[0], 0);
         dup2(out[1], 1);
+        /* 0 か 1 が空いていて pipe2 がその番号を返すと、dup2 は何もせず O_CLOEXEC が残る */
+        fcntl(0, F_SETFD, 0);
+        fcntl(1, F_SETFD, 0);
         fcntl(1, F_SETFL, 0);
         /* systemd-inhibit は、logind が認めてから後ろのコマンドを動かす */
         execlp("systemd-inhibit", "systemd-inhibit", "--what=handle-power-key", "--who=s-x-window",

@@ -241,6 +241,13 @@ const MenuItem *keys_press(XKeyEvent *e)
     if (power && power_defers(e->time)) return NULL;
     /* 復帰させた押下は、何を割り当てていても捨てる */
     if (power && !(e->keycode == released && e->time == released_at) && power_wake_press()) return NULL;
+    /* 電源ボタンに割り当てた操作は、メニューやドラッグの途中でもする。logind には処理させていないので、
+       捨てると何も起きない。メニュー、ドラッグ、切り替えはやめる */
+    if (power && b->act != KEY_SUSPEND && (menu_active() || drag_active())) {
+        keys_end_switch();
+        menu_close();
+        drag_cancel();
+    }
     /* 音量は、メニューやドラッグの途中でも変える。押し続けたときも繰り返して変える */
     if (b && (b->act == KEY_VOLUME_UP || b->act == KEY_VOLUME_DOWN || b->act == KEY_VOLUME_MUTE)) {
         if (b->act == KEY_VOLUME_MUTE && e->keycode == released && e->time == released_at) return NULL;

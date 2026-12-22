@@ -4074,7 +4074,7 @@ def power_key_before_inhibited(t):
         t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
         t.start_wm()
         volume_key(t, XF86_POWER)
-        time.sleep(1.5)
+        time.sleep(2.5)
         eq(os.path.exists(tmp + "/log"), False)
         volume_key(t, XF86_POWER)
         wait(lambda: os.path.exists(tmp + "/log"), "認めた後の電源ボタンでスリープしない")
@@ -4096,6 +4096,8 @@ def power_key_other_action(t):
         t.settle(0.5)
         eq(os.path.exists(tmp + "/pressed"), False)
         time.sleep(2.1)
+        t.click(22, 15, 3)                              # 開いたままのメニューがあっても
+        t.settle()
         volume_key(t, XF86_POWER)
         wait(lambda: os.path.exists(tmp + "/pressed"), "電源ボタンに割り当てたコマンドが動かない")
         t.wm.send_signal(signal.SIGTERM)
