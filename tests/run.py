@@ -3541,6 +3541,221 @@ def control_panel_and_display(t):
             eq(f.read().split(), [t.name, "x11"])
 
 
+FAKE_WPCTL = r"""#!/bin/sh
+# 音量を $STATE に「音量 消音」で持つ wpctl の代わり
+[ -n "$SLOW" ] && SLEEP "$SLOW"
+read v m < "$STATE"
+echo "$*" >> "$STATE.log"
+case "$1 $2" in
+"set-mute @DEFAULT_AUDIO_SINK@") if [ "$3" = toggle ]; then m=$((1 - m)); else m=$3; fi ;;
+"set-volume -l") [ "$4" = @DEFAULT_AUDIO_SINK@ ] || exit 1; n=${5%%%+}; v=$((v + n)); [ $v -gt 100 ] && v=100 ;;
+"set-volume @DEFAULT_AUDIO_SINK@") n=${3%%%-}; v=$((v - n)); [ $v -lt 0 ] && v=0 ;;
+"get-volume @DEFAULT_AUDIO_SINK@") printf 'Volume: %d.%02d' $((v / 100)) $((v % 100)); [ $m = 1 ] && printf ' [MUTED]'; echo ;;
+*) exit 1 ;;
+esac
+echo "$v $m" > "$STATE"
+"""
+
+
+def write_wpctl(tmp, slow=True):
+    with open(tmp + "/wpctl", "w") as f:
+        f.write(FAKE_WPCTL.replace("SLEEP", shutil.which("sleep") if slow else ":"))
+    os.chmod(tmp + "/wpctl", 0o755)
+
+
+def volume_session(t, tmp, state="50 0", wpctl=True, slow=""):
+    with open(tmp + "/state", "w") as f:
+        f.write(state + "\n")
+    if wpctl:
+        write_wpctl(tmp)
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    # 本物の wpctl を呼ばないように、PATH には偽の wpctl を置いたところだけを入れる
+    t.wm_env = dict(t.env(), PATH=tmp, STATE=tmp + "/state", SLOW=slow, XDG_RUNTIME_DIR=tmp)
+    t.start_wm()
+    t.settle(0.5)  # キーをグラブするのは、WM_S0 を取った後
+
+
+def volume_key(t, sym):
+    time.sleep(0.05)
+    xtest.fake_input(t.d, X.KeyPress, t.d.keysym_to_keycode(sym))
+    xtest.fake_input(t.d, X.KeyRelease, t.d.keysym_to_keycode(sym))
+    t.d.sync()
+
+
+def volume_osd(t):
+    """表示している音量の窓。なければ None"""
+    for c in t.root.query_tree().children:
+        a = c.get_attributes()
+        g = c.get_geometry()
+        if a.override_redirect and a.map_state == X.IsViewable and (g.width, g.height) == (159 * t.s, 40 * t.s):
+            return c
+    return None
+
+
+XF86_RAISE, XF86_LOWER, XF86_MUTE = 0x1008FF13, 0x1008FF11, 0x1008FF12
+
+
+@test(1, 2)
+def volume_keys(t):
+    """音量キーで wpctl を呼び、画面の下寄りの中央に音量を表示し、しばらくして消す。上げても消音は解かない"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp)
+        t.move(10, 10)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "音量が表示されない")
+        with open(tmp + "/state") as f:
+            eq(f.read().split(), ["55", "0"])
+        osd = volume_osd(t)
+        g = osd.get_geometry()
+        eq((g.x, g.y), ((768 * s - 159 * s) // 2, 512 * s * 3 // 4 - 20 * s))
+        t.settle(0.2)
+        t.grab()
+        # 55% は 20 目盛りのうち 11。11 個目は D、12 個目は W
+        x0, y0 = g.x + (8 + 2) * s, g.y + (22 + 2) * s
+        eq(t.px(x0 + 10 * 7 * s, y0), D)
+        eq(t.px(x0 + 11 * 7 * s, y0), W)
+        volume_key(t, XF86_MUTE)
+        wait(lambda: open(tmp + "/state").read().split() == ["55", "1"], "消音にならない")
+        t.settle(0.2)
+        t.grab()
+        eq(t.px(x0, y0), L)                 # 消音中の目盛りは L
+        volume_key(t, XF86_LOWER)
+        wait(lambda: open(tmp + "/state").read().split() == ["50", "1"], "下げられない")
+        wait(lambda: not volume_osd(t), "音量の表示が消えない", 5)
+        volume_key(t, XF86_RAISE)           # 上げても消音は解かない
+        wait(lambda: open(tmp + "/state").read().split() == ["55", "1"], "上げられない")
+        volume_key(t, XF86_MUTE)
+        wait(lambda: open(tmp + "/state").read().split() == ["55", "0"], "消音を解けない")
+
+
+@test()
+def volume_keys_burst(t):
+    """続けて押した分は、前の wpctl が終わってからまとめて変える。押された回数だけ変わる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, "20 0", slow="0.3")
+        for _ in range(6):
+            volume_key(t, XF86_RAISE)
+        wait(lambda: open(tmp + "/state").read().split() == ["50", "0"], "押した回数だけ上がらない")
+        with open(tmp + "/state.log") as f:      # 2 回目以降は、まとめて変えている
+            assert sum("set-volume" in l for l in f) < 6, "押すたびに wpctl を呼んだ"
+        for _ in range(12):
+            volume_key(t, XF86_RAISE)
+        wait(lambda: open(tmp + "/state").read().split() == ["100", "0"], "100% で止まらない")
+
+
+@test()
+def volume_keys_order(t):
+    """wpctl の実行中に「上げる、消音」と押したら、その順に実行して消音で終わる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, "20 0", slow="0.3")
+        volume_key(t, XF86_LOWER)
+        volume_key(t, XF86_RAISE)
+        volume_key(t, XF86_MUTE)
+        wait(lambda: open(tmp + "/state").read().split() == ["20", "1"], "押した順に実行しない")
+        t.settle(1)
+        eq(open(tmp + "/state").read().split(), ["20", "1"])
+
+
+@test()
+def volume_wpctl_hangs(t):
+    """wpctl が 5 秒で終わらなければ止め、「変えられない」と表示する。その後のキーはまた使える"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, "20 0", slow="30")
+        volume_key(t, XF86_LOWER)
+        t.settle(4)
+        assert not volume_osd(t), "5 秒たつ前に表示した"
+        wait(lambda: volume_osd(t), "止めた後に表示しない", 4)
+        os.remove(tmp + "/wpctl")
+        write_wpctl(tmp, slow=False)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: open(tmp + "/state").read().split() == ["25", "0"], "止めた後のキーで変わらない")
+
+
+@test()
+def volume_above_menu(t):
+    """音量の表示中に開いたメニューより、音量の表示を前に出す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "音量が表示されない")
+        osd = volume_osd(t).id
+        t.key("Alt_L", "F1")
+        kids = [c.id for c in t.root.query_tree().children]
+        menus = [c.id for c in t.root.query_tree().children
+                 if c.get_attributes().override_redirect and c.get_attributes().map_state == X.IsViewable and c.id != osd
+                 and c.get_geometry().height > 50]
+        assert menus, "メニューが開かない"
+        assert kids.index(osd) > kids.index(menus[-1]), "メニューが音量の表示より前に出た"
+        t.key("Escape")
+
+
+@test()
+def volume_above_outline(t):
+    """音量の表示中に始めた移動の輪郭より、音量の表示を前に出す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp)
+        t.window(300, 200, pos=(200, 150))
+        t.settle(0.3)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "音量が表示されない")
+        osd = volume_osd(t).id
+        t.key("Alt_L", "F7")
+        t.key("Down")
+        kids = t.root.query_tree().children
+        outlines = [c.id for c in kids if c.id != osd and c.get_attributes().override_redirect
+                    and c.get_attributes().map_state == X.IsViewable and c.get_geometry().width > 250]
+        assert outlines, "輪郭が出ない"
+        ids = [c.id for c in kids]
+        assert ids.index(osd) > ids.index(outlines[-1]), "輪郭が音量の表示より前に出た"
+        t.key("Escape")
+
+
+@test()
+def volume_above_popup(t):
+    """音量の表示中にアプリが開いたメニュー (override_redirect) より、音量の表示を前に出す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "音量が表示されない")
+        osd = volume_osd(t).id
+        pop = t.root.create_window(300, 360, 200, 100, 0, X.CopyFromParent, override_redirect=True)
+        pop.map()
+        t.settle(0.3)
+        ids = [c.id for c in t.root.query_tree().children]
+        assert ids.index(osd) > ids.index(pop.id), "アプリのメニューが音量の表示より前に出た"
+        pop.configure(stack_mode=X.Above)        # 開いたままのメニューが前に出ても、その前に出す
+        t.settle(0.3)
+        ids = [c.id for c in t.root.query_tree().children]
+        assert ids.index(osd) > ids.index(pop.id), "前に出たアプリのメニューが音量の表示より前にある"
+
+
+@test()
+def volume_without_wpctl(t):
+    """wpctl がなければ、変えられないことを表示する。キーを外すと何もしない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        volume_session(t, tmp, wpctl=False)
+        volume_key(t, XF86_RAISE)
+        wait(lambda: volume_osd(t), "変えられないことが表示されない")
+        t.settle(0.2)
+        t.grab()
+        g = volume_osd(t).get_geometry()
+        eq(t.px(g.x + 8, g.y + 22), L)          # 目盛りの枠を描かない
+        eq(open(tmp + "/state").read().split(), ["50", "0"])
+        os.makedirs(tmp + "/cfg/s-x-window")
+        with open(tmp + "/cfg/s-x-window/config", "w") as f:
+            f.write("bind XF86AudioRaiseVolume none\n")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+        t.wm_env = dict(t.wm_env, XDG_CONFIG_HOME=tmp + "/cfg")
+        t.start_wm()
+        t.settle(0.5)
+        volume_key(t, XF86_RAISE)
+        t.settle(0.5)
+        assert not volume_osd(t), "外したキーで音量を表示した"
+
+
 @test(1, 2)
 def about(t):
     s = t.s

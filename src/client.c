@@ -507,6 +507,7 @@ static void restack(void)
         XConfigureWindow(dpy, w[0], CWSibling | CWStackMode, &(XWindowChanges){.sibling = below, .stack_mode = Above});
     XRestackWindows(dpy, w, n);
     menu_raise();
+    volume_raise();
     free(last);
     last = w;
     nlast = n;

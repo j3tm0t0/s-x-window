@@ -505,8 +505,12 @@ static void handle(XEvent *e)
         break;
     case ConfigureNotify:  /* xrandr --setmonitor のときは、これだけが届く */
         if (e->xconfigure.window == root && !e->xconfigure.send_event) screen_changed(e);
+        else if (e->xconfigure.event == root && e->xconfigure.override_redirect) volume_raise_over(e->xconfigure.window);
         break;
     case ConfigureRequest: client_configure_request(&e->xconfigurerequest); break;
+    case MapNotify:  /* アプリが開いたメニューなどより、音量の表示を前に出す。前に出し直したときは ConfigureNotify */
+        if (e->xmap.event == root && e->xmap.override_redirect) volume_raise_over(e->xmap.window);
+        break;
     case UnmapNotify:
         c = client_by_window(e->xunmap.window);
         if (!c || c->win != e->xunmap.window) break;
@@ -534,6 +538,7 @@ static void handle(XEvent *e)
         break;
     case Expose:
         menu_expose(e->xexpose.window);
+        volume_expose(e->xexpose.window);
         desktop_expose(e->xexpose.window);
         c = client_by_window(e->xexpose.window);
         if (c && c->frame == e->xexpose.window && !e->xexpose.count) frame_draw(c);
@@ -703,19 +708,26 @@ int main(int argc, char **argv)
             handle(&e);
         }
         if (!running) break;
-        int t = menu_timeout(), h = hold_timeout();
+        int t = menu_timeout(), h = hold_timeout(), v = volume_timeout();
         if (t < 0 || (h >= 0 && h < t)) t = h;
+        if (t < 0 || (v >= 0 && v < t)) t = v;
         if (poll(fds, 2, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
         menu_tick();
         hold_tick();
+        volume_tick();
         struct signalfd_siginfo si;
         while (read(sfd, &si, sizeof si) == sizeof si) {
-            if (si.ssi_signo == SIGCHLD) while (waitpid(-1, NULL, WNOHANG) > 0);
+            if (si.ssi_signo == SIGCHLD) {
+                pid_t pid;
+                int status;
+                while ((pid = waitpid(-1, &status, WNOHANG)) > 0) volume_reaped(pid, status);
+            }
             else running = false;
         }
     }
     menu_close();
     drag_cancel();
+    volume_tini();
     /* 戻している途中でアプリが位置や親を変えると、その要求が失われるか、ウィンドウを奪い返してしまう */
     XGrabServer(dpy);
     XSync(dpy, False);

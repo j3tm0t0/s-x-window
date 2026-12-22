@@ -9,11 +9,13 @@
 typedef enum {
     KEY_NONE, KEY_NEXT, KEY_PREV, KEY_CLOSE, KEY_MAXIMIZE, KEY_FULLSCREEN, KEY_MOVE, KEY_RESIZE, KEY_WINDOW_MENU,
     KEY_SYSTEM_MENU, KEY_APPS_MENU, KEY_DESKTOP_MENU, KEY_RAISE_LAST, KEY_LOWER_FIRST, KEY_EXEC,
+    KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_VOLUME_MUTE,
 } KeyAction;
 
 static const char *const names[] = {
     "none", "next", "prev", "close", "maximize", "fullscreen", "move", "resize", "window-menu",
     "system-menu", "apps-menu", "desktop-menu", "raise-last", "lower-first", "exec",
+    "volume-up", "volume-down", "volume-mute",
 };
 
 typedef struct {
@@ -76,6 +78,7 @@ void keys_defaults(void)
         {"Alt+Tab", "next"}, {"Alt+Shift+Tab", "prev"}, {"Alt+F4", "close"}, {"Alt+F7", "move"}, {"Alt+F8", "resize"},
         {"Alt+F10", "maximize"}, {"Alt+F11", "fullscreen"}, {"Alt+space", "window-menu"}, {"Alt+F1", "apps-menu"},
         {"Alt+F2", "system-menu"}, {"Alt+F3", "desktop-menu"},
+        {"XF86AudioRaiseVolume", "volume-up"}, {"XF86AudioLowerVolume", "volume-down"}, {"XF86AudioMute", "volume-mute"},
     };
     for (size_t i = 0; i < sizeof def / sizeof *def; i++) keys_bind(def[i][0], def[i][1], "");
 }
@@ -196,6 +199,12 @@ const MenuItem *keys_press(XKeyEvent *e)
 {
     KeySym k = XLookupKeysym(e, 0);
     const Bind *b = find(e);
+    /* 音量は、メニューやドラッグの途中でも変える。押し続けたときも繰り返して変える */
+    if (b && (b->act == KEY_VOLUME_UP || b->act == KEY_VOLUME_DOWN || b->act == KEY_VOLUME_MUTE)) {
+        if (b->act == KEY_VOLUME_MUTE && e->keycode == released && e->time == released_at) return NULL;
+        volume_change(b->act == KEY_VOLUME_UP ? 1 : b->act == KEY_VOLUME_DOWN ? -1 : 0);
+        return NULL;
+    }
     /* 押し続けると、離したのと同じ時刻にまた押したことになる */
     bool repeat = e->keycode == released && e->time == released_at;
     if (repeat && (menu_active() || drag_active()) &&

@@ -1,4 +1,4 @@
-.TH S-X-WINDOW 1 2026-12-19 "s-x-window 0.1.0" "User Commands"
+.TH S-X-WINDOW 1 2026-12-23 "s-x-window 0.2.0" "User Commands"
 .SH NAME
 s-x-window \- window manager that looks and works like SX-Window on the X68000
 .SH SYNOPSIS
@@ -75,6 +75,12 @@ Menu of the window.
 .TP
 .BR Alt+F1 ", " Alt+F2 ", " Alt+F3
 Applications menu, system menu, background menu.
+.TP
+.BR XF86AudioRaiseVolume ", " XF86AudioLowerVolume ", " XF86AudioMute
+Raise the volume by 5%, lower it by 5%, toggle mute, and show the volume on the
+screen. This uses
+.BR wpctl (1)
+from WirePlumber.
 .SH CONFIGURATION
 One setting per line. Lines that start with # are ignored. Wrong lines are
 reported on standard error and skipped. Choose \(lq再起動\(rq (restart) in the
@@ -100,7 +106,8 @@ Run at the start of the session, but not after a restart.
 The modifiers are Shift, Ctrl, Alt and Super, joined with +. The actions are
 .BR next ", " prev ", " raise\-last ", " lower\-first ", " close ", " maximize ,
 .BR fullscreen ", " move ", " resize ", " window\-menu ", " system\-menu ,
-.BR apps\-menu ", " desktop\-menu ", " none " and " exec
+.BR apps\-menu ", " desktop\-menu ", " volume\-up ", " volume\-down ,
+.BR volume\-mute ", " none " and " exec
 followed by a command.
 .TP
 .BI maximize\-beside\-icons " yes | no"
