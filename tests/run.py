@@ -3542,17 +3542,15 @@ def control_panel_and_display(t):
 
 
 FAKE_WPCTL = r"""#!/bin/sh
-# 音量を $STATE に「音量 消音」で持つ wpctl の代わり。既定の出力の ID は 42。ID を決めずに変えようとすると失敗する
+# 音量を $STATE に「音量 消音」で持つ wpctl の代わり
 [ -n "$SLOW" ] && SLEEP "$SLOW"
 read v m < "$STATE"
 echo "$*" >> "$STATE.log"
-case "$1" in
-inspect) [ "$2" = @DEFAULT_AUDIO_SINK@ ] && echo "id 42, type PipeWire:Interface:Node" && exit 0 ;;
-set-mute) [ "$2" = 42 ] || exit 1; if [ "$3" = toggle ]; then m=$((1 - m)); else m=$3; fi ;;
-set-volume)
-    if [ "$2" = -l ]; then [ "$4" = 42 ] || exit 1; n=${5%%%+}; v=$((v + n)); [ $v -gt 100 ] && v=100
-    else [ "$2" = 42 ] || exit 1; n=${3%%%-}; v=$((v - n)); [ $v -lt 0 ] && v=0; fi ;;
-get-volume) [ "$2" = 42 ] || exit 1; printf 'Volume: %d.%02d' $((v / 100)) $((v % 100)); [ $m = 1 ] && printf ' [MUTED]'; echo ;;
+case "$1 $2" in
+"set-mute @DEFAULT_AUDIO_SINK@") if [ "$3" = toggle ]; then m=$((1 - m)); else m=$3; fi ;;
+"set-volume -l") [ "$4" = @DEFAULT_AUDIO_SINK@ ] || exit 1; n=${5%%%+}; v=$((v + n)); [ $v -gt 100 ] && v=100 ;;
+"set-volume @DEFAULT_AUDIO_SINK@") n=${3%%%-}; v=$((v - n)); [ $v -lt 0 ] && v=0 ;;
+"get-volume @DEFAULT_AUDIO_SINK@") printf 'Volume: %d.%02d' $((v / 100)) $((v % 100)); [ $m = 1 ] && printf ' [MUTED]'; echo ;;
 *) exit 1 ;;
 esac
 echo "$v $m" > "$STATE"
@@ -3600,7 +3598,7 @@ XF86_RAISE, XF86_LOWER, XF86_MUTE = 0x1008FF13, 0x1008FF11, 0x1008FF12
 
 @test(1, 2)
 def volume_keys(t):
-    """音量キーで wpctl を呼び、画面の下寄りの中央に音量を表示し、しばらくして消す"""
+    """音量キーで wpctl を呼び、画面の下寄りの中央に音量を表示し、しばらくして消す。上げても消音は解かない"""
     s = t.s
     with tempfile.TemporaryDirectory() as tmp:
         volume_session(t, tmp)
@@ -3626,8 +3624,10 @@ def volume_keys(t):
         volume_key(t, XF86_LOWER)
         wait(lambda: open(tmp + "/state").read().split() == ["50", "1"], "下げられない")
         wait(lambda: not volume_osd(t), "音量の表示が消えない", 5)
-        volume_key(t, XF86_RAISE)           # 上げると消音を解く
-        wait(lambda: open(tmp + "/state").read().split() == ["55", "0"], "上げても消音が解けない")
+        volume_key(t, XF86_RAISE)           # 上げても消音は解かない
+        wait(lambda: open(tmp + "/state").read().split() == ["55", "1"], "上げられない")
+        volume_key(t, XF86_MUTE)
+        wait(lambda: open(tmp + "/state").read().split() == ["55", "0"], "消音を解けない")
 
 
 @test()
@@ -3656,18 +3656,6 @@ def volume_keys_order(t):
         wait(lambda: open(tmp + "/state").read().split() == ["20", "1"], "押した順に実行しない")
         t.settle(1)
         eq(open(tmp + "/state").read().split(), ["20", "1"])
-
-
-@test()
-def volume_unmute_after_cap(t):
-    """100% より上げて消音してあるとき、上げると先に 100% に抑えてから消音を解く"""
-    with tempfile.TemporaryDirectory() as tmp:
-        volume_session(t, tmp, "150 1")
-        volume_key(t, XF86_RAISE)
-        wait(lambda: open(tmp + "/state").read().split() == ["100", "0"], "100% で消音が解けない")
-        with open(tmp + "/state.log") as f:
-            log = [l.split()[0] for l in f]
-        eq(log[:3], ["inspect", "set-volume", "set-mute"])
 
 
 @test()

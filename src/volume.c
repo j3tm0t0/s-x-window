@@ -27,7 +27,7 @@ static long long hide_at;
 #define WAIT_MS 5000 /* wpctl 1 回がこれより長くかかったら止める */
 
 /* 音量を変える手順の 1 段。wpctl を 1 回ずつ実行する */
-typedef enum { RUN_ID, RUN_MUTE, RUN_UNMUTE, RUN_UP, RUN_DOWN, RUN_GET } Run;
+typedef enum { RUN_MUTE, RUN_UP, RUN_DOWN, RUN_GET } Run;
 typedef struct { Run run; int pct; } Stage;
 
 static int *ops;                 /* 実行中に押された操作。終わってから押された順に実行する */
@@ -39,7 +39,6 @@ static int outfd = -1;           /* get-volume の出力 */
 static long long kill_at;
 static char out[256];
 static size_t nout;
-static char sink[16];             /* 手順の間に既定の出力が替わっても、最初に調べた出力だけを変える */
 static enum { SHOW_LEVEL, SHOW_FAILED } shown;
 static int level;                /* 0–100 */
 static bool muted;
@@ -106,20 +105,19 @@ static void failed(void)
 
 static void run_stage(void)
 {
+    static const char sink[] = "@DEFAULT_AUDIO_SINK@";
     char pct[16];
     const Stage *st = &stages[stage];
     snprintf(pct, sizeof pct, "%d%%%c", st->pct, st->run == RUN_UP ? '+' : '-');
     const char *argv[8] = {"wpctl"};
     switch (st->run) {
-    case RUN_ID: argv[1] = "inspect", argv[2] = "@DEFAULT_AUDIO_SINK@"; break;
     case RUN_MUTE: argv[1] = "set-mute", argv[2] = sink, argv[3] = "toggle"; break;
-    case RUN_UNMUTE: argv[1] = "set-mute", argv[2] = sink, argv[3] = "0"; break;
     case RUN_UP: argv[1] = "set-volume", argv[2] = "-l", argv[3] = "1.0", argv[4] = sink, argv[5] = pct; break;
     case RUN_DOWN: argv[1] = "set-volume", argv[2] = sink, argv[3] = pct; break;
     case RUN_GET: argv[1] = "get-volume", argv[2] = sink; break;
     }
     int p[2] = {-1, -1};
-    if ((st->run == RUN_GET || st->run == RUN_ID) && pipe2(p, O_CLOEXEC) < 0) {
+    if (st->run == RUN_GET && pipe2(p, O_CLOEXEC) < 0) {
         failed();
         return;
     }
@@ -153,21 +151,15 @@ static void run_stage(void)
 /* 待っていた操作を手順に直して、実行を始める */
 static void begin(void)
 {
-    stages = malloc((2 * nops + 2) * sizeof *stages);
+    stages = malloc((nops + 1) * sizeof *stages);
     if (!stages) {
         failed();
         return;
     }
     nstages = 0;
-    stages[nstages++] = (Stage){RUN_ID, 0};
     for (int i = 0; i < nops; i++) {
         if (!ops[i]) stages[nstages++] = (Stage){RUN_MUTE, 0};
-        else if (ops[i] > 0) {  /* 上げるときは消音を解く。100% より上げてあっても大きな音が出ないよう、先に抑える */
-            stages[nstages++] = (Stage){RUN_UP, ops[i] * STEP};
-            stages[nstages++] = (Stage){RUN_UNMUTE, 0};
-        } else {
-            stages[nstages++] = (Stage){RUN_DOWN, -ops[i] * STEP};
-        }
+        else stages[nstages++] = ops[i] > 0 ? (Stage){RUN_UP, ops[i] * STEP} : (Stage){RUN_DOWN, -ops[i] * STEP};
     }
     stages[nstages++] = (Stage){RUN_GET, 0};
     nops = 0;
@@ -236,10 +228,6 @@ void volume_reaped(pid_t pid, int status)
         outfd = -1;
     }
     out[nout] = 0;
-    /* inspect の出力の 1 行目は「id 52, type PipeWire:Interface:Node」 */
-    unsigned long id;
-    if (ok && stages[stage].run == RUN_ID)
-        ok = sscanf(out, "id %lu,", &id) == 1 && snprintf(sink, sizeof sink, "%lu", id) < (int)sizeof sink;
     if (!ok) {
         failed();
         return;
