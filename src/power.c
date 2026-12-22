@@ -7,6 +7,7 @@
 #include <time.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static pid_t inhibitor;
@@ -41,10 +42,12 @@ void power_update(void)
     int in[2], out[2];
     if (pipe2(in, O_CLOEXEC) < 0) {
         perror("s-x-window: 電源ボタンを logind から引き取れなかった");
+        given_up = true;
         return;
     }
     if (pipe2(out, O_CLOEXEC | O_NONBLOCK) < 0) {
         perror("s-x-window: 電源ボタンを logind から引き取れなかった");
+        given_up = true;
         close(in[0]);
         close(in[1]);
         return;
@@ -52,6 +55,7 @@ void power_update(void)
     pid_t p = fork();
     if (p < 0) {
         perror("s-x-window: 電源ボタンを logind から引き取れなかった");
+        given_up = true;
         close(in[0]);
         close(in[1]);
         close(out[0]);
@@ -105,6 +109,13 @@ void power_tick(void)
 bool power_inhibited(Time time)
 {
     if (!inhibitor || !agreed) return false;
+    /* SIGCHLD を処理する前に systemd-inhibit が終わっていれば、logind の処理に戻っている */
+    int status;
+    pid_t p = inhibitor;
+    if (waitpid(p, &status, WNOHANG) == p) {
+        power_reaped(p, status);
+        return false;
+    }
     /* 認める前の押下がキューに残っていても、すぐに処理される。X の時刻は 32 ビットで一周するので、
        比べるのは認めてから 10 秒の間だけにする */
     if (now_ms() - since_ms < 10000 && (int32_t)(uint32_t)(time - since) < 0) return false;
