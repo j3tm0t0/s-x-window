@@ -172,6 +172,7 @@ static void add_default_apps(void)
     add_app("時計", CMDS("xclock", "gnome-clocks"));
     add_app("コントロールパネル",
             CMDS("XDG_CURRENT_DESKTOP=GNOME gnome-control-center", "xfce4-settings-manager", "lxqt-config"));
+    add_app("ブラウザ", CMDS("x-www-browser", "firefox", "chromium", "google-chrome"));  /* SX-Window にはない */
 }
 
 static void add_config(Menu *m, const Menu *from)
