@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -36,6 +37,8 @@ def runnable(path):
     """偽のコマンドを実行できるか確かめる。noexec の一時ディレクトリでは、PATH の後ろの本物が動いてしまう"""
     if not os.access(path, os.X_OK):  # python -O でも確かめる
         raise RuntimeError(f"{path} を実行できない (noexec の可能性)")
+    if os.pathsep in path:  # PATH で分かれてしまい、後ろの本物が動く
+        raise RuntimeError(f"{path} に {os.pathsep} が含まれる")
 
 
 for name in ("systemd-inhibit", "systemctl"):
@@ -3875,8 +3878,8 @@ def power_session(t, tmp):
     """偽の systemctl と systemd-inhibit を置いて、WM を起動し直す"""
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
-    for name, body in (("systemctl", f'echo "$*" >> {tmp}/log\n'),
-                       ("systemd-inhibit", f'echo "$*" > {tmp}/inhibit\necho $$ > {tmp}/pid\n'
+    for name, body in (("systemctl", f'echo "$*" >> {shlex.quote(tmp + "/log")}\n'),
+                       ("systemd-inhibit", f'echo "$*" > {shlex.quote(tmp + "/inhibit")}\necho $$ > {shlex.quote(tmp + "/pid")}\n'
                                            'while [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')):
         with open(f"{tmp}/{name}", "w") as f:
             f.write("#!/bin/sh\n" + body)
@@ -3985,10 +3988,10 @@ def power_key_unbound(t):
     t.wm.wait(10)
     with tempfile.TemporaryDirectory() as tmp:
         with open(f"{tmp}/systemd-inhibit", "w") as f:
-            f.write(f"#!/bin/sh\n: > {tmp}/inhibit\nexec cat\n")
+            f.write(f"#!/bin/sh\n: > {shlex.quote(tmp + "/inhibit")}\nexec cat\n")
         os.chmod(f"{tmp}/systemd-inhibit", 0o755)
         with open(f"{tmp}/systemctl", "w") as f:
-            f.write(f'#!/bin/sh\necho "$*" >> {tmp}/log\n')
+            f.write(f'#!/bin/sh\necho "$*" >> {shlex.quote(tmp + "/log")}\n')
         os.chmod(f"{tmp}/systemctl", 0o755)
         runnable(f"{tmp}/systemctl")
         runnable(f"{tmp}/systemd-inhibit")
@@ -4018,7 +4021,7 @@ def power_key_taken(t):
     other.sync()
     with tempfile.TemporaryDirectory() as tmp:
         with open(f"{tmp}/systemd-inhibit", "w") as f:
-            f.write(f"#!/bin/sh\n: > {tmp}/inhibit\nexec cat\n")
+            f.write(f"#!/bin/sh\n: > {shlex.quote(tmp + "/inhibit")}\nexec cat\n")
         os.chmod(f"{tmp}/systemd-inhibit", 0o755)
         runnable(f"{tmp}/systemd-inhibit")
         t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
