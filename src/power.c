@@ -130,8 +130,8 @@ void power_suspend(void)
     spawn("exec systemctl suspend");
 }
 
-/* 電源ボタンが押された。logind の処理を止められていないときは、呼ばれない */
-void power_key(void)
+/* 電源ボタンの押下を、スリープの指示の直後か復帰させた押下として捨てるなら真 */
+bool power_wake_press(void)
 {
     if (asked >= 0) {
         long long now = clock_ms(CLOCK_MONOTONIC);
@@ -142,10 +142,10 @@ void power_key(void)
            スリープに入る前に続けて押したときも、2 秒未満なら捨てる */
         if (now - asked < (slept ? 10000 : 2000)) {
             if (slept) asked = -1;
-            return;
+            return true;
         }
     }
-    power_suspend();
+    return false;
 }
 
 void power_tini(void)

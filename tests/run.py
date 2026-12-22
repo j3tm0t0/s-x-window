@@ -3874,7 +3874,7 @@ def restart_and_quit(t):
     eq(win.query_tree().parent, t.root)
 
 
-def power_session(t, tmp):
+def power_session(t, tmp, config=None):
     """偽の systemctl と systemd-inhibit を置いて、WM を起動し直す"""
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
@@ -3886,12 +3886,16 @@ def power_session(t, tmp):
         os.chmod(f"{tmp}/{name}", 0o755)
         runnable(f"{tmp}/{name}")
     t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
+    if config:
+        with open(tmp + "/config", "w") as f:
+            f.write(config)
+        t.wm_args = ["-config", tmp + "/config"]
     t.start_wm()
     wait(lambda: os.path.exists(tmp + "/pid"), "logind の電源ボタンの処理を止めない")
 
 
 def power_end(t):
-    t.wm_env = None
+    t.wm_env, t.wm_args = None, []
     t.start_wm()
 
 
@@ -3978,6 +3982,48 @@ def power_key_in_menu(t):
         t.click(mx + 20, my + 16 + 10)                  # ログアウト
         eq(t.wm.wait(10), 0)
         other.close()
+    power_end(t)
+
+
+@test()
+def power_key_while_switching(t):
+    """Alt+Tab で切り替えている間も、電源ボタンでスリープする"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        t.window(200, 100, "a", pos=(100, 100))
+        t.window(200, 100, "b", pos=(300, 300))
+        alt = t.d.keysym_to_keycode(XK.string_to_keysym("Alt_L"))
+        tab = t.d.keysym_to_keycode(XK.string_to_keysym("Tab"))
+        xtest.fake_input(t.d, X.KeyPress, alt)
+        xtest.fake_input(t.d, X.KeyPress, tab)
+        xtest.fake_input(t.d, X.KeyRelease, tab)
+        t.settle(0.3)
+        volume_key(t, XF86_POWER)
+        wait(lambda: os.path.exists(tmp + "/log"), "切り替えている間はスリープしない")
+        xtest.fake_input(t.d, X.KeyRelease, alt)
+        t.settle()
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
+
+
+@test()
+def power_key_other_action(t):
+    """電源ボタンにほかの操作を割り当てても、スリープの直後の押下ではその操作をしない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp, f"bind XF86PowerOff exec touch {tmp}/pressed\n")
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        t.key("Return")                                 # スリープ
+        wait(lambda: os.path.exists(tmp + "/log"), "メニューからスリープしない")
+        volume_key(t, XF86_POWER)
+        t.settle(0.5)
+        eq(os.path.exists(tmp + "/pressed"), False)
+        time.sleep(2.1)
+        volume_key(t, XF86_POWER)
+        wait(lambda: os.path.exists(tmp + "/pressed"), "電源ボタンに割り当てたコマンドが動かない")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
     power_end(t)
 
 

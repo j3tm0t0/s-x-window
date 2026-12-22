@@ -239,7 +239,7 @@ bool keys_handles_power(void);  /* XF86PowerOff に操作を割り当ててあ�
 
 /* power.c */
 void power_update(void);
-void power_key(void);
+bool power_wake_press(void);
 void power_suspend(void);
 bool power_inhibited(void);  /* logind の電源ボタンの処理を止めている */
 bool power_defers(void);     /* 電源ボタンは logind に任せる */

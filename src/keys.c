@@ -217,9 +217,16 @@ const MenuItem *keys_press(XKeyEvent *e)
 {
     KeySym k = XLookupKeysym(e, 0);
     const Bind *b = find(e);
+    /* ウィンドウの切り替え中など、修飾キーを押したままでも、電源ボタンには修飾なしの割り当てを使う */
+    if (!b && k == XF86XK_PowerOff) {
+        int i = lookup(0, e->keycode);
+        if (i >= 0 && bind[i].act != KEY_NONE) b = &bind[i];
+    }
     /* logind の処理を止められていない間の電源ボタンは、logind に任せる。何を割り当てていても重ねて処理しない */
     bool power = b && !b->mods && b->sym == XF86XK_PowerOff;
     if (power && power_defers()) return NULL;
+    /* 復帰させた押下は、何を割り当てていても捨てる */
+    if (power && !(e->keycode == released && e->time == released_at) && power_wake_press()) return NULL;
     /* 音量は、メニューやドラッグの途中でも変える。押し続けたときも繰り返して変える */
     if (b && (b->act == KEY_VOLUME_UP || b->act == KEY_VOLUME_DOWN || b->act == KEY_VOLUME_MUTE)) {
         if (b->act == KEY_VOLUME_MUTE && e->keycode == released && e->time == released_at) return NULL;
@@ -228,7 +235,7 @@ const MenuItem *keys_press(XKeyEvent *e)
     }
     /* 電源ボタンも、メニューやドラッグの途中で受け付ける。logind には処理させていない */
     if (b && b->act == KEY_SUSPEND) {
-        if (!(e->keycode == released && e->time == released_at)) power ? power_key() : power_suspend();
+        if (!(e->keycode == released && e->time == released_at)) power_suspend();
         return NULL;
     }
     /* 押し続けると、離したのと同じ時刻にまた押したことになる */
