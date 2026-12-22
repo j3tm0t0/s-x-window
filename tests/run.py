@@ -3756,6 +3756,21 @@ def volume_without_wpctl(t):
         assert not volume_osd(t), "外したキーで音量を表示した"
 
 
+@test()
+def browser_item(t):
+    """X68000 本体のメニューの末尾の「ブラウザ」は、x-www-browser を起動する"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(tmp + "/x-www-browser", "w") as f:
+            f.write(f"#!/bin/sh\n: > {tmp}/out\n")
+        os.chmod(tmp + "/x-www-browser", 0o755)
+        t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
+        t.start_wm()
+        t.press_menu(22, 45, 16 * 6 + 10)
+        wait(lambda: os.path.exists(tmp + "/out"), "ブラウザが起動しない")
+
+
 @test(1, 2)
 def about(t):
     s = t.s
