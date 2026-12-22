@@ -10,20 +10,41 @@
 #include <unistd.h>
 
 static pid_t inhibitor;
-static int keep = -1;  /* これが閉じると、止めていた分が戻る */
+static int keep = -1;    /* これが閉じると、止めていた分が戻る */
+static int ready = -1;   /* logind が止めるのを認めると、1 行届く */
+static bool given_up;    /* 止められなかった。何度も試さない */
 
-/* XF86PowerOff に操作が割り当ててあれば、logind の電源ボタンの処理を止める */
-void power_init(void)
+static void stop(void)
 {
-    if (inhibitor || !keys_handles_power()) return;
+    if (keep >= 0) close(keep);
+    if (ready >= 0) close(ready);
+    keep = ready = -1;
+    inhibitor = 0;
+}
+
+/* 電源ボタンを受け取れるなら、logind の電源ボタンの処理を止める。受け取れなくなったら戻す */
+void power_update(void)
+{
+    if (!keys_handles_power()) {
+        stop();
+        return;
+    }
+    if (inhibitor || given_up) return;
     /* s-x-window が異常終了したときも止めたままにならないように、cat の標準入力をパイプにする。
        s-x-window が終わると書く側が閉じ、cat と systemd-inhibit が終わる */
-    int fd[2];
-    if (pipe2(fd, O_CLOEXEC) < 0) return;
+    int in[2], out[2];
+    if (pipe2(in, O_CLOEXEC) < 0) return;
+    if (pipe2(out, O_CLOEXEC | O_NONBLOCK) < 0) {
+        close(in[0]);
+        close(in[1]);
+        return;
+    }
     pid_t p = fork();
     if (p < 0) {
-        close(fd[0]);
-        close(fd[1]);
+        close(in[0]);
+        close(in[1]);
+        close(out[0]);
+        close(out[1]);
         return;
     }
     if (!p) {
@@ -31,23 +52,39 @@ void power_init(void)
         sigemptyset(&none);
         sigprocmask(SIG_SETMASK, &none, NULL);
         setsid();
-        dup2(fd[0], 0);
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        fcntl(1, F_SETFL, 0);
+        /* systemd-inhibit は、logind が認めてから後ろのコマンドを動かす */
         execlp("systemd-inhibit", "systemd-inhibit", "--what=handle-power-key", "--who=s-x-window",
-               "--why=s-x-window handles the power button", "--mode=block", "cat", (char *)NULL);
+               "--why=s-x-window handles the power button", "--mode=block", "sh", "-c", "echo; exec cat", (char *)NULL);
         _exit(127);
     }
-    close(fd[0]);
-    keep = fd[1];
+    close(in[0]);
+    close(out[1]);
+    keep = in[1];
+    ready = out[0];
     inhibitor = p;
+}
+
+/* logind が止めるのを認めたか */
+static bool inhibited(void)
+{
+    if (!inhibitor) return false;
+    if (ready < 0) return true;
+    char c;
+    if (read(ready, &c, 1) != 1) return false;
+    close(ready);
+    ready = -1;
+    return true;
 }
 
 /* 止めているプロセスが終わったら、logind の処理に戻っている */
 void power_reaped(pid_t pid, int status)
 {
     if (!inhibitor || pid != inhibitor) return;
-    if (keep >= 0) close(keep);
-    keep = -1;
-    inhibitor = 0;
+    stop();
+    given_up = true;
     /* 127 は systemd-inhibit がない (systemd のない環境)。そのときは logind もないので黙る */
     if (!(WIFEXITED(status) && WEXITSTATUS(status) == 127))
         fprintf(stderr, "s-x-window: 電源ボタンを logind から引き取れなかった。電源ボタンは logind が処理する\n");
@@ -74,7 +111,7 @@ void power_suspend(void)
 void power_key(bool button)
 {
     /* 電源ボタンを止められていなければ logind が処理するので、重ねてスリープしない */
-    if (button && !inhibitor) return;
+    if (button && !inhibited()) return;
     if (asked >= 0) {
         long long now = clock_ms(CLOCK_MONOTONIC);
         /* CLOCK_MONOTONIC はスリープ中に進まず、CLOCK_BOOTTIME は進む。差が増えていれば、指示の後にスリープした */
@@ -92,7 +129,5 @@ void power_key(bool button)
 
 void power_tini(void)
 {
-    if (keep >= 0) close(keep);
-    keep = -1;
-    inhibitor = 0;
+    stop();
 }

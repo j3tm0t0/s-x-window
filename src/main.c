@@ -695,7 +695,6 @@ int main(int argc, char **argv)
     desktop_init();
     ewmh_init(selection_owner);
     keys_grab();
-    power_init();
     xsettings_init();
     manage_existing();
     if (!getenv("SXW_RESTARTED"))

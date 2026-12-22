@@ -85,11 +85,11 @@ void keys_defaults(void)
     for (size_t i = 0; i < sizeof def / sizeof *def; i++) keys_bind(def[i][0], def[i][1], "");
 }
 
+static bool power_grabbed;  /* 修飾なしの XF86PowerOff に操作を割り当て、グラブできた */
+
 bool keys_handles_power(void)
 {
-    for (int i = nbind - 1; i >= 0; i--)
-        if (!bind[i].mods && bind[i].sym == XF86XK_PowerOff) return bind[i].act != KEY_NONE;
-    return false;
+    return power_grabbed;
 }
 
 /* キーの割り当て。Tab と ISO_Left_Tab のように、名前が違っても同じキーなら、後で割り当てたほうを使う */
@@ -110,6 +110,7 @@ void keys_grab(void)
         if (m->modifiermap[i] == nl) numlock = 1u << (i / m->max_keypermod);
     if (m) XFreeModifiermap(m);
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
+    power_grabbed = false;
     for (int i = 0; i < nbind; i++) {
         KeyCode k = XKeysymToKeycode(dpy, bind[i].sym);
         if (!k || bind[i].act == KEY_NONE || lookup(bind[i].mods, k) != i) continue;
@@ -121,8 +122,10 @@ void keys_grab(void)
             XGrabKey(dpy, k, bind[i].mods | numlock, root, False, GrabModeAsync, GrabModeAsync);
             XGrabKey(dpy, k, bind[i].mods | numlock | LockMask, root, False, GrabModeAsync, GrabModeAsync);
         }
-        untrap_errors();  /* ほかのプログラムが使っているキーは、そちらに譲る */
+        bool failed = untrap_errors();  /* ほかのプログラムが使っているキーは、そちらに譲る */
+        if (!failed && !bind[i].mods && bind[i].sym == XF86XK_PowerOff) power_grabbed = true;
     }
+    power_update();  /* 電源ボタンを受け取れるときだけ、logind の処理を止める */
 }
 
 static const Bind *find(const XKeyEvent *e)

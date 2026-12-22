@@ -25,11 +25,20 @@ with open(ORIGINAL_CONF, "w") as f:
 # 試験を動かしている機械の logind に、電源ボタンの処理を止めさせない
 FAKE_BIN = tempfile.mkdtemp()
 with open(FAKE_BIN + "/systemd-inhibit", "w") as f:
-    f.write("#!/bin/sh\nexec cat\n")
+    f.write('#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
 with open(FAKE_BIN + "/systemctl", "w") as f:      # 試験の誤りで、動かしている機械をスリープさせない
     f.write("#!/bin/sh\nexit 0\n")
 for name in ("systemd-inhibit", "systemctl"):
     os.chmod(f"{FAKE_BIN}/{name}", 0o755)
+
+
+def runnable(path):
+    """偽のコマンドを実行できるか確かめる。noexec の一時ディレクトリでは、PATH の後ろの本物が動いてしまう"""
+    assert os.access(path, os.X_OK), f"{path} を実行できない (noexec の可能性)"
+
+
+for name in ("systemd-inhibit", "systemctl"):
+    runnable(f"{FAKE_BIN}/{name}")
 
 class Session:
     def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
@@ -3866,10 +3875,12 @@ def power_session(t, tmp):
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
     for name, body in (("systemctl", f'echo "$*" >> {tmp}/log\n'),
-                       ("systemd-inhibit", f'echo "$*" > {tmp}/inhibit\necho $$ > {tmp}/pid\nexec cat > /dev/null\n')):
+                       ("systemd-inhibit", f'echo "$*" > {tmp}/inhibit\necho $$ > {tmp}/pid\n'
+                                           'while [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')):
         with open(f"{tmp}/{name}", "w") as f:
             f.write("#!/bin/sh\n" + body)
         os.chmod(f"{tmp}/{name}", 0o755)
+        runnable(f"{tmp}/{name}")
     t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
     t.start_wm()
     wait(lambda: os.path.exists(tmp + "/pid"), "logind の電源ボタンの処理を止めない")
@@ -3957,6 +3968,8 @@ def power_key_unbound(t):
         with open(f"{tmp}/systemctl", "w") as f:
             f.write(f'#!/bin/sh\necho "$*" >> {tmp}/log\n')
         os.chmod(f"{tmp}/systemctl", 0o755)
+        runnable(f"{tmp}/systemctl")
+        runnable(f"{tmp}/systemd-inhibit")
         with open(f"{tmp}/config", "w") as f:
             f.write("bind XF86PowerOff none\nbind Super+F12 suspend\n")
         t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
@@ -3971,6 +3984,27 @@ def power_key_unbound(t):
         t.wm.wait(10)
     t.wm_env, t.wm_args = None, []
     t.start_wm()
+
+
+@test()
+def power_key_taken(t):
+    """ほかのプログラムが電源ボタンをグラブしていれば、logind の電源ボタンの処理を止めない"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    other = display.Display(t.name)
+    other.screen().root.grab_key(other.keysym_to_keycode(XF86_POWER), 0, False, X.GrabModeAsync, X.GrabModeAsync)
+    other.sync()
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(f"{tmp}/systemd-inhibit", "w") as f:
+            f.write(f"#!/bin/sh\n: > {tmp}/inhibit\nexec cat\n")
+        os.chmod(f"{tmp}/systemd-inhibit", 0o755)
+        runnable(f"{tmp}/systemd-inhibit")
+        t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
+        t.start_wm()
+        time.sleep(0.5)
+        eq(os.path.exists(tmp + "/inhibit"), False)
+    other.close()
+    t.wm_env = None
 
 
 def logout(t):

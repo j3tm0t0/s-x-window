@@ -237,7 +237,7 @@ bool keys_menu_closed(const MenuItem *it);
 bool keys_handles_power(void);  /* XF86PowerOff に操作を割り当ててある */
 
 /* power.c */
-void power_init(void);
+void power_update(void);
 void power_key(bool button);
 void power_suspend(void);
 void power_reaped(pid_t pid, int status);
