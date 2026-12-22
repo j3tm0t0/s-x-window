@@ -4120,6 +4120,23 @@ def quit_menu_press_outside(t):
         eq(menu_rect(t), (x, y, w, h))                  # 閉じず
         eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")  # 電源も切らない
         t.key("Escape")
+        t.settle(0.3)
+        t.move(x + w // 2, y + 6 * t.s)                 # ポインターを「スリープ」の上に置いたまま、キーで開いて
+        t.key("Alt_L", "F2")
+        t.key("Up")
+        ret = t.d.keysym_to_keycode(XK.string_to_keysym("Return"))
+        xtest.fake_input(t.d, X.KeyPress, ret)          # 終了。t.key は待つので、XTEST で直に押す
+        xtest.fake_input(t.d, X.KeyRelease, ret)
+        t.d.sync()
+        time.sleep(0.15)
+        xtest.fake_input(t.d, X.ButtonPress, 1)         # すぐにメニューの中で押しても
+        t.d.sync()
+        t.move(x + w // 2, y + h - 6 * t.s)
+        xtest.fake_input(t.d, X.ButtonRelease, 1)
+        t.d.sync()
+        t.settle(0.5)
+        eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")  # 選ばない
+        t.key("Escape")
         t.wm.send_signal(signal.SIGTERM)
         t.wm.wait(10)
     power_end(t)

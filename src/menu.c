@@ -304,10 +304,12 @@ void menu_press(unsigned int button, int rx, int ry)
         return;
     }
     /* 終わり方のメニューでは、外を押したら取り消す。開いてすぐ (「終了」を続けて押した 2 回目) で動かして
-       いなければ、閉じずに無視する。どちらも、押したまま項目まで動かして離しても選ばない (電源を切らない) */
+       いなければ、メニューの中でも外でも閉じずに無視する。どちらも、押したまま項目まで動かして離しても選ばない (電源を切らない) */
+    if (u.confirm && !u.moved && (uint32_t)(last_time - u.pressed) <= 500)
+        return;  /* メニューの中でも外でも。u.button を記録しないので、離しても選ばない */
     if (u.confirm && (rx < u.x || ry < u.y || rx >= u.x + u.w * u.s || ry >= u.y + u.h * u.s)) {
-        if (u.moved || (uint32_t)(last_time - u.pressed) > 500) menu_close();
-        return;  /* u.button を記録しないので、離しても選ばない */
+        menu_close();
+        return;
     }
     if (u.sticky && !u.button) u.button = button;  /* 最初に押したボタンを離したときだけ選ぶ */
     if (u.sticky && (uint32_t)(last_time - u.pressed) > 500) u.moved = true;
