@@ -105,6 +105,7 @@ void trap_errors(void);
 void window_menu_gone(const Client *c);
 void window_menu(Client *c, int rx, int ry, bool keys);
 void restart(void);
+void hold_cancel(void);
 bool untrap_errors(void);  /* 囲んだ範囲でエラーが起きていれば true */
 
 /* draw.c */

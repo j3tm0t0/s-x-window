@@ -25,7 +25,7 @@ with open(ORIGINAL_CONF, "w") as f:
 # 試験を動かしている機械の logind に、電源ボタンの処理を止めさせない
 FAKE_BIN = tempfile.mkdtemp()
 with open(FAKE_BIN + "/systemd-inhibit", "w") as f:
-    f.write('#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
+    f.write('#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nPATH=$PATH:/usr/bin:/bin exec "$@"\n')
 with open(FAKE_BIN + "/systemctl", "w") as f:      # 試験の誤りで、動かしている機械をスリープさせない
     f.write("#!/bin/sh\nexit 0\n")
 for name in ("systemd-inhibit", "systemctl"):
@@ -3572,7 +3572,7 @@ def control_panel_and_display(t):
         with open(app, "w") as f:
             f.write(f'#!/bin/sh\necho "$DISPLAY $GDK_BACKEND $WAYLAND_DISPLAY" > {tmp}/out.tmp\n/bin/mv {tmp}/out.tmp {tmp}/out\n')
         os.chmod(app, 0o755)
-        env = dict(t.env(), PATH=tmp, WAYLAND_DISPLAY="wayland-9")
+        env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN, WAYLAND_DISPLAY="wayland-9")
         del env["DISPLAY"]
         t.wm_env = env
         t.start_wm("-display", t.name)
@@ -3612,7 +3612,7 @@ def volume_session(t, tmp, state="50 0", wpctl=True, slow=""):
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
     # 本物の wpctl を呼ばないように、PATH には偽の wpctl を置いたところだけを入れる
-    t.wm_env = dict(t.env(), PATH=tmp, STATE=tmp + "/state", SLOW=slow, XDG_RUNTIME_DIR=tmp)
+    t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN, STATE=tmp + "/state", SLOW=slow, XDG_RUNTIME_DIR=tmp)
     t.start_wm()
     t.settle(0.5)  # キーをグラブするのは、WM_S0 を取った後
 
@@ -3910,6 +3910,18 @@ def power_key_and_quit_menu(t):
         other.close()
         xtest.fake_input(t.d, X.KeyRelease, t.d.keysym_to_keycode(XF86_POWER))
         t.d.sync()
+        win = t.window(200, 100, "w", pos=(300, 300))
+        x, y, _, _ = t.frame(win)
+        t.move(x + 100, y + 10)
+        t.press(1)                                      # タイトルバーをつかんだまま
+        t.move(x + 140, y + 30)
+        time.sleep(2.1)
+        volume_key(t, XF86_POWER)
+        wait(lambda: open(tmp + "/log").read().count("suspend") == 3, "ドラッグ中にスリープしない")
+        other = display.Display(t.name)                 # 画面ロックがポインターもグラブできる
+        eq(other.screen().root.grab_pointer(False, 0, X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE, X.CurrentTime), X.GrabSuccess)
+        other.close()
+        t.release(1)
         t.settle(0.3)
         t.press_menu(22, 15, 16 * 4 + 10)               # 終了
         t.settle(0.3)

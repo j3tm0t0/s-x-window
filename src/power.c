@@ -97,9 +97,10 @@ void power_reaped(pid_t pid, int status)
     if (!inhibitor || pid != inhibitor) return;
     stop();
     given_up = true;
-    no_systemd = WIFEXITED(status) && WEXITSTATUS(status) == 127;
-    /* 127 は systemd-inhibit がない (systemd のない環境)。そのときは logind もないので黙る */
-    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 127))
+    /* systemd-inhibit を動かせず (127)、systemd も動いていなければ、logind もないので黙る。
+       systemd が動いていれば、systemd-inhibit を動かせなかっただけなので、電源ボタンは logind に任せる */
+    no_systemd = WIFEXITED(status) && WEXITSTATUS(status) == 127 && access("/run/systemd/system", F_OK) != 0;
+    if (!no_systemd)
         fprintf(stderr, "s-x-window: 電源ボタンを logind から引き取れなかった。電源ボタンは logind が処理する\n");
 }
 
@@ -121,6 +122,8 @@ void power_suspend(void)
     drag_cancel();
     /* キーのグラブは、押したキーを離すまで続く。離す前にスリープに入ることがあるので放す */
     XUngrabKeyboard(dpy, CurrentTime);
+    XUngrabPointer(dpy, CurrentTime);  /* 枠でボタンを押したままのドラッグは、ボタンを押したときの自動のグラブ */
+    hold_cancel();
     XSync(dpy, False);
     asked = clock_ms(CLOCK_MONOTONIC);
     asked_gap = clock_ms(CLOCK_BOOTTIME) - asked;

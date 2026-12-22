@@ -277,6 +277,12 @@ static struct {
     long long until;    /* 0 なら待っていない */
 } hold;
 
+/* 長押しを待つのをやめる */
+void hold_cancel(void)
+{
+    hold.until = 0;
+}
+
 static void hold_start(const XButtonEvent *e, Window frame)
 {
     hold.frame = frame;
