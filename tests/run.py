@@ -3892,6 +3892,7 @@ def power_session(t, tmp, config=None):
         t.wm_args = ["-config", tmp + "/config"]
     t.start_wm()
     wait(lambda: os.path.exists(tmp + "/pid"), "logind の電源ボタンの処理を止めない")
+    t.settle(0.3)  # pid を書いてから、止めたことを知らせる 1 行が届くまで
 
 
 def power_end(t):
@@ -4011,6 +4012,26 @@ def power_key_while_switching(t):
         wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "修飾キーを押したままではスリープしない")
         t.wm.send_signal(signal.SIGTERM)
         t.wm.wait(10)
+    power_end(t)
+
+
+@test()
+def power_key_partly_taken(t):
+    """ほかのプログラムが Ctrl+電源ボタンをグラブしていても、Shift+電源ボタンでスリープする"""
+    other = display.Display(t.name)
+    other.screen().root.grab_key(other.keysym_to_keycode(XF86_POWER), X.ControlMask, False, X.GrabModeAsync, X.GrabModeAsync)
+    other.sync()
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp)
+        shift = t.d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(t.d, X.KeyPress, shift)
+        volume_key(t, XF86_POWER)
+        xtest.fake_input(t.d, X.KeyRelease, shift)
+        t.d.sync()
+        wait(lambda: os.path.exists(tmp + "/log"), "Shift+電源ボタンでスリープしない")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    other.close()
     power_end(t)
 
 

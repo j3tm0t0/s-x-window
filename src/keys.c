@@ -126,12 +126,21 @@ void keys_grab(void)
         if (!failed && !bind[i].mods && bind[i].sym == XF86XK_PowerOff) power_grabbed = true;
     }
     /* 電源ボタンは、修飾キーを押したままでも受け取る (logind の処理を止めているので、届かないと何も起きない)。
-       ほかのプログラムが修飾付きの組み合わせをグラブしていて失敗しても、修飾なしのグラブは残る */
+       AnyModifier は 1 つでも競合すると全体が失敗するので、組み合わせごとにグラブし、ほかのプログラムが
+       グラブしている組み合わせだけを譲る */
     KeyCode pk = XKeysymToKeycode(dpy, XF86XK_PowerOff);
-    if (power_grabbed && pk) {
-        trap_errors();
-        XGrabKey(dpy, pk, AnyModifier, root, False, GrabModeAsync, GrabModeAsync);
-        untrap_errors();
+    static const unsigned int each[] = {ShiftMask, ControlMask, Mod1Mask, Mod4Mask};
+    for (unsigned int set = 1; power_grabbed && pk && set < 16; set++) {
+        unsigned int mods = 0;
+        for (int j = 0; j < 4; j++)
+            if (set & 1u << j) mods |= each[j];
+        if (lookup(mods, pk) >= 0) continue;  /* 割り当ててあれば、上でグラブしている */
+        unsigned int locks[] = {0, LockMask, numlock, numlock | LockMask};
+        for (int j = 0; j < (numlock ? 4 : 2); j++) {
+            trap_errors();
+            XGrabKey(dpy, pk, mods | locks[j], root, False, GrabModeAsync, GrabModeAsync);
+            untrap_errors();
+        }
     }
     power_update();  /* 電源ボタンを受け取れるときだけ、logind の処理を止める */
 }
@@ -231,7 +240,7 @@ const MenuItem *keys_press(XKeyEvent *e)
         if (i >= 0 && bind[i].act != KEY_NONE) b = &bind[i];
     }
     /* logind の処理を止められていない間の電源ボタンは、logind に任せる。何を割り当てていても重ねて処理しない */
-    bool power = b && !b->mods && b->sym == XF86XK_PowerOff;
+    bool power = b && b->sym == XF86XK_PowerOff;  /* 修飾付きの割り当てでも、電源ボタンなら logind と重なる */
     if (power && power_defers()) return NULL;
     /* 復帰させた押下は、何を割り当てていても捨てる */
     if (power && !(e->keycode == released && e->time == released_at) && power_wake_press()) return NULL;
