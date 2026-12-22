@@ -4110,6 +4110,16 @@ def quit_menu_press_outside(t):
         t.settle(0.5)
         assert menu_rect(t) != (x, y, w, h), "メニューが閉じない"
         eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")
+        t.press_menu(22, 15, 16 * 4 + 10)               # 開いてすぐ (続けて押した 2 回目) に外で押しても
+        xtest.fake_input(t.d, X.ButtonPress, 1)
+        t.d.sync()
+        t.move(x + w // 2, y + h - 6 * t.s)
+        xtest.fake_input(t.d, X.ButtonRelease, 1)
+        t.d.sync()
+        t.settle(0.5)
+        eq(menu_rect(t), (x, y, w, h))                  # 閉じず
+        eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")  # 電源も切らない
+        t.key("Escape")
         t.wm.send_signal(signal.SIGTERM)
         t.wm.wait(10)
     power_end(t)
