@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <fcntl.h>
+#include <time.h>
 #include <stdio.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -52,18 +53,41 @@ void power_reaped(pid_t pid, int status)
         fprintf(stderr, "s-x-window: 電源ボタンを logind から引き取れなかった。電源ボタンは logind が処理する\n");
 }
 
-/* 電源ボタンが押された */
-void power_key(void)
+static long long clock_ms(clockid_t id)
 {
-    static long long last = -1000000;
-    /* 止められていなければ logind が処理するので、重ねてスリープしない */
-    if (!inhibitor) return;
-    /* 電源ボタンで復帰すると、復帰させた押下が届くことがある。CLOCK_MONOTONIC はスリープ中に進まないので、
-       スリープの指示から 2 秒以内の押下は、復帰させた押下とみなして捨てる */
-    long long now = now_ms();
-    if (now - last < 2000) return;
-    last = now;
+    struct timespec t;
+    clock_gettime(id, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+static long long asked = -1;  /* スリープを指示した時刻 (CLOCK_MONOTONIC)。-1 なら指示していない */
+static long long asked_gap;   /* そのときの CLOCK_BOOTTIME と CLOCK_MONOTONIC の差 */
+
+void power_suspend(void)
+{
+    asked = clock_ms(CLOCK_MONOTONIC);
+    asked_gap = clock_ms(CLOCK_BOOTTIME) - asked;
     spawn("exec systemctl suspend");
+}
+
+/* 押されたキーで、スリープする。button は修飾なしの電源ボタン */
+void power_key(bool button)
+{
+    /* 電源ボタンを止められていなければ logind が処理するので、重ねてスリープしない */
+    if (button && !inhibitor) return;
+    if (asked >= 0) {
+        long long now = clock_ms(CLOCK_MONOTONIC);
+        /* CLOCK_MONOTONIC はスリープ中に進まず、CLOCK_BOOTTIME は進む。差が増えていれば、指示の後にスリープした */
+        bool slept = clock_ms(CLOCK_BOOTTIME) - now - asked_gap > 1000;
+        /* 電源ボタンで復帰すると、復帰させた押下が届くことがある。スリープした後の最初の押下は、指示からの
+           CLOCK_MONOTONIC の経過 (スリープに入るまでと、復帰してからの時間) が 10 秒未満なら捨てる。
+           スリープに入る前に続けて押したときも、2 秒未満なら捨てる */
+        if (now - asked < (slept ? 10000 : 2000)) {
+            if (slept) asked = -1;
+            return;
+        }
+    }
+    power_suspend();
 }
 
 void power_tini(void)

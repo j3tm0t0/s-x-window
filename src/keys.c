@@ -216,7 +216,7 @@ const MenuItem *keys_press(XKeyEvent *e)
     }
     /* 電源ボタンも、メニューやドラッグの途中で受け付ける。logind には処理させていない */
     if (b && b->act == KEY_SUSPEND) {
-        if (!(e->keycode == released && e->time == released_at)) power_key();
+        if (!(e->keycode == released && e->time == released_at)) power_key(b->sym == XF86XK_PowerOff && !b->mods);
         return NULL;
     }
     /* 押し続けると、離したのと同じ時刻にまた押したことになる */

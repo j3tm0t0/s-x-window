@@ -179,7 +179,7 @@ void client_arrange(void);                /* 重なりをずらして並べ直�
 /* menu.c */
 long long now_ms(void);
 typedef enum {
-    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_ARRANGE,
+    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE,
     ACT_MAXIMIZE, ACT_CLOSE, ACT_WINDOW,
 } Action;
 typedef struct { char *label; Action act; char *cmd; Window win; } MenuItem;
@@ -238,7 +238,8 @@ bool keys_handles_power(void);  /* XF86PowerOff に操作を割り当ててあ�
 
 /* power.c */
 void power_init(void);
-void power_key(void);
+void power_key(bool button);
+void power_suspend(void);
 void power_reaped(pid_t pid, int status);
 void power_tini(void);
 

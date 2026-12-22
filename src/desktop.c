@@ -188,7 +188,7 @@ static void build_menus(void)
     menu_add(&menu_logo, "再起動", ACT_RESTART, NULL);
     menu_add(&menu_logo, "終了", ACT_QUIT, NULL);
 
-    menu_add(&menu_quit, "スリープ", ACT_EXEC, "exec systemctl suspend");
+    menu_add(&menu_quit, "スリープ", ACT_SUSPEND, NULL);
     menu_add(&menu_quit, "ログアウト", ACT_LOGOUT, NULL);
     menu_add(&menu_quit, "パソコンを再起動", ACT_EXEC, "exec systemctl reboot");
     menu_add(&menu_quit, "電源を切る", ACT_EXEC, "exec systemctl poweroff");

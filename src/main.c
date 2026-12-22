@@ -333,6 +333,7 @@ static void run_item(const MenuItem *it)
     case ACT_RESTART: restart(); break;
     case ACT_QUIT: desktop_quit_menu(); break;
     case ACT_LOGOUT: running = false; break;
+    case ACT_SUSPEND: power_suspend(); break;
     case ACT_ARRANGE: client_arrange(); break;
     case ACT_MAXIMIZE: if (c) client_set_maximized(c, !c->maximized); break;
     case ACT_CLOSE: if (c) client_close(c, last_time); break;

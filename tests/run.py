@@ -26,7 +26,10 @@ with open(ORIGINAL_CONF, "w") as f:
 FAKE_BIN = tempfile.mkdtemp()
 with open(FAKE_BIN + "/systemd-inhibit", "w") as f:
     f.write("#!/bin/sh\nexec cat\n")
-os.chmod(FAKE_BIN + "/systemd-inhibit", 0o755)
+with open(FAKE_BIN + "/systemctl", "w") as f:      # 試験の誤りで、動かしている機械をスリープさせない
+    f.write("#!/bin/sh\nexit 0\n")
+for name in ("systemd-inhibit", "systemctl"):
+    os.chmod(f"{FAKE_BIN}/{name}", 0o755)
 
 class Session:
     def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
@@ -3794,7 +3797,7 @@ def browser_item(t):
         with open(tmp + "/x-www-browser", "w") as f:
             f.write(f"#!/bin/sh\n: > {tmp}/out\n")
         os.chmod(tmp + "/x-www-browser", 0o755)
-        t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
+        t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
         t.start_wm()
         t.press_menu(22, 45, 16 * 6 + 10)
         wait(lambda: os.path.exists(tmp + "/out"), "ブラウザが起動しない")
@@ -3867,7 +3870,7 @@ def power_session(t, tmp):
         with open(f"{tmp}/{name}", "w") as f:
             f.write("#!/bin/sh\n" + body)
         os.chmod(f"{tmp}/{name}", 0o755)
-    t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
+    t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
     t.start_wm()
     wait(lambda: os.path.exists(tmp + "/pid"), "logind の電源ボタンの処理を止めない")
 
@@ -3916,10 +3919,18 @@ def power_key_in_menu(t):
     """メニューを開いている間も、電源ボタンでスリープする。キーボードをグラブされていても「終了」は選べる"""
     with tempfile.TemporaryDirectory() as tmp:
         power_session(t, tmp)
+        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.settle(0.3)
+        t.key("Return")                                 # スリープ
+        wait(lambda: os.path.exists(tmp + "/log"), "メニューからスリープしない")
+        volume_key(t, XF86_POWER)                       # 続けて押しても、重ねてスリープしない
+        t.settle(0.3)
+        eq(open(tmp + "/log").read(), "suspend\n")
+        time.sleep(2.1)
         t.click(22, 15, 3)                              # 開いたままのメニュー
         t.settle()
         volume_key(t, XF86_POWER)
-        wait(lambda: os.path.exists(tmp + "/log"), "メニューを開いている間はスリープしない")
+        wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "メニューを開いている間はスリープしない")
         t.key("Escape")
         other = display.Display(t.name)
         eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
@@ -3936,20 +3947,26 @@ def power_key_in_menu(t):
 
 @test()
 def power_key_unbound(t):
-    """電源ボタンの割り当てを外すと、logind の電源ボタンの処理を止めない"""
+    """電源ボタンの割り当てを外すと、logind の電源ボタンの処理を止めない。ほかのキーの suspend は使える"""
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
     with tempfile.TemporaryDirectory() as tmp:
         with open(f"{tmp}/systemd-inhibit", "w") as f:
             f.write(f"#!/bin/sh\n: > {tmp}/inhibit\nexec cat\n")
         os.chmod(f"{tmp}/systemd-inhibit", 0o755)
+        with open(f"{tmp}/systemctl", "w") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> {tmp}/log\n')
+        os.chmod(f"{tmp}/systemctl", 0o755)
         with open(f"{tmp}/config", "w") as f:
-            f.write("bind XF86PowerOff none\n")
-        t.wm_env = dict(t.env(), PATH=tmp + ":/usr/bin:/bin")
+            f.write("bind XF86PowerOff none\nbind Super+F12 suspend\n")
+        t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
         t.wm_args = ["-config", tmp + "/config"]
         t.start_wm()
         time.sleep(0.5)
         eq(os.path.exists(tmp + "/inhibit"), False)
+        t.key("Super_L", "F12")
+        wait(lambda: os.path.exists(tmp + "/log"), "ほかのキーに割り当てた suspend が動かない")
+        eq(open(tmp + "/log").read(), "suspend\n")
         t.wm.send_signal(signal.SIGTERM)
         t.wm.wait(10)
     t.wm_env, t.wm_args = None, []
