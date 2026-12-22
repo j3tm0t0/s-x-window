@@ -12,7 +12,7 @@ static pid_t inhibitor;
 static int keep = -1;    /* これが閉じると、止めていた分が戻る */
 static int ready = -1;   /* logind が止めるのを認めると、1 行届く */
 static bool given_up;    /* 止められなかった。何度も試さない */
-static bool no_systemd;  /* systemd-inhibit がない。logind もないので、電源ボタンをほかのキーと同じに扱う */
+static bool no_systemd;  /* systemd が動いていない。logind もないので、電源ボタンをほかのキーと同じに扱う */
 
 static void stop(void)
 {
@@ -25,6 +25,7 @@ static void stop(void)
 /* 電源ボタンを受け取れるなら、logind の電源ボタンの処理を止める。受け取れなくなったら戻す */
 void power_update(void)
 {
+    no_systemd = access("/run/systemd/system", F_OK) != 0;
     if (!keys_handles_power()) {
         stop();
         return;
@@ -97,9 +98,8 @@ void power_reaped(pid_t pid, int status)
     if (!inhibitor || pid != inhibitor) return;
     stop();
     given_up = true;
-    /* systemd が動いていなければ、logind もないので黙る。電源ボタンはほかのキーと同じに扱う。
-       systemd が動いていれば、止められなかっただけなので、電源ボタンは logind に任せる */
-    no_systemd = access("/run/systemd/system", F_OK) != 0;
+    /* systemd が動いていなければ (power_update で調べてある)、logind もないので黙る。電源ボタンはほかのキーと
+       同じに扱う。systemd が動いていれば、止められなかっただけなので、電源ボタンは logind に任せる */
     if (!no_systemd)
         fprintf(stderr, "s-x-window: 電源ボタンを logind から引き取れなかった。電源ボタンは logind が処理する\n");
 }
@@ -116,6 +116,12 @@ static long long asked_gap;   /* そのときの CLOCK_BOOTTIME と CLOCK_MONOTO
 
 void power_suspend(void)
 {
+    /* 押し続けたキーで、続けて指示しない。グラブを放すので、オートリピートを離したことが届かず、
+       リピートと見分けられないことがある */
+    if (asked >= 0) {
+        long long now = clock_ms(CLOCK_MONOTONIC);
+        if (clock_ms(CLOCK_BOOTTIME) - now - asked_gap <= 100 && now - asked < 2000) return;
+    }
     /* 画面ロックのプログラムがスリープの前に入力をグラブできるよう、メニューとドラッグをやめてグラブを放す */
     keys_end_switch();
     menu_close();

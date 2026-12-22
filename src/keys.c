@@ -110,10 +110,10 @@ void keys_grab(void)
         if (m->modifiermap[i] == nl) numlock = 1u << (i / m->max_keypermod);
     if (m) XFreeModifiermap(m);
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
-    power_grabbed = false;
+    KeyCode pk = XKeysymToKeycode(dpy, XF86XK_PowerOff);
     for (int i = 0; i < nbind; i++) {
         KeyCode k = XKeysymToKeycode(dpy, bind[i].sym);
-        if (!k || bind[i].act == KEY_NONE || lookup(bind[i].mods, k) != i) continue;
+        if (!k || k == pk || bind[i].act == KEY_NONE || lookup(bind[i].mods, k) != i) continue;
         trap_errors();
         /* NumLock と CapsLock がどの状態でも届くようにする */
         XGrabKey(dpy, k, bind[i].mods, root, False, GrabModeAsync, GrabModeAsync);
@@ -122,25 +122,22 @@ void keys_grab(void)
             XGrabKey(dpy, k, bind[i].mods | numlock, root, False, GrabModeAsync, GrabModeAsync);
             XGrabKey(dpy, k, bind[i].mods | numlock | LockMask, root, False, GrabModeAsync, GrabModeAsync);
         }
-        bool failed = untrap_errors();  /* ほかのプログラムが使っているキーは、そちらに譲る */
-        if (!failed && !bind[i].mods && bind[i].sym == XF86XK_PowerOff) power_grabbed = true;
+        untrap_errors();  /* ほかのプログラムが使っているキーは、そちらに譲る */
     }
-    /* 電源ボタンは、修飾キーを押したままでも受け取る (logind の処理を止めているので、届かないと何も起きない)。
-       AnyModifier は 1 つでも競合すると全体が失敗するので、組み合わせごとにグラブし、ほかのプログラムが
-       グラブしている組み合わせだけを譲る */
-    KeyCode pk = XKeysymToKeycode(dpy, XF86XK_PowerOff);
-    static const unsigned int each[] = {ShiftMask, ControlMask, Mod1Mask, Mod4Mask};
-    for (unsigned int set = 1; power_grabbed && pk && set < 16; set++) {
-        unsigned int mods = 0;
-        for (int j = 0; j < 4; j++)
-            if (set & 1u << j) mods |= each[j];
-        if (lookup(mods, pk) >= 0) continue;  /* 割り当ててあれば、上でグラブしている */
-        unsigned int locks[] = {0, LockMask, numlock, numlock | LockMask};
-        for (int j = 0; j < (numlock ? 4 : 2); j++) {
-            trap_errors();
-            XGrabKey(dpy, pk, mods | locks[j], root, False, GrabModeAsync, GrabModeAsync);
-            untrap_errors();
-        }
+    /* 電源ボタンは、修飾キー (NumLock、CapsLock、AltGr なども) を押したままでも受け取る。logind の処理を
+       止めているので、届かないと何も起きない。AnyModifier は 1 つでも競合すると全体が失敗するので、
+       組み合わせごとにグラブし、ほかのプログラムがグラブしている組み合わせだけを譲る。
+       修飾付きの割り当てがない組み合わせは、修飾なしの割り当てを使う。none の組み合わせはグラブしない */
+    power_grabbed = false;
+    int plain = pk ? lookup(0, pk) : -1;
+    for (unsigned int m = 0; pk && m < 256; m++) {
+        int i = lookup(m & MODS, pk);
+        if (i < 0) i = plain;
+        if (i < 0 || bind[i].act == KEY_NONE) continue;
+        trap_errors();
+        XGrabKey(dpy, pk, m, root, False, GrabModeAsync, GrabModeAsync);
+        bool failed = untrap_errors();
+        if (!m && !failed) power_grabbed = true;  /* 修飾なしを受け取れれば、logind の処理を止める */
     }
     power_update();  /* 電源ボタンを受け取れるときだけ、logind の処理を止める */
 }

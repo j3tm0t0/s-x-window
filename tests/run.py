@@ -4017,9 +4017,10 @@ def power_key_while_switching(t):
 
 @test()
 def power_key_partly_taken(t):
-    """ほかのプログラムが Ctrl+電源ボタンをグラブしていても、Shift+電源ボタンでスリープする"""
+    """ほかのプログラムが Ctrl+電源ボタンと NumLock+電源ボタンをグラブしていても、Shift+電源ボタンと電源ボタンでスリープする"""
     other = display.Display(t.name)
-    other.screen().root.grab_key(other.keysym_to_keycode(XF86_POWER), X.ControlMask, False, X.GrabModeAsync, X.GrabModeAsync)
+    for mods in (X.ControlMask, X.Mod2Mask):            # Ctrl と NumLock の組み合わせを取られている
+        other.screen().root.grab_key(other.keysym_to_keycode(XF86_POWER), mods, False, X.GrabModeAsync, X.GrabModeAsync)
     other.sync()
     with tempfile.TemporaryDirectory() as tmp:
         power_session(t, tmp)
@@ -4029,6 +4030,9 @@ def power_key_partly_taken(t):
         xtest.fake_input(t.d, X.KeyRelease, shift)
         t.d.sync()
         wait(lambda: os.path.exists(tmp + "/log"), "Shift+電源ボタンでスリープしない")
+        time.sleep(2.1)
+        volume_key(t, XF86_POWER)                       # 修飾なしも受け取り、logind の処理を止めている
+        wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "電源ボタンでスリープしない")
         t.wm.send_signal(signal.SIGTERM)
         t.wm.wait(10)
     other.close()
