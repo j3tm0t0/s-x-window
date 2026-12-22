@@ -241,6 +241,8 @@ void power_update(void);
 void power_key(void);
 void power_suspend(void);
 bool power_inhibited(void);  /* logind の電源ボタンの処理を止めている */
+bool power_defers(void);     /* 電源ボタンは logind に任せる */
+void keys_end_switch(void);
 void power_reaped(pid_t pid, int status);
 void power_tini(void);
 

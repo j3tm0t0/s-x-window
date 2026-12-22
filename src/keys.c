@@ -140,6 +140,12 @@ static Menu windows;             /* 切り替えるウィンドウの一覧 */
 static bool switching;
 static unsigned int switch_mods; /* 離したら決まる修飾キー */
 
+/* スリープする前に、切り替えの途中なら取りやめる */
+void keys_end_switch(void)
+{
+    switching = false;
+}
+
 static void run_switch(const MenuItem *it)
 {
     switching = false;
@@ -212,7 +218,8 @@ const MenuItem *keys_press(XKeyEvent *e)
     KeySym k = XLookupKeysym(e, 0);
     const Bind *b = find(e);
     /* logind の処理を止められていない間の電源ボタンは、logind に任せる。何を割り当てていても重ねて処理しない */
-    if (b && !b->mods && b->sym == XF86XK_PowerOff && !power_inhibited()) return NULL;
+    bool power = b && !b->mods && b->sym == XF86XK_PowerOff;
+    if (power && power_defers()) return NULL;
     /* 音量は、メニューやドラッグの途中でも変える。押し続けたときも繰り返して変える */
     if (b && (b->act == KEY_VOLUME_UP || b->act == KEY_VOLUME_DOWN || b->act == KEY_VOLUME_MUTE)) {
         if (b->act == KEY_VOLUME_MUTE && e->keycode == released && e->time == released_at) return NULL;
@@ -221,7 +228,7 @@ const MenuItem *keys_press(XKeyEvent *e)
     }
     /* 電源ボタンも、メニューやドラッグの途中で受け付ける。logind には処理させていない */
     if (b && b->act == KEY_SUSPEND) {
-        if (!(e->keycode == released && e->time == released_at)) power_key();
+        if (!(e->keycode == released && e->time == released_at)) power ? power_key() : power_suspend();
         return NULL;
     }
     /* 押し続けると、離したのと同じ時刻にまた押したことになる */

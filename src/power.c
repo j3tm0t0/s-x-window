@@ -13,6 +13,7 @@ static pid_t inhibitor;
 static int keep = -1;    /* これが閉じると、止めていた分が戻る */
 static int ready = -1;   /* logind が止めるのを認めると、1 行届く */
 static bool given_up;    /* 止められなかった。何度も試さない */
+static bool no_systemd;  /* systemd-inhibit がない。logind もないので、電源ボタンをほかのキーと同じに扱う */
 
 static void stop(void)
 {
@@ -84,12 +85,19 @@ bool power_inhibited(void)
     return true;
 }
 
+/* 電源ボタンを logind に任せるので、s-x-window では何もしない */
+bool power_defers(void)
+{
+    return !no_systemd && !power_inhibited();
+}
+
 /* 止めているプロセスが終わったら、logind の処理に戻っている */
 void power_reaped(pid_t pid, int status)
 {
     if (!inhibitor || pid != inhibitor) return;
     stop();
     given_up = true;
+    no_systemd = WIFEXITED(status) && WEXITSTATUS(status) == 127;
     /* 127 は systemd-inhibit がない (systemd のない環境)。そのときは logind もないので黙る */
     if (!(WIFEXITED(status) && WEXITSTATUS(status) == 127))
         fprintf(stderr, "s-x-window: 電源ボタンを logind から引き取れなかった。電源ボタンは logind が処理する\n");
@@ -107,12 +115,17 @@ static long long asked_gap;   /* そのときの CLOCK_BOOTTIME と CLOCK_MONOTO
 
 void power_suspend(void)
 {
+    /* 画面ロックのプログラムがスリープの前に入力をグラブできるよう、メニューとドラッグをやめてグラブを放す */
+    keys_end_switch();
+    menu_close();
+    drag_cancel();
+    XSync(dpy, False);
     asked = clock_ms(CLOCK_MONOTONIC);
     asked_gap = clock_ms(CLOCK_BOOTTIME) - asked;
     spawn("exec systemctl suspend");
 }
 
-/* 操作 suspend を割り当てたキーが押された。電源ボタンで logind の処理を止められていないときは、呼ばれない */
+/* 電源ボタンが押された。logind の処理を止められていないときは、呼ばれない */
 void power_key(void)
 {
     if (asked >= 0) {

@@ -3943,8 +3943,9 @@ def power_key_in_menu(t):
         t.settle()
         volume_key(t, XF86_POWER)
         wait(lambda: open(tmp + "/log").read() == "suspend\nsuspend\n", "メニューを開いている間はスリープしない")
-        t.key("Escape")
-        other = display.Display(t.name)
+        other = display.Display(t.name)                 # スリープの前にメニューを閉じ、画面ロックがグラブできるようにする
+        eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
+        other.ungrab_keyboard(X.CurrentTime)
         eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
         other.sync()
         t.press_menu(22, 15, 16 * 4 + 10)               # 終了
@@ -4004,6 +4005,8 @@ def power_key_taken(t):
         t.start_wm()
         time.sleep(0.5)
         eq(os.path.exists(tmp + "/inhibit"), False)
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
     other.close()
     power_end(t)
 
