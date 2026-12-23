@@ -116,37 +116,85 @@ static void quote(FILE *f, const char *s)
     fputc('\'', f);
 }
 
-/* pid のプロセスの引数を arg に読む。大きさを返す。読めないか、改行が入っていれば 0 */
-static size_t arguments(long pid, char *arg, size_t size)
+/* /proc/PID/file のリンク先。読めなければ空で、false を返す */
+static bool link_of(long pid, const char *file, char *s, size_t size)
 {
     char p[64];
-    snprintf(p, sizeof p, "/proc/%ld/cmdline", pid);
-    FILE *f = fopen(p, "re");
-    size_t n = f ? fread(arg, 1, size - 1, f) : 0;
-    if (f) fclose(f);
-    arg[n] = 0;
-    return n < size - 1 && !memchr(arg, '\n', n) ? n : 0;
+    snprintf(p, sizeof p, "/proc/%ld/%s", pid, file);
+    ssize_t n = readlink(p, s, size - 1);
+    s[n > 0 ? n : 0] = 0;
+    return n > 0 && n < (ssize_t)size - 1;
 }
 
-/* 引数に相対パスがあってもよいように、同じディレクトリで実行する。なくなっていれば、別のファイルを使わないように、実行しない */
-static void same_directory(FILE *out, long pid)
+/* /proc/PID/file の中身。大きさを返す。読めないか、入りきらなければ 0 */
+static size_t contents(long pid, const char *file, char *s, size_t size)
 {
-    char p[64], cwd[4096];
-    snprintf(p, sizeof p, "/proc/%ld/cwd", pid);
-    ssize_t l = readlink(p, cwd, sizeof cwd - 1);
-    if (l <= 0 || l >= (ssize_t)sizeof cwd - 1 || memchr(cwd, '\n', l)) return;
-    cwd[l] = 0;
+    char p[64];
+    snprintf(p, sizeof p, "/proc/%ld/%s", pid, file);
+    FILE *f = fopen(p, "re");
+    size_t n = f ? fread(s, 1, size - 1, f) : 0;
+    if (f) fclose(f);
+    if (n == size - 1) n = 0;
+    s[n] = 0;
+    return n;
+}
+
+/* s の sep で区切った行のうち、key で始まるものの残りを name に入れる。コマンドに書けない名前なら false */
+static bool package(const char *s, size_t n, char sep, const char *key, char *name, size_t size)
+{
+    const char *end = s + n;
+    for (const char *p = s, *q; p < end; p = q + 1) {
+        q = memchr(p, sep, end - p);
+        if (!q) q = end;
+        size_t k = strlen(key), l = q - p;
+        if (l <= k || strncmp(p, key, k)) continue;
+        if (l - k >= size) return false;
+        memcpy(name, p + k, l - k);
+        name[l - k] = 0;
+        return *name != '-' && strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == l - k;
+    }
+    return false;
+}
+
+/* snap と flatpak のアプリは、cmdline のとおりに実行すると、隔離されずに動くか、見つからない。それぞれの
+   コマンドで開く。どちらかなら true。書けなければ、何も書かない */
+static bool packaged(FILE *out, long pid)
+{
+    static char s[1 << 18];
+    char own[128], other[128], exe[4096], name[256];
+    link_of(pid, "exe", exe, sizeof exe);
+    bool apart = !link_of(getpid(), "ns/mnt", own, sizeof own) || !link_of(pid, "ns/mnt", other, sizeof other) ||
+                 strcmp(own, other);
+    if (!apart && strncmp(exe, "/snap/", 6)) return false;
+    size_t n = contents(pid, "environ", s, sizeof s);
+    if (package(s, n, 0, "SNAP_INSTANCE_NAME=", name, sizeof name)) {
+        fprintf(out, "exec snap run %s", name);
+        return true;
+    }
+    n = contents(pid, "root/.flatpak-info", s, sizeof s);
+    if (package(s, n, '\n', "name=", name, sizeof name)) fprintf(out, "exec flatpak run %s", name);
+    return true;
+}
+
+/* 引数に相対パスがあってもよいように、同じディレクトリで実行する。分からないか、なくなっていれば、別のファイルを
+   使わないように、実行しない */
+static bool same_directory(FILE *out, long pid)
+{
+    char cwd[4096];
+    if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
     fputs("cd ", out);
     quote(out, cwd);
     fputs(" 2>/dev/null && ", out);
+    return true;
 }
 
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
 static bool command_of(FILE *out, long pid, bool *each)
 {
     char arg[65536];
-    size_t n = arguments(pid, arg, sizeof arg);
-    if (!n) return false;
+    if (packaged(out, pid)) return ftell(out) > 0;
+    size_t n = contents(pid, "cmdline", arg, sizeof arg);
+    if (!n || memchr(arg, '\n', n)) return false;
     /* gnome-terminal のウィンドウは、D-Bus から起動されるサーバーが開いている */
     const char *base = strrchr(arg, '/');
     if (!strcmp(base ? base + 1 : arg, "gnome-terminal-server")) {
@@ -154,9 +202,13 @@ static bool command_of(FILE *out, long pid, bool *each)
         *each = true;
         return true;
     }
-    same_directory(out, pid);
+    if (!same_directory(out, pid)) return false;
     fputs("exec", out);
     for (char *a = arg; a < arg + n; a += strlen(a) + 1) {
+        if (!strcmp(a, "--gapplication-service")) {  /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない */
+            *each = true;
+            continue;
+        }
         fputc(' ', out);
         quote(out, a);
     }
@@ -167,18 +219,26 @@ static bool command_of(FILE *out, long pid, bool *each)
 static bool own_command(FILE *out, long pid)
 {
     char arg[65536];
-    size_t n = arguments(pid, arg, sizeof arg);
+    size_t n = contents(pid, "cmdline", arg, sizeof arg);
     char *a = arg;
+    if (memchr(arg, '\n', n)) return false;
     while (a < arg + n && strcmp(a, "-app") && strcmp(a, "--app")) a += strlen(a) + 1;
     if (a >= arg + n) return false;
     char *name = a + strlen(a) + 1;
-    if (name < arg + n && name + strlen(name) + 1 < arg + n) same_directory(out, pid);  /* ファイル名などが続く */
+    if (name < arg + n && name + strlen(name) + 1 < arg + n && !same_directory(out, pid)) return false;  /* ファイル名などが続く */
     fputs("exec \"$SXW_SELF\"", out);
     for (; a < arg + n; a += strlen(a) + 1) {
         fputc(' ', out);
         quote(out, a);
     }
     return true;
+}
+
+/* X-Resource 拡張で、ウィンドウのプロセスを調べられるか */
+static bool knows_pids(void)
+{
+    int major, minor;
+    return XResQueryVersion(dpy, &major, &minor) && (major > 1 || minor >= 2);
 }
 
 /* ウィンドウを開いた、本人のプロセス。このマシンで動いていなければ 0。WM_COMMAND や _NET_WM_PID はアプリが何とでも
@@ -188,8 +248,7 @@ static long pid_of(Window w)
     XResClientIdSpec spec = {.client = w, .mask = XRES_CLIENT_ID_PID_MASK};
     XResClientIdValue *v = NULL;
     long n = 0, pid = 0;
-    int major, minor;
-    if (!XResQueryVersion(dpy, &major, &minor) || (major == 1 && minor < 2)) return 0;
+    if (!knows_pids()) return 0;
     if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
     for (long i = 0; i < n; i++)
         if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
@@ -235,7 +294,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     if (!f) return;
     trap_errors();
     bool ok = XGetClassHint(dpy, c->win, &ch) && ch.res_name && ch.res_class &&
-              !strpbrk(ch.res_name, "\t\n") && !strpbrk(ch.res_class, "\t\n") && 
+              !strpbrk(ch.res_name, "\t\n") && !strpbrk(ch.res_class, "\t\n") &&
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
@@ -249,6 +308,10 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 
 bool session_save(void)
 {
+    if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
+        fputs("s-x-window: X サーバーに X-Resource 拡張がないので、画面を登録できない\n", stderr);
+        return false;
+    }
     int n = 0, npids = 0;
     for (Client *c = clients; c; c = c->next) n++;
     const Client **list = malloc((n + 1) * sizeof *list);
@@ -281,19 +344,22 @@ bool session_save(void)
     return ok;
 }
 
-/* w のプロセスが、この s-x-window と同じ実行ファイルなら、その番号。違えば 0 */
+/* w のプロセスが、この s-x-window と同じ実行ファイルで、SESSION_SIGNAL を受け取れるなら、その番号。違えば 0 */
 static long same_program(Window w)
 {
-    char p[64], own[4096], other[4096];
+    char own[4096], other[4096], status[8192];
     long pid = pid_of(w);
-    snprintf(p, sizeof p, "/proc/%ld/exe", pid);
-    ssize_t n = readlink("/proc/self/exe", own, sizeof own), m = pid ? readlink(p, other, sizeof other) : -1;
+    if (!pid || !link_of(getpid(), "exe", own, sizeof own) || !link_of(pid, "exe", other, sizeof other)) return 0;
     /* 動いている間に更新されると、後ろに " (deleted)" が付く */
-    const char gone[] = " (deleted)";
-    const ssize_t l = sizeof gone - 1;
-    if (n > l && !memcmp(own + n - l, gone, l)) n -= l;
-    if (m > l && !memcmp(other + m - l, gone, l)) m -= l;
-    return n > 0 && n == m && !memcmp(own, other, n) ? pid : 0;
+    for (char *s = own; s; s = s == own ? other : NULL) {
+        char *gone = strstr(s, " (deleted)");
+        if (gone && !gone[10]) *gone = 0;
+    }
+    if (strcmp(own, other)) return 0;
+    /* 更新する前の版が動いていると、受け取る用意がなく、シグナルで終わってしまう */
+    contents(pid, "status", status, sizeof status);
+    const char *blocked = strstr(status, "\nSigBlk:");
+    return blocked && strtoull(blocked + 8, NULL, 16) >> (SESSION_SIGNAL - 1) & 1 ? pid : 0;
 }
 
 /* ダイアログから、ウィンドウマネージャに登録を頼む。X のメッセージはよそのアプリも送れるので、同じ利用者の
@@ -383,6 +449,17 @@ void session_exit(void)
 
 /* ---- 開き直す ---- */
 
+/* leader のプロセスを、s-x-window が spawn で実行したか */
+static bool spawned(pid_t leader)
+{
+    char s[1024];
+    if (leader <= 0 || !contents(leader, "stat", s, sizeof s)) return false;
+    const char *p = strrchr(s, ')');  /* 名前には括弧や空白も入る */
+    char state;
+    int parent;
+    return p && sscanf(p + 1, " %c %d", &state, &parent) == 2 && parent == getpid();
+}
+
 /* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
    同じ group のほかのウィンドウを開いたプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
 static bool take(Window w, Place *p)
@@ -397,6 +474,9 @@ static bool take(Window w, Place *p)
     FILE *f = open_memstream(&cmd, &len);
     bool known = f && ch.res_name && ch.res_class && write_command(f, w, &ch, pids, &npids, &group);
     if (f) fclose(f);
+    /* D-Bus から起動されるアプリなどは、実行したプロセスとは別のプロセスがウィンドウを開くので、コマンドで照らし
+       合わせる。設定ファイルの startup やメニューから開いたものは、同じコマンドでも別のもの */
+    if (spawned(leader)) known = false;
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
