@@ -106,13 +106,13 @@ static bool check(Window w, bool force)
     static bool failed;  /* 前に返事がなかった。戻ったときに読み直す */
     static long long rest;  /* 返事をしない持ち主には、間を空けて尋ねる */
     Window now = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False));
-    if (!force && now == owner && now_ms() < rest) return false;
+    if ((!force || failed) && now == owner && now_ms() < rest) return force;
     long at = 0;
     Fetched f = {0};
     FetchStatus r = now == None ? FETCH_REFUSED : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
     if (r == FETCH_OK && f.len >= sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
-    rest = r == FETCH_TIMEOUT ? now_ms() + 5000 : 0;
+    rest = 0;
     if (!force && !failed && now == owner && at == stamp && (at || now == None)) return false;
     owner = now;
     stamp = at;
@@ -128,8 +128,8 @@ static bool check(Window w, bool force)
     failed = r == FETCH_TIMEOUT;
     if (failed) {
         why = "返事がない";
-        rest = now_ms() + 5000;
     }
+    if (failed || (r == FETCH_BIG && !at)) rest = now_ms() + 5000;  /* 大きなものを、毎秒受け取り直さない */
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
         d = f.data;
         n = f.len;
