@@ -4,6 +4,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XRes.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -890,6 +891,21 @@ static bool owns(pid_t pid)
 
 /* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
    同じ group のほかのウィンドウを開いたプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
+/* spawn で実行したプロセス pid か、そこから起動したものが、まだ動いているか */
+static bool any_left(pid_t pid)
+{
+    char mark[64];
+    bool found = false;
+    snprintf(mark, sizeof mark, OPENED "=%d", (int)pid);
+    DIR *d = opendir("/proc");
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+        const pid_t p = atoi(e->d_name);
+        found = p > 0 && running(p) && (getsid(p) == pid || has_env(p, mark));
+    }
+    if (d) closedir(d);
+    return found;
+}
+
 /* 開いているウィンドウを g の登録と照らし合わせた、合い方。合うものが多く、足りないものが少ないほど大きい */
 static int likeness(int g, long pid)
 {
@@ -937,9 +953,9 @@ static bool take(Window w, Place *p)
         snprintf(mark, sizeof mark, OPENED "=%d", (int)s->pid);
         int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && (s->pid == leader || has_env(pid, mark)) ? 2
                   : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
-        /* 登録した画面のために実行したものは、それが開くのを待つ。D-Bus から起動されるものは、ほかのプロセスが開くので
-           待たない */
-        if (fit == 1 && s->group && s->pid > 0) continue;
+        /* 登録した画面のために実行したものが残っていれば、それが開くのを待つ。何も残っていなければ、前から動いている
+           プロセスに頼んで終わったのかもしれない。D-Bus から起動されるものは、ほかのプロセスが開くので待たない */
+        if (fit == 1 && s->group && s->pid > 0 && any_left(s->pid)) continue;
         if (fit > best) best = fit, found = i;
         /* 同じコマンドのプロセスがいくつもあれば、開いているウィンドウがいちばん合うものにする */
         else if (fit == 1 && best == 1 && s->group && s->group != waiting[found].group &&
