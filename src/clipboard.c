@@ -104,6 +104,7 @@ static bool check(Window w, bool force)
     static Window owner = 1;
     static long stamp;
     static bool failed;  /* 前に返事がなかった。戻ったときに読み直す */
+    static long long big[2];  /* 大きすぎたものを受け取り直すまでの間。中身と、種類の一覧 */
     static long long rest;  /* 返事をしない持ち主には、間を空けて尋ねる */
     Window now = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False));
     if ((!force || failed) && now == owner && now_ms() < rest) return force;
@@ -114,6 +115,7 @@ static bool check(Window w, bool force)
     free(f.data);
     rest = 0;
     if (!force && !failed && now == owner && at == stamp && (at || now == None)) return false;
+    if (now != owner || at != stamp) big[0] = big[1] = 0;
     owner = now;
     stamp = at;
 
@@ -122,14 +124,16 @@ static bool check(Window w, bool force)
     const char *why = mode == LIST ? "種類が分からない" : "文字列ではない";
     f = (Fetched){0};
     if (now == None) why = "何も入っていない";
+    else if (r != FETCH_TIMEOUT && now_ms() < big[mode == LIST]) r = FETCH_BIG;
     else if (r != FETCH_TIMEOUT)
         r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 65536 * sizeof(Atom), CurrentTime, &f)
                          : app_fetch_text(w, LIMIT, CurrentTime, &f);
     failed = r == FETCH_TIMEOUT;
     if (failed) {
         why = "返事がない";
+        rest = now_ms() + 5000;
     }
-    if (failed || (r == FETCH_BIG && !at)) rest = now_ms() + 5000;  /* 大きなものを、毎秒受け取り直さない */
+    if (r == FETCH_BIG && now_ms() >= big[mode == LIST]) big[mode == LIST] = now_ms() + 5000;
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
         d = f.data;
         n = f.len;
