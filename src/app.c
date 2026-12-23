@@ -199,14 +199,17 @@ char *app_paste(Window w, Time t)
     if (!await(w, SelectionNotify, &e, app_now() + 1000) || e.xselection.property == None) return NULL;
     while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
     long got = receive(w, prop, &s, &len);
+    if (got >= 0 && memchr(s, 0, len)) got = -1;  /* 途中に 0 があると、続きを見落とす */
+    if (got == -1) free(s), s = NULL;
     if (got != -2) return s;
-    long long until = app_now() + 1000;
+    long long until = app_now() + 1000, limit = app_now() + 5000;  /* 少しずつ送り続けられても、5 秒でやめる */
     while (await(w, PropertyNotify, &e, until)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
         got = receive(w, prop, &s, &len);
-        if (!got) return s;
+        if (!got && !memchr(s ? s : "", 0, len)) return s;
+        if (!got) break;
         if (got < 0 || len > PASTE_MAX) break;
-        until = app_now() + 1000;
+        until = app_now() + 1000 < limit ? app_now() + 1000 : limit;
     }
     free(s);
     return NULL;
@@ -229,7 +232,8 @@ static bool convert(Window w, Atom target, Atom prop)
     return true;
 }
 
-/* 種類とプロパティの組が並んだプロパティを渡される。できなかったものは、プロパティを None にして返す */
+/* 種類とプロパティの組が並んだプロパティを渡される。できなかったものは None にして返す。
+   ICCCM では種類のほうを None にするが、Xt のようにプロパティを見るアプリもあるので、両方とも None にする */
 static bool convert_many(Window w, Atom prop)
 {
     unsigned long n = 0;
@@ -237,7 +241,7 @@ static bool convert_many(Window w, Atom prop)
     long *p = prop != None ? get_prop(w, prop, pair, &n) : NULL;
     if (!p) return false;
     for (unsigned long i = 0; i + 1 < n; i += 2)
-        if (!convert(w, p[i], p[i + 1])) p[i + 1] = None;
+        if (!convert(w, p[i], p[i + 1])) p[i] = p[i + 1] = None;
     XChangeProperty(dpy, w, prop, pair, 32, PropModeReplace, (unsigned char *)p, n);
     XFree(p);
     return true;

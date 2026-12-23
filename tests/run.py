@@ -4052,6 +4052,11 @@ def calc_app(t):
     t.key("Control_L", "v")
     eq(calc("+1="), "8")
     t.key("Escape")
+    own_clipboard(t, b"12\0abc")
+    t.key("7")
+    t.key("Control_L", "v")
+    eq(calc("+1="), "8")
+    t.key("Escape")
     own_clipboard(t, b"information")                    # 数でない文は貼らない
     t.key("7")
     t.key("Control_L", "v")
@@ -4065,7 +4070,7 @@ def calc_app(t):
     wait(lambda: req.get_full_property(atom("A1"), X.AnyPropertyType), "MULTIPLE に応えない")
     t.settle(0.1)
     eq(bytes(req.get_full_property(atom("A1"), X.AnyPropertyType).value), b"8")
-    eq(req.get_full_property(atom("PAIRS"), X.AnyPropertyType).value[3], X.NONE)
+    eq(list(req.get_full_property(atom("PAIRS"), X.AnyPropertyType).value)[2:], [X.NONE, X.NONE])
     for kx, ky in ((66, 71), (126, 111), (66, 71), (106, 51), (126, 131)):     # 7 + 7 ± =
         t.click(x + kx, y + ky)
     eq(calc(""), "0")
