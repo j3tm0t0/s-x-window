@@ -4674,9 +4674,9 @@ time.sleep(100 if count else 0)
                     t.d.sync()
             except error.BadWindow:                     # 1 つ目と一緒に消えた
                 pass
-        t.settle(0.3)
+        t.run(tmp + "/svc", "--gapplication-service")   # s-x-window より前に開いたので、名前で見分ける
+        t.settle(1.5)
         t.start_wm()
-        t.run(tmp + "/svc", "--gapplication-service")
         wait(lambda: len(client_list(t)) == 2, "開かない")
         stop_wm(t)
         eq(saved_screen(tmp), [])
@@ -4711,6 +4711,42 @@ def session_startup_setsid(t):
         eq([r[1] for r in saved_screen(tmp)], ["xterm"])
     for text in ("startup setsid -f xclock\n", "startup sh '@/launch.sh'\n"):
         with_config(text, body, files={"launch.sh": "setsid xclock &\n"})
+
+
+@test()
+def session_startup_dbus(t):
+    """startup のランチャーを通して D-Bus から起動されたアプリも登録しない"""
+    code = """#!/usr/bin/env python3
+import os, sys, time
+from Xlib import X, display
+while not os.path.exists(os.path.dirname(os.path.abspath(__file__)) + "/go"):
+    time.sleep(0.1)
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("svc", "Svc")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    def body(u, tmp):
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        stop_wm(u)
+        os.remove(tmp + "/go")
+        u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+        u.procs.append(subprocess.Popen([sys.executable, tmp + "/svc", "--gapplication-service"], env=u.env(),
+                                        stderr=subprocess.DEVNULL))
+        u.start_wm()
+        wait(lambda: len(client_list(u)) == 1, "開かない")
+        u.settle(0.3)
+        stop_wm(u)
+        eq(saved_screen(tmp), [])
+        u.start_wm()                                    # 起動し直しても覚えている
+        u.settle(0.5)
+        stop_wm(u)
+        eq(saved_screen(tmp), [])
+    with_config("startup touch '@/go'\n", body, files={"svc": code})
 
 
 @test()

@@ -405,12 +405,19 @@ static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, i
 static pid_t *startup;
 static int nstartup;
 
+/* D-Bus から起動されるアプリは、startup の gtk-launch などから開いても、startup のプロセスの子にならない。始めてから
+   しばらくの間に開いたものは、startup から開いたことにする。再起動しても分かるように、ウィンドウに付けておく */
+#define STARTUP_FOR 30000
+#define STARTUP_MARK "_SXW_FROM_STARTUP"
+static long long startup_until;
+
 void session_startup(pid_t pid)
 {
     pid_t *p = pid > 0 ? realloc(startup, (nstartup + 1) * sizeof *p) : NULL;
     if (!p) return;
     startup = p;
     startup[nstartup++] = pid;
+    startup_until = now_ms() + STARTUP_FOR;
 }
 
 void session_carry(bool out)
@@ -462,6 +469,9 @@ static bool from_startup(Window w)
     /* setsid などでセッションを分けたものは、環境変数で見分ける。startup の端末から自分で開いたものにも引き継がれるが、
        それには制御端末がある */
     if (pid && has_env(pid, SESSION_FROM "=1") && !has_terminal(pid)) return true;
+    unsigned long n;
+    long *mark = get_prop(w, XInternAtom(dpy, STARTUP_MARK, False), XA_CARDINAL, &n);
+    if (mark) return XFree(mark), true;
     const pid_t leader = pid ? getsid(pid) : -1;  /* spawn は、コマンドごとにセッションを分ける */
     for (int i = 0; leader > 0 && i < nstartup; i++)
         if (startup[i] == leader) return true;
@@ -814,7 +824,29 @@ void session_restore(void)
     give_up = now_ms() + WAIT_FOR;
 }
 
+/* D-Bus から起動されたアプリか */
+static bool by_dbus(Window w)
+{
+    XClassHint ch = {0};
+    char *cmd = NULL;
+    size_t len = 0;
+    int npids = 0, group = -1;
+    long pids[1];
+    FILE *f = open_memstream(&cmd, &len);
+    const bool ok = f && XGetClassHint(dpy, w, &ch) && ch.res_name && ch.res_class && write_command(f, w, &ch, pids, &npids, &group);
+    if (f) fclose(f);
+    free(cmd);
+    if (ch.res_name) XFree(ch.res_name);
+    if (ch.res_class) XFree(ch.res_class);
+    return ok && !group;
+}
+
 bool session_claim(Window w, Place *p)
 {
-    return still_opening() && take(w, p);  /* 後から自分で開いたものまで動かさない */
+    if (still_opening() && take(w, p)) return true;  /* 後から自分で開いたものまで動かさない */
+    if (now_ms() < startup_until && by_dbus(w)) {
+        const long one = 1;
+        XChangeProperty(dpy, w, XInternAtom(dpy, STARTUP_MARK, False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&one, 1);
+    }
+    return false;
 }
