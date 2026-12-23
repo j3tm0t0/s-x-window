@@ -23,7 +23,7 @@ jobs:
       - name: Install packages
         run: |
           apt-get update -qq
-          apt-get install -y -qq build-essential pkgconf libx11-dev libxext-dev libxrandr-dev \
+          apt-get install -y -qq build-essential pkgconf libx11-dev libxext-dev libxrandr-dev libxres-dev \
             python3 python3-xlib python3-pil xvfb xterm x11-apps x11-utils x11-xserver-utils locales
       - uses: actions/checkout@v7
       - name: Build with sanitizers
@@ -41,7 +41,7 @@ jobs:
       - name: Install packages
         run: |
           apt-get update -qq
-          apt-get install -y -qq build-essential debhelper lintian libx11-dev libxext-dev libxrandr-dev pkgconf python3
+          apt-get install -y -qq build-essential debhelper lintian libx11-dev libxext-dev libxrandr-dev libxres-dev pkgconf python3
       - uses: actions/checkout@v7
       - name: Build the package
         run: |

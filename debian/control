@@ -2,7 +2,7 @@ Source: s-x-window
 Section: x11
 Priority: optional
 Maintainer: j3tm0t0 <j3tm0t0@users.noreply.github.com>
-Build-Depends: debhelper-compat (= 13), libx11-dev, libxext-dev, libxrandr-dev, pkgconf, python3
+Build-Depends: debhelper-compat (= 13), libx11-dev, libxext-dev, libxrandr-dev, libxres-dev, pkgconf, python3
 Standards-Version: 4.7.2
 Homepage: https://github.com/j3tm0t0/s-x-window
 Rules-Requires-Root: no

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
 import os
+import select
 import shlex
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -3957,6 +3957,48 @@ while True:
 
 
 @test()
+def clipboard_drains_incr(t):
+    """分けて送られてきた中身が大きすぎても、最後まで受け取る。途中でやめると、送る側が待ち続ける"""
+    code = """
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+a = d.intern_atom
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+text, left, to = a("UTF8_STRING"), -1, None
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionRequest:
+        if e.target == a("TARGETS"):
+            e.requestor.change_property(e.property, Xatom.ATOM, 32, [a("TARGETS"), text])
+        elif e.target == text and left < 0:
+            to, left = (e.requestor.id, e.property), 30
+            e.requestor.change_attributes(event_mask=X.PropertyChangeMask)
+            e.requestor.change_property(e.property, a("INCR"), 32, [30 * 65536])
+        else:
+            e.property = X.NONE
+        e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                     target=e.target, property=e.property))
+    elif e.type == X.PropertyNotify and e.state == X.PropertyDelete and to == (e.window.id, e.atom):
+        if left:
+            left -= 1
+            e.window.change_property(e.atom, text, 8, b"x" * 65536 if left else b"")
+            if not left:
+                print("sent", flush=True)
+    d.flush()
+"""
+    p = subprocess.Popen([sys.executable, "-c", code], env=t.env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+    open_app(t, "clipboard")
+    assert select.select([p.stdout], [], [], 8)[0], "最後まで受け取らない"
+    eq(p.stdout.readline(), b"sent\n")
+
+
+@test()
 def calc_app(t):
     """電卓: 計算の結果を、クリップボードに写して確かめる"""
     win = open_app(t, "calc")
@@ -4201,6 +4243,8 @@ def clipboard_app(t):
     t.key("Tab")                                        # 内容表示
     own_clipboard(t, b"\x89PNG", "image/png")
     eq(lines(), [])
+    own_clipboard(t, b"caf\xe9", "STRING")               # UTF8_STRING を渡せない持ち主
+    eq(lines(), [0])
     p = own_clipboard(t, b"abc")
     eq(lines(), [0])
     p.send_signal(signal.SIGSTOP)                       # 持ち主が返事をしなければ、そのことを出す
@@ -4223,7 +4267,7 @@ def clipboard_app(t):
     eq(lines(), [])
     win.configure(width=10, height=10)                  # 小さくしすぎない
     t.settle(0.4)
-    eq(t.frame(win)[2:], (212 * s, (110 + 41) * s))
+    eq(t.frame(win)[2:], (252 * s, (110 + 41) * s))
 
 
 def client_list(t):
@@ -4329,20 +4373,9 @@ def session_restore(t):
         x, y, _, _ = t.frame(calc)
         t.drag(x + 4, y + 100, x + 4 + 333, y + 100 + 77)
         before = {t.frame(w) for w in client_windows(t)}
-        here, made = socket.gethostname(), []
-        for name, machine in (("far", "far.example.com"), ("none", None), ("near", here), ("full", here + ".example.com")):
-            win = t.window(100, 60, name)
-            made.append(win)
-            win.set_wm_class(name, name)
-            win.change_property(t.d.intern_atom("WM_COMMAND"), Xatom.STRING, 8, b"true\0")
-            if machine:
-                win.change_property(t.d.intern_atom("WM_CLIENT_MACHINE"), Xatom.STRING, 8, machine.encode())
-        t.d.sync()
         stop_wm(t)
         rows = saved_screen(tmp)
-        eq(sorted(r[1] for r in rows), ["calc", "clipboard", "full", "near", "xclock", "xterm"])  # よそのものは登録しない
-        for win in made:
-            win.destroy()
+        eq(sorted(r[1] for r in rows), ["calc", "clipboard", "xclock", "xterm"])
         assert "'it'\\''s'" in [r[3] for r in rows if r[1] == "xterm"][0], rows
         for p in t.procs:
             p.terminate()
@@ -4364,6 +4397,137 @@ def session_restore(t):
 
 
 @test()
+def session_real_command(t):
+    """登録するのは、X サーバーが知っているプロセスのコマンド。アプリが書いた WM_COMMAND と _NET_WM_PID は使わない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # 開かないままのアプリ
+            f.write("1 2 30 40 0 7\tgone\tGone\ttrue\n")
+        state_home(t, tmp)
+        win = t.window(100, 60, "forged")
+        win.set_wm_class("forged", "Forged")
+        win.change_property(t.d.intern_atom("WM_COMMAND"), Xatom.STRING, 8, b"evil\0")
+        win.change_property(t.d.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [t.wm.pid])
+        t.d.sync()
+        stop_wm(t)
+        forged, gone = saved_screen(tmp)
+        eq(gone, ["1 2 30 40 0 -7", "gone", "Gone", "true"])     # 待っている間は残す
+        eq(forged[1:3], ["forged", "Forged"])
+        with open("/proc/self/cmdline") as f:
+            eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null;", "exec", *f.read().split("\0")[:-1]])
+
+
+@test()
+def session_same_class(t):
+    """同じ種類のウィンドウが、登録と違う順で開いても取り違えない。もう開いているものは、開かない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        def rows(*rows):
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.writelines("\t".join(r) + "\n" for r in rows)
+        def positions():
+            return sorted(t.frame(w)[:2] for w in client_windows(t))
+        cd = f"cd {shlex.quote(os.getcwd())} 2>/dev/null; ".replace("cd /", "cd '/", 1).replace(" 2>", "' 2>", 1)
+        late = "sleep 1.5; exec xclock -geometry 60x60"
+        rows(("50 60 100 100 0 0", "xclock", "XClock", late), ("300 200 120 120 0 0", "xclock", "XClock", "exec xclock"))
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        eq(positions(), [(300, 200)])
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        eq(positions(), [(50, 60), (300, 200)])
+        t.wm.kill()                                     # 異常終了。ウィンドウは残る
+        t.wm.wait()
+        t.settle(0.3)
+        rows(("50 60 100 100 0 0", "xclock", "XClock", cd + "exec 'xclock' '-geometry' '60x60'"),
+             ("300 200 120 120 0 0", "xclock", "XClock", cd + "exec 'xclock'"),
+             ("400 50 145 149 0 0", "calc", "S-x-window", 'exec "$SXW_SELF" -app calc'))
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 3, "開かない")
+        t.settle(0.8)
+        eq((len(client_list(t)), t.frame(app_window(t, "calc"))[:2]), (3, (400, 50)))
+
+
+@test()
+def session_two_windows_each(t):
+    """2 つのウィンドウを開くプロセスが 2 つあり、登録と違う順で開いても、位置を取り違えない。プロセスの中の順も問わない"""
+    code = """
+import sys, time
+from Xlib import X, display
+d = display.Display()
+time.sleep(float(sys.argv[1]))
+for i in (1, 0):
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class("two" + str(i), "Two")
+    w.set_wm_name(sys.argv[2] + str(i))
+    w.map()
+    d.sync()
+    time.sleep(0.2)
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/two.py", "w") as f:
+            f.write(code)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for n, (name, delay) in enumerate((("a", 1.5), ("b", 0))):
+                for i in range(2):
+                    cmd = f"cd {tmp}; exec {sys.executable} two.py {delay} {name}" if not i else ""
+                    f.write(f"{100 + 200 * i} {100 + 150 * n} 80 50 0 {n + 1}\ttwo{i}\tTwo\t{cmd}\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 4, "開かない")
+        t.settle(0.5)
+        eq({w.get_wm_name(): t.frame(w)[:2] for w in client_windows(t)},
+           {"a0": (100, 100), "a1": (300, 100), "b0": (100, 250), "b1": (300, 250)})
+        t.wm.kill()                                     # もう開いているウィンドウは、開き直さない
+        t.wm.wait()
+        t.settle(0.3)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for i in range(2):
+                cmd = f"cd '{tmp}' 2>/dev/null; exec '{sys.executable}' 'two.py' '1.5' 'a'" if not i else ""
+                f.write(f"100 100 80 50 0 1\ttwo{i}\tTwo\t{cmd}\n")
+        t.start_wm()
+        t.settle(2.5)
+        eq(len(client_list(t)), 4)
+
+
+@test()
+def session_after_failed_poweroff(t):
+    """電源を切れなかったら、その後の変化も登録する。ほかの WM と入れ替わったときは、開き直さない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("always 1\n")
+        with open(tmp + "/systemctl", "w") as f:
+            f.write(f"#!/bin/sh\necho >> {tmp}/called\nexit 1\n")
+        os.chmod(tmp + "/systemctl", 0o755)
+        state_home(t, tmp)
+        stop_wm(t)
+        t.wm_env["PATH"] = tmp + ":" + t.wm_env["PATH"]
+        t.start_wm()
+        t.press_menu(22, 15, LOGO["終了"])
+        x, y, w, h = menu_rect(t)
+        t.click(x + 30, y + 2 + 16 * 3 + 8)             # 電源を切る
+        wait(lambda: os.path.exists(tmp + "/called"), "systemctl を呼ばない")
+        t.settle(0.3)
+        open_app(t, "calc")
+        wait(lambda: len(saved_screen(tmp)) == 1, "書かない")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        app_window(t, "calc").kill_client()
+        t.d.sync()
+        t.settle(0.3)
+        old = t.wm
+        t.start_wm("-replace")
+        eq(old.wait(10), 0)
+        t.settle(1)
+        eq((client_list(t), len(saved_screen(tmp))), ([], 1))
+
+
+@test()
 def session_always(t):
     """常に記憶するときは、変わってから 2 秒後に書く。電源を切る前に登録し、その後は書かない"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -4371,7 +4535,7 @@ def session_always(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("always 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # 壊れた行は読み飛ばす
-            f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0\ta\tb\ttouch @/bad\n60 70 145 149 0\tcalc\tS-x-window\t"
+            f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0 0\ta\tb\ttouch @/bad\n60 70 145 149 0 0\tcalc\tS-x-window\t"
                     'exec "$SXW_SELF" -app calc\n'.replace("@", tmp))
         state_home(t, tmp)
         wait(lambda: app_window(t, "calc"), "開かない")

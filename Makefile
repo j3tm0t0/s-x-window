@@ -1,6 +1,6 @@
 PREFIX ?= /usr/local
 CFLAGS ?= -O2 -g
-PKGS = x11 xext xrandr
+PKGS = x11 xext xrandr xres
 CPPFLAGS += -Ibuild $(shell pkg-config --cflags $(PKGS))
 override CFLAGS += -std=gnu11 -Wall -Wextra
 LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
