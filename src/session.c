@@ -25,7 +25,8 @@ typedef struct {
     char *cmd;             /* 同じプロセスの 2 つ目からは空 */
     char *opener;          /* このウィンドウを開くコマンド。2 つ目からも、1 つ目の cmd と同じ */
     pid_t pid;             /* opener を実行したプロセス */
-    int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0 */
+    int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0。読んだときに負の番号を振る */
+    int written;           /* ファイルに書いてあった番号 */
     pid_t server;          /* group がなく、同じコマンドのほかのウィンドウをもう開いたプロセス */
     pid_t owner;           /* 同じ group のどれかをもう開いたプロセス */
 } Saved;
@@ -271,7 +272,7 @@ static bool command_of(FILE *out, long pid, bool *each)
        使わないように、実行しない */
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
     char path[4096];
-    if (!program(pid, arg, cwd, path, sizeof path)) return false;
+    if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
     /* python3 などが実行しているスクリプトは、オプションの後に入る。相対パスで見つからなければ、後でディレクトリを変えている */
     const bool runs = interpreter(arg);
     char *next = arg + strlen(arg) + 1;
@@ -404,12 +405,19 @@ static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, i
 static pid_t *startup;
 static int nstartup;
 
+/* D-Bus から起動されるアプリは、startup の gtk-launch などから開いても、startup のプロセスの子にならない。始めてから
+   しばらくの間に開いたものは、startup から開いたことにする。再起動しても分かるように、ウィンドウに付けておく */
+#define STARTUP_FOR 30000
+#define STARTUP_MARK "_SXW_FROM_STARTUP"
+static long long startup_until;
+
 void session_startup(pid_t pid)
 {
     pid_t *p = pid > 0 ? realloc(startup, (nstartup + 1) * sizeof *p) : NULL;
     if (!p) return;
     startup = p;
     startup[nstartup++] = pid;
+    startup_until = now_ms() + STARTUP_FOR;
 }
 
 void session_carry(bool out)
@@ -461,6 +469,9 @@ static bool from_startup(Window w)
     /* setsid などでセッションを分けたものは、環境変数で見分ける。startup の端末から自分で開いたものにも引き継がれるが、
        それには制御端末がある */
     if (pid && has_env(pid, SESSION_FROM "=1") && !has_terminal(pid)) return true;
+    unsigned long n;
+    long *mark = get_prop(w, XInternAtom(dpy, STARTUP_MARK, False), XA_CARDINAL, &n);
+    if (mark) return XFree(mark), true;
     const pid_t leader = pid ? getsid(pid) : -1;  /* spawn は、コマンドごとにセッションを分ける */
     for (int i = 0; leader > 0 && i < nstartup; i++)
         if (startup[i] == leader) return true;
@@ -574,13 +585,13 @@ bool session_save(void)
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
             /* 同じプロセスのほかのウィンドウを登録していれば、コマンドはそちらに書いてある。番号は、どのプロセスも
-               まだ開いていなければ、いまのプロセスの番号と重ならないように負にする */
+               まだ開いていなければ、読んだときに振った負の番号のまま */
             const char *cmd = s->owner ? s->opener : s->cmd;
             for (int j = 0; s->owner && j < npids; j++)
                 if (pids[j] == s->owner) cmd = "";
             if (s->owner && *cmd) pids[npids++] = s->owner;
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, cmd);
+                    s->place.maximized, s->owner ? s->owner : s->group, s->name, s->class, cmd);
         }
     }
     bool ok = f && !fclose(f) && list && pids && write_file("screen", data, len);
@@ -729,7 +740,7 @@ static bool take(Window w, Place *p)
     if (f) fclose(f);
     /* D-Bus から起動されるアプリなどは、実行したプロセスとは別のプロセスがウィンドウを開くので、コマンドで照らし
        合わせる。設定ファイルの startup やメニューから開いたものは、同じコマンドでも別のもの */
-    if (spawned(leader) || has_env(pid, SESSION_FROM "=1")) known = false;
+    if (spawned(leader) || (has_env(pid, SESSION_FROM "=1") && !has_terminal(pid))) known = false;
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
@@ -765,6 +776,7 @@ void session_restore(void)
     if (!knows_pids()) return;  /* どれがもう開いているかも、開いたものがどれかも分からない */
     FILE *f = path(p, sizeof p, "screen", false) ? fopen(p, "re") : NULL;
     if (!f) return;
+    int last = 0;
     while ((n = getline(&line, &cap, f)) > 0) {
         Saved s = {0};
         int max = 0, at = 0;
@@ -786,8 +798,14 @@ void session_restore(void)
         s.class = strdup(class);
         s.cmd = strdup(rest);
         const char *opener = rest;
-        for (int i = 0; !*rest && s.group && i < nwaiting; i++)
-            if (waiting[i].group == s.group) opener = waiting[i].opener;
+        /* いま動いているプロセスの番号や、ほかの group と重ならないように、番号を振り直す */
+        s.written = s.group;
+        if (s.group) s.group = --last;
+        for (int i = 0; s.written && i < nwaiting; i++)
+            if (waiting[i].written == s.written) {
+                s.group = waiting[i].group;
+                if (!*rest) opener = waiting[i].opener;
+            }
         s.opener = strdup(opener);
         waiting[nwaiting++] = s;
     }
@@ -806,7 +824,29 @@ void session_restore(void)
     give_up = now_ms() + WAIT_FOR;
 }
 
+/* D-Bus から起動されたアプリか */
+static bool by_dbus(Window w)
+{
+    XClassHint ch = {0};
+    char *cmd = NULL;
+    size_t len = 0;
+    int npids = 0, group = -1;
+    long pids[1];
+    FILE *f = open_memstream(&cmd, &len);
+    const bool ok = f && XGetClassHint(dpy, w, &ch) && ch.res_name && ch.res_class && write_command(f, w, &ch, pids, &npids, &group);
+    if (f) fclose(f);
+    free(cmd);
+    if (ch.res_name) XFree(ch.res_name);
+    if (ch.res_class) XFree(ch.res_class);
+    return ok && !group;
+}
+
 bool session_claim(Window w, Place *p)
 {
-    return still_opening() && take(w, p);  /* 後から自分で開いたものまで動かさない */
+    if (still_opening() && take(w, p)) return true;  /* 後から自分で開いたものまで動かさない */
+    if (now_ms() < startup_until && by_dbus(w)) {
+        const long one = 1;
+        XChangeProperty(dpy, w, XInternAtom(dpy, STARTUP_MARK, False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&one, 1);
+    }
+    return false;
 }
