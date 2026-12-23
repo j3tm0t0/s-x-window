@@ -267,7 +267,7 @@ void volume_expose(Window w);
 void volume_tini(void);
 
 /* app.c */
-typedef enum { APP_DIALOG, APP_BARE } AppFrame;  /* ダイアログの枠を付ける、枠を付けない */
+typedef enum { APP_NORMAL, APP_DIALOG, APP_BARE } AppFrame;  /* ふつうの枠、ダイアログの枠、枠なし */
 int app_main(const char *name);  /* その名前のアプリがなければ -1 */
 Window app_window(const char *name, const char *title, int w, int h, AppFrame frame);
 void app_shape(Window w, const Rect *r, int n);
@@ -276,10 +276,18 @@ bool app_closed(const XEvent *e);
 void app_move(const XButtonEvent *e);
 bool app_in(const Rect *r, int px, int py);  /* px と py は画素、r は論理ドット */
 void app_button(Canvas *v, const Rect *r, const char *label, bool down);
+void app_text(Canvas *v, int x, int y, const char *s);
+Time app_time(const XEvent *e);
+void app_copy(Window w, const char *s, Time t);
+void app_paste(Window w, Time t);
+char *app_pasted(const XEvent *e);
+bool app_clipboard(const XEvent *e);
 
 /* 付属アプリ */
 int about_main(void);
+int calc_main(void);
 int clock_main(void);
+int meminfo_main(void);
 
 /* xid.c */
 int same_client(Display *d, XID a, XID b);

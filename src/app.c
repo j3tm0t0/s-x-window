@@ -4,13 +4,13 @@
 #include <X11/extensions/shape.h>
 #include <errno.h>
 #include <poll.h>
+#include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 int app_main(const char *name)
 {
     static const struct { const char *name; int (*run)(void); } app[] = {
-        {"about", about_main}, {"clock", clock_main},
+        {"about", about_main}, {"calc", calc_main}, {"clock", clock_main}, {"meminfo", meminfo_main},
     };
     for (size_t i = 0; i < sizeof app / sizeof *app; i++)
         if (!strcmp(name, app[i].name)) {
@@ -103,4 +103,87 @@ void app_button(Canvas *v, const Rect *r, const char *label, bool down)
     fill(v, r->x + 1, r->y + 1, x1 - 1, y1 - 1, D);
     int tw = text_width(label);
     text(v, r->x + (r->w - tw) / 2, r->y + (r->h - 11) / 2, tw, label, W);
+}
+
+/* 右下に明るい影の付いた文字 */
+void app_text(Canvas *v, int x, int y, const char *s)
+{
+    int w = text_width(s);
+    text(v, x + 1, y + 1, w, s, W);
+    text(v, x, y, w, s, K);
+}
+
+/* 操作のイベントの時刻。選択範囲の持ち主になるときと、受け取るときに使う */
+Time app_time(const XEvent *e)
+{
+    return e->type == KeyPress || e->type == KeyRelease ? e->xkey.time
+           : e->type == ButtonPress || e->type == ButtonRelease ? e->xbutton.time : CurrentTime;
+}
+
+static char *copied;  /* クリップボードに置いている文字列 */
+static Time copied_at;
+
+void app_copy(Window w, const char *s, Time t)
+{
+    char *p = strdup(s);
+    if (!p) return;
+    free(copied);
+    copied = p;
+    copied_at = t;
+    XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), w, t);
+}
+
+/* クリップボードの中身を求める。届くと SelectionNotify になるので、app_pasted で受け取る */
+void app_paste(Window w, Time t)
+{
+    XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), UTF8_STRING, XInternAtom(dpy, "_SXW_PASTE", False), w, t);
+}
+
+/* 届いた文字列。使い終わったら free する。文字列でなければ NULL */
+char *app_pasted(const XEvent *e)
+{
+    Atom type;
+    int fmt;
+    unsigned long n, rest;
+    unsigned char *p = NULL;
+    char *s = NULL;
+    if (e->xselection.property == None) return NULL;
+    /* 大きくて分けて送られるもの (INCR) は受け取らない */
+    if (XGetWindowProperty(dpy, e->xselection.requestor, e->xselection.property, 0, 1 << 20, True, AnyPropertyType, &type,
+                           &fmt, &n, &rest, &p) == Success && p && fmt == 8 && type == UTF8_STRING)
+        s = strndup((char *)p, n);
+    if (p) XFree(p);
+    return s;
+}
+
+/* クリップボードの持ち主としての仕事。そのイベントなら true */
+bool app_clipboard(const XEvent *e)
+{
+    if (e->type == SelectionClear) {
+        free(copied);
+        copied = NULL;
+        return true;
+    }
+    if (e->type != SelectionRequest) return false;
+    const XSelectionRequestEvent *q = &e->xselectionrequest;
+    Atom targets = XInternAtom(dpy, "TARGETS", False), stamp = XInternAtom(dpy, "TIMESTAMP", False);
+    Atom prop = q->property != None ? q->property : q->target;  /* 古い書き方のアプリ */
+    XEvent r = {.xselection = {.type = SelectionNotify, .requestor = q->requestor, .selection = q->selection,
+                               .target = q->target, .property = None, .time = q->time}};
+    trap_errors();  /* 求めた側のウィンドウは、もうないかもしれない */
+    if (copied && q->target == targets) {
+        Atom list[] = {targets, stamp, UTF8_STRING};
+        XChangeProperty(dpy, q->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)list, 3);
+        r.xselection.property = prop;
+    } else if (copied && q->target == stamp) {
+        long at = copied_at;
+        XChangeProperty(dpy, q->requestor, prop, XA_INTEGER, 32, PropModeReplace, (unsigned char *)&at, 1);
+        r.xselection.property = prop;
+    } else if (copied && q->target == UTF8_STRING) {
+        XChangeProperty(dpy, q->requestor, prop, UTF8_STRING, 8, PropModeReplace, (unsigned char *)copied, strlen(copied));
+        r.xselection.property = prop;
+    }
+    XSendEvent(dpy, q->requestor, False, NoEventMask, &r);
+    untrap_errors();
+    return true;
 }
