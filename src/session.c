@@ -188,6 +188,8 @@ static bool packaged(FILE *out, long pid)
     size_t n = contents(pid, "attr/current", s, sizeof s);
     char *mode = memchr(s, ' ', n);
     if (package(s, mode ? (size_t)(mode - s) : n, '\n', "snap.", name, sizeof name) && strchr(name, '.')) {
+        char *dot = strchr(name, '.');  /* 「snap.firefox.firefox」は、「firefox」で起動する */
+        if ((size_t)(dot - name) == strlen(dot + 1) && !strncmp(name, dot + 1, dot - name)) *dot = 0;
         fprintf(out, "exec snap run %s", name);
         return true;
     }
@@ -403,7 +405,7 @@ static bool safe_argument(const char *cwd, const char *v, bool script)
     if (!*v || strstr(v, "://")) return true;
     if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
     const bool there = !stat(at, &st), link = !there && !lstat(at, &st);
-    const bool runs = there ? S_ISREG(st.st_mode) && (script || !access(at, X_OK)) : script || link || strchr(v, '/');
+    const bool runs = there ? script || (S_ISREG(st.st_mode) && !access(at, X_OK)) : script || link || strchr(v, '/');
     return !runs || safe_to_run(cwd, v);
 }
 
@@ -433,6 +435,8 @@ static bool command_of(FILE *out, long pid, bool *each)
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n') || stat(link, &own) || stat(cwd, &st) ||
         st.st_dev != own.st_dev || st.st_ino != own.st_ino)  /* 消えたものは「名前 (deleted)」になる */
         return false;
+    /* 作業ディレクトリにあるものを、引数に書かずに読み込むアプリもある (python3 -m app など) */
+    if (!safe_to_run(cwd, ".")) return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
     char *second = arg + strlen(arg) + 1, exe[4096];
@@ -450,7 +454,7 @@ static bool command_of(FILE *out, long pid, bool *each)
     }
     if (here && !never_moved(pid, &own)) return false;
     /* プログラム、スクリプト、引数にある実行ファイル (xterm -e ./script など) */
-    if (!safe_to_run(cwd, path) || (runs_script && here && !safe_to_run(cwd, "."))) return false;
+    if (!safe_to_run(cwd, path)) return false;
     if (body != arg && found_at(cwd, body) && !safe_to_run(cwd, body)) return false;
     bool script = false;
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
