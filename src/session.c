@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -299,9 +300,17 @@ static bool own_command(FILE *out, long pid)
     return true;
 }
 
-/* X-Resource 拡張で、ウィンドウのプロセスを調べられるか */
+/* X-Resource 拡張で、ウィンドウのプロセスを調べられるか。X サーバーがほかのコンピュータやコンテナで動いていると、
+   番号は、ここの別のプロセスのものになってしまう */
 static bool knows_pids(void)
 {
+    struct ucred peer = {0};
+    struct sockaddr_storage at = {0};
+    socklen_t n = sizeof at, m = sizeof peer;
+    const int fd = ConnectionNumber(dpy);
+    if (getpeername(fd, (struct sockaddr *)&at, &n) || at.ss_family != AF_UNIX ||
+        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &m) || peer.pid <= 0)
+        return false;
     int major, minor;
     return XResQueryVersion(dpy, &major, &minor) && (major > 1 || minor >= 2);
 }
@@ -441,17 +450,27 @@ static bool named_in_startup(const char *cmd)
     if (!l || l >= sizeof word) return false;
     memcpy(word, p, l);
     word[l] = 0;
-    for (int i = 0; i < conf.startup.n; i++)
+    for (int i = 0; i < conf.startup.n; i++) {
+        bool program = true;  /* 次の語が、引数ではなくプログラム */
         for (const char *s = conf.startup.item[i].cmd; *s;) {
             char w[1024], real[PATH_MAX];
             const size_t n = strcspn(s, " \t'\";&|()");
-            if (n && n < sizeof w) {
+            if (program && n && n < sizeof w) {
                 memcpy(w, s, n);
                 w[n] = 0;
                 if (same_name(w, word, l) || (resolve(w, real) && same_name(real, word, l))) return true;
+                /* 後ろに書いたプログラムを実行するもの、そのオプション、変数の代入 */
+                static const char *const pass[] = {"exec", "env", "nohup", "setsid", "nice", "sh", "bash", "dash"};
+                program = *w == '-' || strchr(w, '=');
+                const char *base = strrchr(w, '/');
+                for (size_t k = 0; k < sizeof pass / sizeof *pass; k++)
+                    if (!strcmp(base ? base + 1 : w, pass[k])) program = true;
             }
-            s += n + (s[n] != 0);
+            s += n;
+            if (*s && strchr(";&|(", *s)) program = true;
+            if (*s) s++;
         }
+    }
     return false;
 }
 

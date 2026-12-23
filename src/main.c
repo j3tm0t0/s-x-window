@@ -792,6 +792,7 @@ int main(int argc, char **argv)
     XUngrabServer(dpy);
     XCloseDisplay(dpy);
     if (restarting) {
+        sigdelset(&set, SESSION_SIGNAL);  /* 登録の要求は、止めたまま次に渡す。外すと、届いたときに終わってしまう */
         sigprocmask(SIG_UNBLOCK, &set, NULL);
         setenv("SXW_RESTARTED", "1", 1);
         session_carry(true);

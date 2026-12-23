@@ -212,7 +212,7 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     long long end = now_ms() + 1000;
     do {
         if (!await(w, SelectionNotify, &e, end)) return FETCH_TIMEOUT;
-    } while (e.xselection.target != target || e.xselection.time != t ||
+    } while (e.xselection.selection != XInternAtom(dpy, "CLIPBOARD", False) || e.xselection.target != target || e.xselection.time != t ||
              (e.xselection.property != None && e.xselection.property != prop));
     if (e.xselection.property == None) return FETCH_REFUSED;
     while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
