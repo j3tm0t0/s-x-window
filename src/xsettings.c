@@ -10,6 +10,7 @@
 
 /* RESOURCE_MANAGER に書き足す行の目印。異常終了で残っていても、次に起動したときに見つけて取り除く */
 #define MARK "! s-x-window\n"
+#define MARK_NL "! s-x-window (newline)\n"  /* 元の内容が改行で終わっていなかったので、補った */
 
 static Window owner;
 
@@ -53,21 +54,45 @@ static char *read_xdefaults(void)
     return s;
 }
 
+/* 書き足した Xft.dpi の値。xrdb -merge で目印の行が消えても見分けられるように、別のプロパティにも書いておく */
+static Atom wrote_atom(void) { return XInternAtom(dpy, "_SXW_XFT_DPI", False); }
+
+static long wrote(void)
+{
+    unsigned long n;
+    long *p = get_prop(RootWindow(dpy, 0), wrote_atom(), XA_CARDINAL, &n), v = p ? *p : 0;
+    if (p) XFree(p);
+    return v;
+}
+
+static void set_wrote(long dpi)
+{
+    if (dpi) XChangeProperty(dpy, RootWindow(dpy, 0), wrote_atom(), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&dpi, 1);
+    else XDeleteProperty(dpy, RootWindow(dpy, 0), wrote_atom());
+}
+
 /* 自分で書き足したものを取り除く。取り除いたら true。ほかのプログラムが後から書き足したものは残す */
 static bool strip(char *s)
 {
-    bool found = false;
-    char *p = strstr(s, MARK);
+    const char key[] = "Xft.dpi:\t";
+    char *nl = strstr(s, MARK_NL), *p = nl ? nl : strstr(s, MARK), *end = NULL;
     if (p) {
-        char *v = p + strlen(MARK), *end = NULL;
-        const char key[] = "Xft.dpi:\t";
+        char *v = p + strlen(nl ? MARK_NL : MARK);
         long dpi = strncmp(v, key, sizeof key - 1) ? 0 : strtol(v + sizeof key - 1, &end, 10);
-        if (dpi > 0 && dpi % 96 == 0 && *end == '\n') {  /* 書き換えられていれば、利用者の指定とみなす */
-            memmove(p, end + 1, strlen(end));
-            found = true;
-        }
+        if (dpi <= 0 || dpi % 96 || *end != '\n') return false;  /* 書き換えられていれば、利用者の指定とみなす */
+        memmove(p, end + 1, strlen(end));
+        if (nl && !*p && p > s) p[-1] = 0;  /* 補った改行も取り除く */
+        return true;
     }
-    return found;
+    long mine = wrote();
+    char line[64];
+    snprintf(line, sizeof line, "%s%ld\n", key, mine);
+    if (mine <= 0) return false;
+    p = strstr(s, line);
+    while (p && p > s && p[-1] != '\n') p = strstr(p + 1, line);
+    if (!p) return false;
+    memmove(p, p + strlen(line), strlen(p + strlen(line)) + 1);
+    return true;
 }
 
 static double dpi_in(const char *s)
@@ -119,19 +144,26 @@ static void offer(bool file)
     char name[32];
     snprintf(name, sizeof name, "_XSETTINGS_S%d", screen);
     Atom sel = XInternAtom(dpy, name, False), prop = XInternAtom(dpy, "_XSETTINGS_SETTINGS", False);
-    if (scale == 1 || !conf.announce || XGetSelectionOwner(dpy, sel) != None) {
+    /* 再起動の前に倍率を知らせてあれば、1 倍でも知らせ直す。GTK は、知らせがなくなっても前の倍率のままにする */
+    const int tell = conf.announce ? scale : 1;
+    const bool again = getenv("SXW_RESTARTED") && getenv("SXW_ANNOUNCED");
+    if ((tell == 1 && !again) || XGetSelectionOwner(dpy, sel) != None) {
+        unsetenv("SXW_ANNOUNCED");
         if (stale) write_resources(s);
+        set_wrote(0);
         free(s);
         return;
     }
     /* RESOURCE_MANAGER を新しく作ると、アプリが ~/.Xdefaults を読まなくなるので、あれば何も書かない */
-    if (whole && (s && *s ? dpi_in(s) <= 0 : !file)) {
-        size_t l = (s ? strlen(s) : 0) + 64;
+    set_wrote(0);
+    if (tell > 1 && whole && (s && *s ? dpi_in(s) <= 0 : !file)) {
+        size_t l = (s ? strlen(s) : 0) + 96;
         char *t = malloc(l);
         if (t) {
             const char *nl = s && *s && s[strlen(s) - 1] != '\n' ? "\n" : "";
-            snprintf(t, l, "%s%s" MARK "Xft.dpi:\t%d\n", s ? s : "", nl, 96 * scale);
+            snprintf(t, l, "%s%s%sXft.dpi:\t%d\n", s ? s : "", nl, *nl ? MARK_NL : MARK, 96 * tell);
             write_resources(t);
+            set_wrote(96 * tell);
             free(t);
         }
     } else if (stale) {
@@ -146,8 +178,8 @@ static void offer(bool file)
     memcpy(b + 8, &count, 4);
     int n = 12;
     n = put(b, n, "Gdk/UnscaledDPI", 96 * 1024);
-    n = put(b, n, "Gdk/WindowScalingFactor", scale);
-    n = put(b, n, "Xft/DPI", 96 * 1024 * scale);
+    n = put(b, n, "Gdk/WindowScalingFactor", tell);
+    n = put(b, n, "Xft/DPI", 96 * 1024 * tell);
     Time now = server_time();
     owner = XCreateWindow(dpy, root, -10, -10, 1, 1, 0, 0, InputOnly, CopyFromParent, CWOverrideRedirect,
                           &(XSetWindowAttributes){.override_redirect = True});
@@ -165,6 +197,7 @@ static void offer(bool file)
     ev.xclient.data.l[1] = sel;
     ev.xclient.data.l[2] = owner;
     XSendEvent(dpy, root, False, StructureNotifyMask, &ev);
+    setenv("SXW_ANNOUNCED", "1", 1);
 }
 
 void xsettings_init(void)
@@ -181,6 +214,7 @@ static void restore_resources(void)
 {
     char *s;
     if (read_resources(&s) && s && strip(s)) write_resources(s);
+    set_wrote(0);
     free(s);
 }
 

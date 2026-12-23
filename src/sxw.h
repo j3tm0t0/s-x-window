@@ -55,6 +55,7 @@ struct Client {
     char *title;
     int ignore_unmap;
     bool mapped;
+    bool seen;             /* 遮り合いを調べるときの作業用 */
     bool visited;          /* 代わりのモーダルなウィンドウを探すときの作業用 */
     Client *redirect;
     Time asked;            /* 閉じると、同じ接続のほかのウィンドウも閉じると知らせた時刻 */
@@ -87,7 +88,7 @@ Time server_time(void);
     X(_NET_WM_WINDOW_TYPE_UTILITY) X(_NET_WM_WINDOW_TYPE_TOOLBAR) X(_NET_WM_WINDOW_TYPE_MENU) \
     X(_NET_WM_WINDOW_TYPE_DIALOG) X(_NET_WM_WINDOW_TYPE_DOCK) X(_NET_WM_WINDOW_TYPE_DESKTOP) \
     X(_NET_WM_WINDOW_TYPE_SPLASH) X(_NET_WM_WINDOW_TYPE_NOTIFICATION) X(_MOTIF_WM_HINTS) X(_NET_FRAME_EXTENTS) \
-    X(_SXW_SAVED) X(_NET_SUPPORTED) X(_NET_SUPPORTING_WM_CHECK) X(_NET_CLIENT_LIST) X(_NET_CLIENT_LIST_STACKING) \
+    X(_SXW_SAVED) X(_SXW_ORDER) X(_NET_SUPPORTED) X(_NET_SUPPORTING_WM_CHECK) X(_NET_CLIENT_LIST) X(_NET_CLIENT_LIST_STACKING) \
     X(_NET_ACTIVE_WINDOW) X(_NET_NUMBER_OF_DESKTOPS) X(_NET_CURRENT_DESKTOP) X(_NET_DESKTOP_GEOMETRY) \
     X(_NET_DESKTOP_VIEWPORT) X(_NET_WORKAREA) X(_NET_CLOSE_WINDOW) X(_NET_REQUEST_FRAME_EXTENTS) \
     X(_NET_WM_MOVERESIZE) X(_NET_WM_STRUT) X(_NET_WM_STRUT_PARTIAL) X(_NET_WM_USER_TIME) \
@@ -163,6 +164,7 @@ void client_raise(Client *c);             /* 最前面に出してアクティ�
 void client_lower(Client *c, bool next);
 void client_focus_lost(const Client *c);
 void client_focus_gained(Client *c);
+void client_reachable(int fw, int *x, int *y);
 void client_keep_reachable(Client *c);    /* タイトルバーをつかめる位置まで戻す */
 void client_place(Client *c, int x, int y, int w, int h);
 void client_constrain(const Client *c, int min_w, int *w, int *h);

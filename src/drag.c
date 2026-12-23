@@ -193,6 +193,7 @@ void drag_request(Client *c, long rx, long ry, long dir, long button)
         if (d.c == c) drag_cancel();
         return;
     }
+    if (labs(rx) > 32767 || labs(ry) > 32767) return;  /* 画面の外。計算もあふれる */
     if (dir < 0 || dir > 10 || d.c || menu_active() || c->fullscreen || c->unmanaged_type) return;
     client_raise(c);
     if (c != active) return;
@@ -247,7 +248,7 @@ void drag_motion(int rx, int ry)
         if (x < keep - d.r.w) x = keep - d.r.w;
         if (y > sh - keep) y = sh - keep;
         if (y < 0) y = 0;
-        desktop_clear_launcher(d.r.w, &x, y);
+        client_reachable(d.r.w, &x, &y);  /* 離したときと同じ位置に出す */
         d.r.x = x;
         d.r.y = y;
         show_outline(reshape);
@@ -257,6 +258,7 @@ void drag_motion(int rx, int ry)
         d.want_h = h;
         client_constrain(c, min_w(c), &w, &h);
         d.r = (Rect){d.sx < 0 ? c->x + c->w - w : c->x, d.sy < 0 ? c->y + c->h - h : c->y, e.l + w + e.r, e.t + h + e.b};
+        client_reachable(d.r.w, &d.r.x, &d.r.y);
         show_outline(true);
     }
 }

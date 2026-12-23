@@ -3193,13 +3193,13 @@ def announce_scale(t):
     t.start_wm()
     eq(res().count("192"), 1)
     stop()
-    eq(res(), "XTerm*foo: 1\n")
+    eq(res(), "XTerm*foo: 1")
     mine = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)       # デスクトップ環境が提供しているとき
     sel = t.d.intern_atom("_XSETTINGS_S0")
     mine.set_selection_owner(sel, X.CurrentTime)
     t.settle()
     t.start_wm()
-    eq((t.d.get_selection_owner(sel).id, res()), (mine.id, "XTerm*foo: 1\n"))
+    eq((t.d.get_selection_owner(sel).id, res()), (mine.id, "XTerm*foo: 1"))
 
 
 @test()

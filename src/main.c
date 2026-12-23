@@ -124,25 +124,22 @@ bool monitor_shows(int x, int y, int w, int keep)
 /* 拡大の倍率を決める。Xft.dpi の指定があればそれに合わせ、なければ画面の ppi から求める */
 static int auto_scale(void)
 {
-    int s = 1, width = DisplayWidth(dpy, screen);
+    int s = 1, width = DisplayWidth(dpy, screen), n = 0;
     double dpi = xft_dpi();
+    XRRMonitorInfo *all = XRRGetMonitors(dpy, root, True, &n), *m = all;
+    for (int i = 0; i < n; i++)  /* 並び順は決まっていないので、主なモニターを探す */
+        if (all[i].primary) m = &all[i];
+    if (n > 0) width = m->width;
     /* デスクトップ環境は、高精細の画面でも 96 を入れておくことがある。96 より大きいときだけ従う */
     if (dpi > 96 && dpi <= 960) {
         s = (int)(dpi / 96 + 0.5);
-    } else {
-        int n = 0;
-        XRRMonitorInfo *all = XRRGetMonitors(dpy, root, True, &n), *m = all;
-        for (int i = 0; i < n; i++)  /* 並び順は決まっていないので、主なモニターを探す */
-            if (all[i].primary) m = &all[i];
-        if (n > 0) {
-            width = m[0].width;
-            /* モニターの寸法が分からなければ、画面全体の寸法を使う */
-            int mm = m[0].mwidth > 0 ? m[0].mwidth : n == 1 ? DisplayWidthMM(dpy, screen) : 0;
-            double ppi = mm > 0 ? m[0].width * 25.4 / mm : 0;
-            if (ppi >= 50 && ppi <= 800) s = (int)(ppi / 110 + 0.5);
-        }
-        if (all) XRRFreeMonitors(all);
+    } else if (n > 0) {
+        /* モニターの寸法が分からなければ、画面全体の寸法を使う */
+        int mm = m->mwidth > 0 ? m->mwidth : n == 1 ? DisplayWidthMM(dpy, screen) : 0;
+        double ppi = mm > 0 ? m->width * 25.4 / mm : 0;
+        if (ppi >= 50 && ppi <= 800) s = (int)(ppi / 110 + 0.5);
     }
+    if (all) XRRFreeMonitors(all);
     while (s > 1 && width / s < 640) s--;
     return s < 1 ? 1 : s;
 }
@@ -311,6 +308,10 @@ static void hold_tick(void)
         Client *c = client_by_window(hold.frame);
         if (!c || c != active || (drag_active() && !drag_still())) return;
         drag_cancel();
+        if (client_blocked(c)) {  /* 押している間に、モーダルなウィンドウがアクティブにならずに開いた */
+            client_raise(c);
+            return;
+        }
         window_menu(c, hold.e.x_root, hold.e.y_root, false);
     } else if (!drag_active()) {  /* 押している間に、キーで移動やサイズ変更を始めることがある */
         hold.e.button = Button3;
@@ -345,7 +346,7 @@ static void run_item(const MenuItem *it)
     case ACT_LOGOUT: running = false; break;
     case ACT_SUSPEND: power_suspend(); break;
     case ACT_ARRANGE: client_arrange(); break;
-    case ACT_MAXIMIZE: if (c) client_set_maximized(c, !c->maximized); break;
+    case ACT_MAXIMIZE: if (c) client_set_maximized(c, it->win); break;
     case ACT_CLOSE: if (c) client_close(c, last_time); break;
     case ACT_SEPARATOR: case ACT_DISABLED: case ACT_WINDOW: break;
     }
@@ -526,6 +527,11 @@ static void handle(XEvent *e)
     case UnmapNotify:
         c = client_by_window(e->xunmap.window);
         if (!c || c->win != e->xunmap.window) break;
+        if (e->xunmap.from_configure && !e->xunmap.send_event) {
+            /* 属性 win_gravity が UnmapGravity だと、枠の大きさを変えたときにサーバーが隠す */
+            if (e->xunmap.event == c->win) XMapWindow(dpy, c->win);
+            break;
+        }
         if (e->xunmap.send_event) {
             client_unmanage(c, true);
         } else if (e->xunmap.event == c->win) {
@@ -760,9 +766,13 @@ int main(int argc, char **argv)
     volume_tini();
     power_tini();
     /* 戻している途中でアプリが位置や親を変えると、その要求が失われるか、ウィンドウを奪い返してしまう */
-    XGrabServer(dpy);
-    XSync(dpy, False);
     XEvent late;
+    for (;;) {  /* 終わる直前にアプリが隠したものは、隠したことにする。管理をやめるときにグラブが解けるので、かけ直す */
+        XGrabServer(dpy);
+        XSync(dpy, False);
+        if (!XCheckTypedEvent(dpy, UnmapNotify, &late)) break;
+        handle(&late);
+    }
     while (XCheckTypedEvent(dpy, ConfigureRequest, &late)) {
         Client *c = client_by_window(late.xconfigurerequest.window);
         if (!c || !client_moved_away(c)) client_configure_request(&late.xconfigurerequest);

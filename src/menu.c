@@ -133,7 +133,8 @@ static void scroll_menu(int dir)
     int top = u.top + dir;
     if (top < 0 || top + u.rows > u.m->n) return;
     u.top = top;
-    u.sel = item_at(u.px, u.py);
+    int s = item_at(u.px, u.py);
+    if (s >= 0 || !u.keys) u.sel = s;  /* キーで選んだ項目は、ポインターが外にある間は残す */
     draw();
 }
 
@@ -300,6 +301,8 @@ void menu_motion(int rx, int ry)
 void menu_press(unsigned int button, int rx, int ry)
 {
     if (button == Button4 || button == Button5) {
+        u.px = rx;
+        u.py = ry;
         scroll_menu(button == Button4 ? -1 : 1);
         return;
     }
