@@ -3924,7 +3924,7 @@ def clipboard(t):
     return bytes(p.value).decode() if p else None
 
 
-def own_clipboard(t, data, kind="UTF8_STRING", more=()):
+def own_clipboard(t, data, kind="UTF8_STRING", more=(), quiet=False):
     """クリップボードに data を置く。別のプロセスで動かす"""
     code = f"""
 import sys
@@ -3943,6 +3943,8 @@ while True:
     if e.type != X.SelectionRequest:
         continue
     prop = e.property
+    if {quiet!r} and e.target == a("TIMESTAMP"):
+        continue
     if e.target == a("TARGETS"):
         e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r}), *{more!r}])
     elif e.target == a({kind!r}):
@@ -4257,6 +4259,8 @@ def clipboard_app(t):
     shows([])
     own_clipboard(t, b"caf\xe9", "STRING")               # UTF8_STRING を渡せない持ち主
     shows([0])
+    own_clipboard(t, b"a\n\nb", quiet=True)             # TIMESTAMP に返事をしない持ち主
+    shows([0, 2])
     p = own_clipboard(t, b"abc")
     shows([0])
     p.send_signal(signal.SIGSTOP)                       # 持ち主が返事をしなければ、そのことを出す
@@ -4897,6 +4901,36 @@ time.sleep(100)
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.5)
         eq(t.frame(client_windows(t)[0]), at)
+
+
+@test()
+def session_slow_to_open(t):
+    """開くのが遅いアプリを開き直している間に、同じコマンドを自分で実行しても、登録した位置を取られない"""
+    code = """import os, sys, time
+from Xlib import X, display
+slow = not os.path.exists("quick")
+time.sleep(2.5 if slow else 0)
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.set_wm_name("slow" if slow else "quick")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
+        state_home(t, tmp)
+        time.sleep(1)
+        open(tmp + "/quick", "w").close()
+        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        eq({w.get_wm_name(): t.frame(w)[:2] == (400, 300) for w in client_windows(t)}, {"slow": True, "quick": False})
 
 
 @test()

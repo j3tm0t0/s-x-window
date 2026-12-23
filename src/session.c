@@ -848,6 +848,13 @@ static bool owns(pid_t pid)
 
 /* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
    同じ group のほかのウィンドウを開いたプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
+static bool running(pid_t pid)
+{
+    char s[1024];
+    const char *p = contents(pid, "stat", s, sizeof s) ? strrchr(s, ')') : NULL;
+    return p && p[1] == ' ' && p[2] != 'Z' && p[2] != 'X';
+}
+
 /* 開いているウィンドウを g の登録と照らし合わせた、合い方。合うものが多く、足りないものが少ないほど大きい */
 static int likeness(int g, long pid)
 {
@@ -893,6 +900,9 @@ static bool take(Window w, Place *p)
         if (s->group && s->owner != pid && owns(pid)) continue;
         int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
                   : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
+        /* 登録した画面のために実行したプロセスがまだ動いていれば、それが開くのを待つ。D-Bus から起動されるものは、
+           ほかのプロセスが開くので待たない */
+        if (fit == 1 && s->group && s->pid > 0 && running(s->pid)) continue;
         if (fit > best) best = fit, found = i;
         /* 同じコマンドのプロセスがいくつもあれば、開いているウィンドウがいちばん合うものにする */
         else if (fit == 1 && best == 1 && s->group && s->group != waiting[found].group &&
