@@ -6174,6 +6174,22 @@ def iconmnt_app(t):
         with open(tmp + "/opened") as f:
             eq(f.read(), f"-v|{tmp}/home/b c.txt|")
         t.key("Escape")
+        for cmd, dialog in (("cd / && open -w", False), ("nonexistent-command", True)):     # 組み込みのコマンドも使える
+            with open(icon, "w") as f:
+                f.write("\n".join(["exec " + cmd, *got[1:]]) + "\n")
+            os.unlink(tmp + "/opened") if os.path.exists(tmp + "/opened") else None
+            files = open_app(t, "files")
+            t.click(*item_at(t, files, 1))
+            t.key("Return")
+            if dialog:
+                wait(lambda: app_window(t, "dialog"), "見つからないと知らせない")
+                t.settle(0.3)
+                t.key("Return")
+                t.settle(0.3)
+            else:
+                wait(lambda: os.path.exists(tmp + "/opened"), "組み込みのコマンドで開かない")
+            app_window(t, "files").kill_client()
+            wait(lambda: not app_window(t, "files"), "閉じない")
         win = open_app(t, "iconmnt")
         x, y, _, _ = t.frame(win)
         x, y = x + s, y + 22 * s

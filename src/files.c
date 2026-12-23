@@ -544,16 +544,23 @@ static void open_own(const char *app, const char *arg)
 /* cmd の最初の語のコマンドがあるか。引用符や変数を使ったものは調べず、あるものとする */
 static bool found(const char *cmd)
 {
-    char word[TYPE_COMMAND], at[4096];
+    char word[TYPE_COMMAND];
     cmd += strspn(cmd, " \t");
     snprintf(word, sizeof word, "%.*s", (int)strcspn(cmd, " \t"), cmd);
     if (!*word || word[strcspn(word, "\"'\\$`;&|<>(){}*?[]~=#!")]) return true;
-    if (!strcmp(word, "exec") || !strcmp(word, "command") || !strcmp(word, ".")) return true;
-    if (strchr(word, '/')) return !access(word, X_OK);
-    const char *path = getenv("PATH");
-    for (const char *d = path ? path : "/usr/bin:/bin"; d; d = strchr(d, ':') ? strchr(d, ':') + 1 : NULL)
-        if (snprintf(at, sizeof at, "%.*s/%s", (int)strcspn(d, ":"), d, word) < (int)sizeof at && !access(at, X_OK)) return true;
-    return false;
+    /* 組み込みのコマンドもあるので、シェルに聞く */
+    const pid_t p = fork();
+    if (p < 0) return true;
+    if (!p) {
+        const int null = open("/dev/null", O_RDWR);
+        dup2(null, 0), dup2(null, 1), dup2(null, 2);
+        execl("/bin/sh", "sh", "-c", "command -v \"$1\"", "sh", word, (char *)NULL);
+        _exit(0);
+    }
+    int st;
+    while (waitpid(p, &st, 0) < 0)
+        if (errno != EINTR) return true;
+    return !WIFEXITED(st) || !WEXITSTATUS(st);
 }
 
 static void open_item(int i)
