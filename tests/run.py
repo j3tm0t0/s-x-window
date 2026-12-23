@@ -5356,6 +5356,7 @@ time.sleep(100)
                 f.write("#!/bin/sh\n")
             os.chmod(at + "/run", 0o755)
         os.symlink(shared + "/app.py", tmp + "/link.py")
+        os.symlink(shared + "/gone", tmp + "/dangling")
         os.mkdir(tmp + "/open")
         shutil.copy(tmp + "/app.py", tmp + "/open")
         os.chmod(tmp + "/open", 0o777)
@@ -5368,12 +5369,13 @@ time.sleep(100)
             subprocess.run(["useradd", "-M", "-g", "100", "sxw-other"], check=False, capture_output=True)
         for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
                           ((tmp + "/team/app.py", "g" if not os.getuid() else "ok4"), tmp),
-                          ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
+                          ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp),
+                          ((tmp + "/app.py", "i", "-e", tmp + "/dangling"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
                           ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 11, "開かない")
+        wait(lambda: len(client_list(t)) == 12, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
