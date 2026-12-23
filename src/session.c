@@ -18,7 +18,6 @@
 
 #define SAVE_AFTER 2000    /* 最後に変わってから書くまでのミリ秒 */
 #define WAIT_FOR 60000     /* 開き直したウィンドウを待つミリ秒 */
-#define ENDING_FOR 60000
 
 typedef struct {
     Place place;
@@ -34,7 +33,8 @@ typedef struct {
 
 static Saved *waiting;     /* 開くのを待っているウィンドウ */
 static int nwaiting;
-static long long give_up, save_at, ending_until;
+static long long give_up, save_at;
+static bool ending;  /* 電源を切るなどの途中。アプリが先に終わっていくので、登録しない */
 
 static void forget(int i)
 {
@@ -304,6 +304,42 @@ static const char *script_in(const char *arg, const char *end, const char *cwd)
     return found;
 }
 
+/* path とその上のフォルダを、自分と root のほかは書き換えられないか */
+static bool only_ours(const char *path)
+{
+    char at[PATH_MAX];
+    struct stat st;
+    if (*path != '/' || strlen(path) >= sizeof at) return false;
+    strcpy(at, path);
+    for (;;) {
+        if (stat(at, &st) || (st.st_uid && st.st_uid != getuid()) || st.st_mode & S_IWOTH ||
+            (st.st_mode & S_IWGRP && st.st_gid && st.st_gid != getgid()))
+            return false;
+        char *slash = strrchr(at, '/');
+        if (!at[1]) return true;
+        slash[slash == at] = 0;
+    }
+}
+
+/* cwd から見た path を、開き直すときに実行してよいか。/tmp などにあるものは、消えた後でほかの利用者が同じ名前で作れる。
+   シンボリックリンクは、リンクとその先の両方を調べる */
+static bool safe_to_run(const char *cwd, const char *path)
+{
+    char at[PATH_MAX], real[PATH_MAX];
+    if (snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) >= (int)sizeof at)
+        return false;
+    return only_ours(at) && realpath(at, real) && only_ours(real);
+}
+
+/* path が、実行できるファイルか。script が真なら、実行ビットのないスクリプトかもしれないので、ふつうのファイルならよい */
+static bool runnable(const char *cwd, const char *path, bool script)
+{
+    char at[PATH_MAX];
+    struct stat st;
+    return *path && snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < (int)sizeof at &&
+           !stat(at, &st) && S_ISREG(st.st_mode) && (script || !access(at, X_OK));
+}
+
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
 
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
@@ -346,6 +382,15 @@ static bool command_of(FILE *out, long pid, bool *each)
         here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v));
     }
     if (here && !never_moved(pid, &own)) return false;
+    /* プログラム、スクリプト、引数にある実行ファイル (xterm -e ./script など) */
+    if (!safe_to_run(cwd, path) || (runs_script && here && !only_ours(cwd))) return false;
+    if (body != arg && found_at(cwd, body) && !safe_to_run(cwd, body)) return false;
+    bool script = false;  /* xterm -e sh script など、ここより前にインタープリタがある */
+    for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
+        const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
+        if (runnable(cwd, v, script) && !safe_to_run(cwd, v)) return false;
+        script |= interpreter(v);
+    }
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
     if (strlen(subj) < sizeof subject) strcpy(subject, subj);  /* 長いものは、ファイルの名前ではなくプログラムの文 */
@@ -834,11 +879,8 @@ void session_tick(void)
 {
     if (nwaiting && !still_opening()) session_changed();  /* 開かなかったものを、登録からも除く */
     if (!save_at || now_ms() < save_at) return;
-    if (now_ms() < ending_until) {  /* 電源が切れなかったら、そのときに登録する */
-        save_at = ending_until;
-        return;
-    }
     save_at = 0;
+    if (ending) return;
     bool always, at_exit;
     session_settings(&always, &at_exit);
     if (always) session_save();
@@ -848,7 +890,15 @@ void session_tick(void)
 void session_ending(void)
 {
     session_exit();
-    ending_until = now_ms() + ENDING_FOR;
+    ending = true;
+}
+
+/* 電源を切るなどした後で、利用者がまだ使っている。取りやめになったとみて、ふだんの登録に戻る */
+void session_goes_on(void)
+{
+    if (!ending) return;
+    ending = false;
+    session_changed();
 }
 
 static pid_t ending_pid;
@@ -856,7 +906,7 @@ static pid_t ending_pid;
 void session_ending_by(pid_t pid)
 {
     ending_pid = pid;
-    if (pid < 0) ending_until = 0;
+    if (pid < 0) ending = false;
 }
 
 /* 電源を切るなどのコマンドが失敗したら、ふだんの登録に戻る */
@@ -865,15 +915,14 @@ void session_reaped(pid_t pid, int status)
     if (ending_pid <= 0 || pid != ending_pid) return;
     ending_pid = 0;
     if (!status) return;
-    ending_until = 0;
-    if (save_at) session_changed();
+    session_goes_on();
 }
 
 void session_exit(void)
 {
     bool always, at_exit;
     session_settings(&always, &at_exit);
-    if ((always || at_exit) && now_ms() >= ending_until) session_save();
+    if ((always || at_exit) && !ending) session_save();
 }
 
 /* ---- 開き直す ---- */

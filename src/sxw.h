@@ -288,6 +288,7 @@ void session_request(Window w);
 void session_ending_by(pid_t pid);       /* 電源を切るなどのコマンドのプロセス */
 void session_reaped(pid_t pid, int status);
 void session_ending(void);               /* このあと、アプリが順に終わっていく */
+void session_goes_on(void);              /* 電源が切れずに、まだ使っている */
 void session_exit(void);
 int session_timeout(void);
 void session_tick(void);
