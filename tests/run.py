@@ -4029,6 +4029,25 @@ def calc_app(t):
     eq(calc("5000000000-5000000000=h"), "0")
     t.key("h")
     t.key("Escape")
+    eq(calc(".3/.1=h"), "3")                            # 表示しているとおりの数を 16 進にする
+    t.key("h")
+    t.key("Escape")
+    own_clipboard(t, b"3")
+    t.key("2")
+    t.key("Shift_L", "plus")
+    ctrl, v, enter = (t.d.keysym_to_keycode(XK.string_to_keysym(k)) for k in ("Control_L", "v", "Return"))
+    for kind, code in ((X.KeyPress, ctrl), (X.KeyPress, v), (X.KeyRelease, v), (X.KeyRelease, ctrl),
+                       (X.KeyPress, enter), (X.KeyRelease, enter)):     # 貼った後に続けて打っても、順に処理する
+        xtest.fake_input(t.d, kind, code)
+    t.d.sync()
+    t.settle(0.3)
+    eq(calc(""), "5")
+    t.key("Escape")
+    own_clipboard(t, b"1,234")
+    t.key("7")
+    t.key("Control_L", "v")
+    eq(calc("+1="), "8")
+    t.key("Escape")
     own_clipboard(t, b"information")                    # 数でない文は貼らない
     t.key("7")
     t.key("Control_L", "v")

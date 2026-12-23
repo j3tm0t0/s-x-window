@@ -271,6 +271,7 @@ typedef enum { APP_NORMAL, APP_DIALOG, APP_BARE } AppFrame;  /* ふつうの枠�
 int app_main(const char *name);  /* その名前のアプリがなければ -1 */
 Window app_window(const char *name, const char *title, int w, int h, AppFrame frame);
 void app_shape(Window w, const Rect *r, int n);
+long long app_now(void);  /* ミリ秒 */
 bool app_event(XEvent *e, int ms);
 bool app_closed(const XEvent *e);
 void app_move(const XButtonEvent *e);
@@ -279,8 +280,7 @@ void app_button(Canvas *v, const Rect *r, const char *label, bool down);
 void app_text(Canvas *v, int x, int y, const char *s);
 Time app_time(const XEvent *e);
 void app_copy(Window w, const char *s, Time t);
-void app_paste(Window w, Time t);
-char *app_pasted(const XEvent *e);
+char *app_paste(Window w, Time t);
 bool app_clipboard(const XEvent *e);
 
 /* 付属アプリ */
