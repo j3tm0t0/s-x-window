@@ -124,6 +124,7 @@ static void add(const char *s)
 {
     size_t n = strlen(typed);
     if (n + strlen(s) < sizeof typed) strcpy(typed + n, s);
+    else XBell(dpy, 0);  /* もう入らない */
 }
 
 static void rub(void)

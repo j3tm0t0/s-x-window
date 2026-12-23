@@ -228,6 +228,7 @@ static void manage_existing(void)
         /* 開いているメニューなど。どれかのウィンドウより前にあったものは、枠よりも前に出し直す */
         if (popup && clients) kids[popups++] = w;
     }
+    ewmh_adopted();
     client_adopted(focus);
     trap_errors();
     for (unsigned int i = 0; i < popups; i++) XRaiseWindow(dpy, kids[i]);
@@ -724,8 +725,11 @@ int main(int argc, char **argv)
     session_carry(false);
     manage_existing();
     if (!getenv("SXW_RESTARTED") && !took_over) session_restore();
-    if (!getenv("SXW_RESTARTED"))
+    if (!getenv("SXW_RESTARTED")) {
+        setenv(SESSION_FROM, "1", 1);
         for (int i = 0; i < conf.startup.n; i++) session_startup(spawn(conf.startup.item[i].cmd));
+    }
+    unsetenv(SESSION_FROM);
     unsetenv("SXW_RESTARTED");
 
     struct pollfd fds[3] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN},
@@ -779,7 +783,7 @@ int main(int argc, char **argv)
     }
     client_release_all(restarting);
     desktop_tini();
-    ewmh_tini();
+    ewmh_tini(restarting);
     xsettings_tini();
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
     XSelectInput(dpy, root, NoEventMask);
@@ -792,6 +796,7 @@ int main(int argc, char **argv)
     XUngrabServer(dpy);
     XCloseDisplay(dpy);
     if (restarting) {
+        sigdelset(&set, SESSION_SIGNAL);  /* 登録の要求は、止めたまま次に渡す。外すと、届いたときに終わってしまう */
         sigprocmask(SIG_UNBLOCK, &set, NULL);
         setenv("SXW_RESTARTED", "1", 1);
         session_carry(true);

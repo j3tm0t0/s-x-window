@@ -6,6 +6,7 @@
 #include <X11/extensions/XRes.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +25,8 @@ typedef struct {
     char *cmd;             /* 同じプロセスの 2 つ目からは空 */
     char *opener;          /* このウィンドウを開くコマンド。2 つ目からも、1 つ目の cmd と同じ */
     pid_t pid;             /* opener を実行したプロセス */
-    int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0 */
+    int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0。読んだときに負の番号を振る */
+    int written;           /* ファイルに書いてあった番号 */
     pid_t server;          /* group がなく、同じコマンドのほかのウィンドウをもう開いたプロセス */
     pid_t owner;           /* 同じ group のどれかをもう開いたプロセス */
 } Saved;
@@ -133,9 +135,12 @@ static size_t contents(long pid, const char *file, char *s, size_t size)
 {
     char p[64];
     snprintf(p, sizeof p, "/proc/%ld/%s", pid, file);
-    FILE *f = fopen(p, "re");
+    struct stat st;
+    const int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);  /* コンテナの中のファイルは、名前つきパイプかもしれない */
+    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
     size_t n = f ? fread(s, 1, size - 1, f) : 0;
     if (f) fclose(f);
+    else if (fd >= 0) close(fd);
     if (n == size - 1) n = 0;
     s[n] = 0;
     return n;
@@ -185,10 +190,110 @@ static bool packaged(FILE *out, long pid)
     return true;
 }
 
+/* 実行するファイルを path に入れる。name は 1 つ目の引数で、アプリの作業ディレクトリや PATH がこちらと違うと、
+   同じ名前の別のファイルになる。/proc/PID/exe と同じファイルかを確かめる */
+static bool program(long pid, const char *name, const char *cwd, char *path, size_t size)
+{
+    char exe[64];
+    struct stat own, st;
+    snprintf(exe, sizeof exe, "/proc/%ld/exe", pid);
+    const size_t len = strlen(name) + 1;
+    if (stat(exe, &own) || len > size) return false;
+#define SAME(p) (!stat(p, &st) && st.st_dev == own.st_dev && st.st_ino == own.st_ino)
+    if (*name == '/') {
+        memcpy(path, name, len);
+        if (SAME(path)) return true;
+    } else if (strchr(name, '/')) {
+        return snprintf(path, size, "%s/%s", cwd, name) < (int)size && SAME(path);
+    } else if (*name) {
+        const char *dirs = getenv("PATH");
+        for (const char *p = dirs ? dirs : ""; *p; p += *p == ':') {
+            const size_t l = strcspn(p, ":");
+            struct stat first;
+            const bool fits = snprintf(path, size, "%.*s/%s", (int)l, p, name) < (int)size;
+            p += l;
+            if (!l || !fits || *path != '/' || access(path, X_OK) || stat(path, &first) || !S_ISREG(first.st_mode)) continue;
+            if (SAME(path)) return true;  /* 見つけた場所で書く。次に始めるときの PATH やフォルダでは、違うものになりうる */
+            break;
+        }
+    }
+    return link_of(pid, "exe", path, size) && !strchr(path, '\n') && SAME(path);
+#undef SAME
+}
+
+/* スクリプトを実行するプログラムか。name は、パスか名前 */
+static bool interpreter(const char *name)
+{
+    static const char *const list[] = {"python", "perl", "ruby", "node", "gjs", "lua", "wish", "tclsh", "bash", "dash", "sh"};
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    for (size_t i = 0; i < sizeof list / sizeof *list; i++) {
+        const size_t l = strlen(list[i]);
+        if (!strncmp(base, list[i], l) && !base[l + strspn(base + l, "0123456789.")]) return true;
+    }
+    return false;
+}
+
+/* D-Bus から起動されるアプリを開き直すと、--gapplication-service のない、ふつうのプロセスになる。次に登録するときにも
+   ウィンドウごとのコマンドが要ると分かるように、環境変数にプロセスの番号を入れておく。番号が違えば、そのアプリが
+   実行したほかのアプリが、引き継いだだけ */
+#define EACH "SXW_EACH"
+static bool has_env(long pid, const char *want)
+{
+    char env[131072];
+    const size_t n = contents(pid, "environ", env, sizeof env);
+    for (const char *e = env; e < env + n; e += strlen(e) + 1)
+        if (!strcmp(e, want)) return true;
+    return false;
+}
+
+static bool opened_each(long pid)
+{
+    char want[64];
+    snprintf(want, sizeof want, EACH "=%ld", pid);
+    return has_env(pid, want);
+}
+
+/* 作業ディレクトリが own なら、起動したときから変えていないと確かめる。シェルは、環境変数 PWD に入れて起動する */
+static bool never_moved(long pid, const struct stat *own)
+{
+    char env[131072];
+    struct stat st;
+    const size_t n = contents(pid, "environ", env, sizeof env);
+    for (const char *e = env; e < env + n; e += strlen(e) + 1)
+        if (!strncmp(e, "PWD=/", 5)) return !stat(e + 4, &st) && st.st_dev == own->st_dev && st.st_ino == own->st_ino;
+    return false;
+}
+
+static bool found_at(const char *cwd, const char *path)
+{
+    char at[8192];
+    if (*path == '/') return !access(path, F_OK);
+    return snprintf(at, sizeof at, "%s/%s", cwd, path) < (int)sizeof at && !access(at, F_OK);
+}
+
+/* python3 などの引数 (arg から end まで) のうち、実行しているスクリプト。-c の後のプログラムの文と、-m の後のモジュールの
+   名前も含む。引数がなければ arg、スクリプトが見つからなければ NULL */
+static const char *script_in(const char *arg, const char *end, const char *cwd)
+{
+    const char *before = arg, *found = arg;
+    for (const char *a = arg + strlen(arg) + 1; a < end; before = a, a += strlen(a) + 1) {
+        if (!strcmp(before, "-c") || !strcmp(before, "-e") || !strcmp(before, "-m")) return a;
+        if (*a == '-') continue;
+        if (found_at(cwd, a)) return a;
+        if (*before != '-') return NULL;
+        found = NULL;  /* -W ignore のように、値を取るオプションの値かもしれない。続きを調べる */
+    }
+    return found;
+}
+
+static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
+
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
 static bool command_of(FILE *out, long pid, bool *each)
 {
     char arg[65536], cwd[4096];
+    *subject = 0;
     if (packaged(out, pid)) return ftell(out) > 0;
     size_t n = contents(pid, "cmdline", arg, sizeof arg);
     if (!n || memchr(arg, '\n', n)) return false;
@@ -196,38 +301,66 @@ static bool command_of(FILE *out, long pid, bool *each)
     const char *base = strrchr(arg, '/');
     if (!strcmp(base ? base + 1 : arg, "gnome-terminal-server")) {
         fputs("exec gnome-terminal", out);
+        snprintf(subject, sizeof subject, "gnome-terminal");
         *each = true;
         return true;
     }
     /* 引数に相対パスがあってもよいように、同じディレクトリで実行する。分からないか、なくなっていれば、別のファイルを
        使わないように、実行しない */
-    if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
-    /* ./app のように書いて起動したアプリが、後でディレクトリを変えていると、同じ名前の別のファイルになる */
-    const bool relative = *arg != '/' && strchr(arg, '/');
-    char path[sizeof cwd + 256], exe[64];
-    struct stat a_st, b_st;
-    if (relative) {
-        snprintf(exe, sizeof exe, "/proc/%ld/exe", pid);
-        if (snprintf(path, sizeof path, "%s/%s", cwd, arg) >= (int)sizeof path || stat(path, &a_st) || stat(exe, &b_st) ||
-            a_st.st_dev != b_st.st_dev || a_st.st_ino != b_st.st_ino)
+    struct stat own, st;
+    char link[64];
+    snprintf(link, sizeof link, "/proc/%ld/cwd", pid);
+    if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n') || stat(link, &own) || stat(cwd, &st) ||
+        st.st_dev != own.st_dev || st.st_ino != own.st_ino)  /* 消えたものは「名前 (deleted)」になる */
+        return false;
+    char path[4096];
+    if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
+    char *second = arg + strlen(arg) + 1;
+    /* 相対パスのフォルダが見つからなければ、後でディレクトリを変えている。ファイルは、まだ保存していないだけかもしれない */
+    if (!interpreter(arg) && second < arg + n && *second != '-' && *second != '/' && !strstr(second, "://")) {
+        char at[4096];
+        const char *slash = strrchr(second, '/');
+        if (slash && (snprintf(at, sizeof at, "%.*s", (int)(slash - second), second) >= (int)sizeof at || !found_at(cwd, at)))
             return false;
     }
+    const char *body = arg;
+    if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
+    /* 同じ名前の別のスクリプトを実行しないように、相対パスなら、どこのものか分かるときだけ登録する。python3 の -c と -m も、
+       作業ディレクトリにあるファイルを読み込む */
+    if (body != arg && *body != '/' && !never_moved(pid, &own)) return false;
+    const char *subj = body, *slash = strrchr(subj, '/');
+    if (slash) subj = slash + 1;
+    if (strlen(subj) < sizeof subject) strcpy(subject, subj);  /* 長いものは、ファイルの名前ではなくプログラムの文 */
+    /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
+       「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
+    const char *last = body + strlen(body) + 1;
+    const char *service = last + strlen("--gapplication-service") + 1 == arg + n && !strcmp(last, "--gapplication-service")
+                          ? last : NULL;
+    *each = service || opened_each(pid);
     fputs("cd ", out);
     quote(out, cwd);
-    fputs(" 2>/dev/null && exec", out);
-    int options = 0;
+    fputs(" 2>/dev/null && ", out);
+    if (*each) fputs("export " EACH "=$$ && ", out);
+    fputs("exec", out);
     for (char *a = arg; a < arg + n; a += strlen(a) + 1) {
-        /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
-           「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
-        if (*a == '-') options++;
-        if (options == 1 && a + strlen(a) + 1 >= arg + n && !strcmp(a, "--gapplication-service")) {
-            *each = true;
-            continue;
-        }
+        if (a == service) continue;
         fputc(' ', out);
-        quote(out, relative && a == arg ? path : a);
+        quote(out, a == arg ? path : a);
     }
     return true;
+}
+
+/* w のプロセスとして X サーバーが答える番号。分からなければ 0 */
+static long reported_pid(Window w)
+{
+    XResClientIdSpec spec = {.client = w, .mask = XRES_CLIENT_ID_PID_MASK};
+    XResClientIdValue *v = NULL;
+    long n = 0, pid = 0;
+    if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
+    for (long i = 0; i < n; i++)
+        if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
+    XResClientIdsDestroy(n, v);
+    return pid;
 }
 
 /* 付属アプリのコマンド。-app から後ろだけを使う */
@@ -240,7 +373,8 @@ static bool own_command(FILE *out, long pid)
     while (a < arg + n && strcmp(a, "-app") && strcmp(a, "--app")) a += strlen(a) + 1;
     if (a >= arg + n) return false;
     char *name = a + strlen(a) + 1;
-    if (name < arg + n && name + strlen(name) + 1 < arg + n) {  /* ファイル名などが続く。相対パスのことがある */
+    const char *what = name < arg + n ? name + strlen(name) + 1 : arg + n;
+    if (what < arg + n && *what != '/') {  /* ファイル名などが続く。相対パスのことがある */
         if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
         fputs("cd ", out);
         quote(out, cwd);
@@ -254,20 +388,26 @@ static bool own_command(FILE *out, long pid)
     return true;
 }
 
-/* X-Resource 拡張で、ウィンドウのプロセスを調べられるか */
+/* X-Resource 拡張で、ウィンドウのプロセスを調べられるか。X サーバーがほかのコンピュータやコンテナで動いていると、
+   番号は、ここの別のプロセスのものになってしまう。自分のウィンドウを尋ねて、自分の番号が返るかで見分ける */
 static bool knows_pids(void)
 {
+    static int known = -1;
     int major, minor;
-    return XResQueryVersion(dpy, &major, &minor) && (major > 1 || minor >= 2);
+    if (known >= 0) return known;
+    known = XResQueryVersion(dpy, &major, &minor) && (major > 1 || minor >= 2);
+    if (known) {
+        Window w = XCreateSimpleWindow(dpy, root, -10, -10, 1, 1, 0, 0, 0);
+        known = reported_pid(w) == getpid();
+        XDestroyWindow(dpy, w);
+    }
+    return known;
 }
 
 /* ウィンドウを開いた、本人のプロセス。このマシンで動いていなければ 0。WM_COMMAND や _NET_WM_PID はアプリが何とでも
    書けるので使わず、X サーバーに聞く */
 static long pid_of(Window w)
 {
-    XResClientIdSpec spec = {.client = w, .mask = XRES_CLIENT_ID_PID_MASK};
-    XResClientIdValue *v = NULL;
-    long n = 0, pid = 0;
     if (!knows_pids()) return 0;
     /* ssh -X で開いたものは、X サーバーからは手元の ssh に見える */
     char here[256] = "";
@@ -281,14 +421,28 @@ static long pid_of(Window w)
         XFree(t.value);
         if (far) return 0;
     }
-    if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
-    for (long i = 0; i < n; i++)
-        if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
-    XResClientIdsDestroy(n, v);
+    const long pid = reported_pid(w);
     char p[64];
     struct stat st;
     snprintf(p, sizeof p, "/proc/%ld", pid);
-    return pid > 0 && !stat(p, &st) && st.st_uid == getuid() ? pid : 0;
+    if (pid <= 0 || stat(p, &st) || st.st_uid != getuid()) return 0;
+    /* WM_CLIENT_MACHINE を付けないアプリもある。ssh は自分ではウィンドウを開かない */
+    char exe[4096];
+    const char *base = link_of(pid, "exe", exe, sizeof exe) ? strrchr(exe, '/') : NULL;
+    return base && (!strcmp(base, "/ssh") || !strcmp(base, "/dbclient")) ? 0 : pid;
+}
+
+/* pid が s-x-window の付属アプリか。動いている間に s-x-window が更新されていても見分ける */
+static bool bundled(long pid)
+{
+    static const char gone[] = " (deleted)";
+    char exe[2][4096];
+    for (int i = 0; i < 2; i++) {
+        if (!link_of(i ? getpid() : pid, "exe", exe[i], sizeof exe[i])) return false;
+        const size_t n = strlen(exe[i]), l = sizeof gone - 1;
+        if (n > l && !strcmp(exe[i] + n - l, gone)) exe[i][n - l] = 0;
+    }
+    return !strcmp(exe[0], exe[1]);
 }
 
 /* ウィンドウを開いたコマンド。同じプロセスの 2 つ目からのウィンドウには書かない。分からなければ false。
@@ -300,7 +454,7 @@ static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, i
     *group = pid;
     for (int i = 0; i < *npids; i++)
         if (pids[i] == pid) return true;
-    if (!strcmp(ch->res_class, "S-x-window")) {  /* 付属アプリ。倍率や置き場所が変わっていてもよいように書く */
+    if (!strcmp(ch->res_class, "S-x-window") && bundled(pid)) {  /* 付属アプリ。倍率や置き場所が変わっていてもよいように書く */
         if (!own_command(f, pid)) return false;
     } else {
         bool each = false;
@@ -319,12 +473,19 @@ static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, i
 static pid_t *startup;
 static int nstartup;
 
+/* D-Bus から起動されるアプリは、startup の gtk-launch などから開いても、startup のプロセスの子にならない。始めてから
+   しばらくの間に開いたものは、startup から開いたことにする。再起動しても分かるように、ウィンドウに付けておく */
+#define STARTUP_FOR 30000
+#define STARTUP_MARK "_SXW_FROM_STARTUP"
+static long long startup_until;
+
 void session_startup(pid_t pid)
 {
     pid_t *p = pid > 0 ? realloc(startup, (nstartup + 1) * sizeof *p) : NULL;
     if (!p) return;
     startup = p;
     startup[nstartup++] = pid;
+    if (!startup_until) startup_until = now_ms() + STARTUP_FOR;
 }
 
 void session_carry(bool out)
@@ -333,6 +494,7 @@ void session_carry(bool out)
         char *s = NULL;
         size_t n = 0;
         FILE *f = open_memstream(&s, &n);
+        if (f) fprintf(f, "%lld ", startup_until);  /* 再起動しても、30 秒を数え直さない */
         for (int i = 0; f && i < nstartup; i++) fprintf(f, "%d ", (int)startup[i]);
         if (f) fclose(f);
         if (s) setenv("SXW_STARTUP", s, 1);
@@ -340,6 +502,11 @@ void session_carry(bool out)
         return;
     }
     const char *s = getenv("SXW_RESTARTED") ? getenv("SXW_STARTUP") : NULL;
+    if (s) {
+        char *end;
+        startup_until = strtoll(s, &end, 10);
+        s = end + (*end == ' ');
+    }
     for (char *end; s && *s; s = end + (*end == ' ')) {
         long pid = strtol(s, &end, 10);
         if (end == s) break;
@@ -348,12 +515,136 @@ void session_carry(bool out)
     unsetenv("SXW_STARTUP");
 }
 
+/* 親のプロセスと、制御端末 (なければ 0) */
+static bool status_of(pid_t pid, int *parent, int *tty)
+{
+    char s[1024], state;
+    if (pid <= 0 || !contents(pid, "stat", s, sizeof s)) return false;
+    const char *p = strrchr(s, ')');  /* 名前には括弧や空白も入る */
+    return p && sscanf(p + 1, " %c %d %*d %*d %d", &state, parent, tty) == 3;
+}
+
+/* leader のプロセスを、s-x-window が spawn で実行したか */
+static bool spawned(pid_t leader)
+{
+    int parent, tty;
+    return status_of(leader, &parent, &tty) && parent == getpid();
+}
+
+static bool has_terminal(pid_t pid)
+{
+    int parent, tty;
+    return status_of(pid, &parent, &tty) && tty;
+}
+
 static bool from_startup(Window w)
 {
-    const long pid = nstartup ? pid_of(w) : 0;
+    const long pid = pid_of(w);
+    /* setsid などでセッションを分けたものは、環境変数で見分ける。startup の端末から自分で開いたものにも引き継がれるが、
+       それには制御端末がある */
+    if (pid && has_env(pid, SESSION_FROM "=1") && !has_terminal(pid)) return true;
+    unsigned long n;
+    long *mark = get_prop(w, XInternAtom(dpy, STARTUP_MARK, False), XA_CARDINAL, &n);
+    if (mark) return XFree(mark), true;
     const pid_t leader = pid ? getsid(pid) : -1;  /* spawn は、コマンドごとにセッションを分ける */
     for (int i = 0; leader > 0 && i < nstartup; i++)
         if (startup[i] == leader) return true;
+    return false;
+}
+
+/* path のファイル名が word (長さ l) か。gnome-terminal.wrapper のように、後ろに「.」が続いてもよい */
+static bool same_name(const char *path, const char *word, size_t l)
+{
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    return !strncmp(base, word, l) && (!base[l] || base[l] == '.');
+}
+
+/* x-terminal-emulator のような別名を、PATH とシンボリックリンクをたどって実際のファイルにする */
+static bool resolve(const char *name, char *real)
+{
+    char path[4096];
+    if (strchr(name, '/')) return realpath(name, real);
+    const char *dirs = getenv("PATH");
+    for (const char *p = dirs ? dirs : ""; *p; p += *p == ':') {
+        const size_t l = strcspn(p, ":");
+        const int n = snprintf(path, sizeof path, "%.*s/%s", (int)l, p, name);
+        p += l;
+        if (l && n < (int)sizeof path && !access(path, X_OK) && realpath(path, real)) return true;
+    }
+    return false;
+}
+
+/* .desktop ファイルの Exec。name は、gtk-launch に渡す名前か、ファイルの場所 */
+static bool exec_of(const char *name, char *out, size_t size)
+{
+    char at[4096], line[4096], dirs[8192];
+    const char *home = getenv("HOME"), *own = getenv("XDG_DATA_HOME"), *all = getenv("XDG_DATA_DIRS");
+    const size_t l = strlen(name);
+    const char *ext = l > 8 && !strcmp(name + l - 8, ".desktop") ? "" : ".desktop";
+    snprintf(dirs, sizeof dirs, "%s%s:%s", own && *own ? own : home ? home : "", own && *own ? "" : "/.local/share",
+             all && *all ? all : "/usr/local/share:/usr/share");
+    FILE *f = NULL;
+    if (strchr(name, '/')) f = fopen(name, "re");
+    for (char *rest = dirs, *d; !strchr(name, '/') && !f && (d = strsep(&rest, ":"));)
+        if (*d && snprintf(at, sizeof at, "%s/applications/%s%s", d, name, ext) < (int)sizeof at) f = fopen(at, "re");
+    bool in = false, ok = false;
+    while (f && !ok && fgets(line, sizeof line, f)) {
+        if (*line == '[') in = !strncmp(line, "[Desktop Entry]", 15);
+        if (!in || strncmp(line, "Exec", 4)) continue;
+        const char *p = line + 4 + strspn(line + 4, " \t");
+        if (*p++ != '=') continue;
+        ok = snprintf(out, size, "%.*s", (int)strcspn(p, "\n"), p) < (int)size;
+    }
+    if (f) fclose(f);
+    return ok;
+}
+
+/* cmd の中で、word という名前のプログラムを実行しているか */
+static bool runs(const char *cmd, const char *word, bool entry)
+{
+    const size_t l = strlen(word);
+    bool program = true, after = false;  /* 次の語が、引数ではなくプログラム。ほかのプログラムを実行するものの後ろ */
+    bool launch = false;                 /* 次の語が、.desktop ファイル */
+    for (const char *s = cmd; *s;) {
+        char w[1024], real[PATH_MAX], exec[4096];
+        const size_t n = strcspn(s, " \t'\";&|()");
+        if (n && n < sizeof w) {
+            memcpy(w, s, n);
+            w[n] = 0;
+            const char *base = strrchr(w, '/');
+            base = base ? base + 1 : w;
+            if (launch && *w != '-' && strcmp(w, "launch")) {
+                launch = false;
+                if (!entry && exec_of(w, exec, sizeof exec) && runs(exec, word, true)) return true;
+            } else if (program) {
+                const bool found = resolve(w, real);
+                if (same_name(w, word, l) || (found && same_name(real, word, l))) return true;
+                /* 後ろに書いたプログラムを実行するものなら、その後ろも見る。間にはオプションとその値がある */
+                static const char *const pass[] = {
+                    "exec", "env", "nohup", "setsid", "nice", "ionice", "timeout", "systemd-run", "dbus-launch", "dbus-run-session",
+                    "sh", "bash", "dash", "command", "time", "if", "then", "else", "do", "while", "until", "!", "{"};
+                bool runner = interpreter(w);
+                for (size_t k = 0; k < sizeof pass / sizeof *pass; k++)
+                    if (!strcmp(base, pass[k])) runner = true;
+                after |= runner;
+                launch = !strcmp(base, "gtk-launch") || !strcmp(base, "gio");
+                program = !launch && (runner || *w == '-' || strchr(w, '=') || (after && !found));
+            }
+        }
+        s += n;
+        if (*s && strchr(";&|(", *s)) program = true, after = launch = false;
+        if (*s) s++;
+    }
+    return false;
+}
+
+/* D-Bus から起動されるアプリは、startup のプロセスとは別のプロセスがウィンドウを開く。cmd のプログラムが、
+   startup のどれかに書いてあれば true */
+static bool named_in_startup(void)
+{
+    for (int i = 0; *subject && i < conf.startup.n; i++)
+        if (runs(conf.startup.item[i].cmd, subject, false)) return true;
     return false;
 }
 
@@ -373,6 +664,8 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
+    if (n >= 128 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
+    if (ok && !group && *cmd && named_in_startup()) ok = false;
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
@@ -381,10 +674,31 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     free(cmd);
 }
 
+/* 同じプロセスのウィンドウどうしは、開いた順に書く。次も同じ順に開くので、位置を取り違えない。
+   list は、書く順と逆に並んでいる */
+static void order_by_opening(const Client **list, int n)
+{
+    long *pid = malloc((n + 1) * sizeof *pid);
+    if (!pid) return;
+    trap_errors();
+    for (int i = 0; i < n; i++) pid[i] = reported_pid(list[i]->win);
+    untrap_errors();
+    for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++)
+            if (pid[i] && pid[i] == pid[j] && list[i]->serial < list[j]->serial) {
+                const Client *c = list[i];
+                list[i] = list[j];
+                list[j] = c;
+            }
+    free(pid);
+}
+
 bool session_save(void)
 {
     if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
-        fputs("s-x-window: X サーバーに X-Resource 拡張がないので、画面を登録できない\n", stderr);
+        static bool told;
+        if (!told) fputs("s-x-window: X サーバーからウィンドウのプロセスを調べられないので、画面を登録できない\n", stderr);
+        told = true;
         return false;
     }
     int n = 0, npids = 0;
@@ -397,18 +711,19 @@ bool session_save(void)
     if (list && pids && f) {
         int i = 0;
         for (Client *c = clients; c; c = c->next) list[i++] = c;
+        order_by_opening(list, n);
         while (i-- > 0) write_client(f, list[i], pids, &npids);  /* 後ろのものから開き直す */
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
             /* 同じプロセスのほかのウィンドウを登録していれば、コマンドはそちらに書いてある。番号は、どのプロセスも
-               まだ開いていなければ、いまのプロセスの番号と重ならないように負にする */
+               まだ開いていなければ、読んだときに振った負の番号のまま */
             const char *cmd = s->owner ? s->opener : s->cmd;
             for (int j = 0; s->owner && j < npids; j++)
                 if (pids[j] == s->owner) cmd = "";
             if (s->owner && *cmd) pids[npids++] = s->owner;
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, cmd);
+                    s->place.maximized, s->owner ? s->owner : s->group, s->name, s->class, cmd);
         }
     }
     bool ok = f && !fclose(f) && list && pids && write_file("screen", data, len);
@@ -444,20 +759,21 @@ static Bool is_reply(Display *d, XEvent *e, XPointer w)
 }
 
 /* ダイアログから、ウィンドウマネージャに登録を頼む。X のメッセージはよそのアプリも送れるので、同じ利用者の
-   プロセスだけが送れるシグナルを使う。登録できたら true */
-bool session_ask(Window w)
+   プロセスだけが送れるシグナルを使う。登録できたら 1、できなければ 0、5 秒待っても返事がなければ -1 */
+int session_ask(Window w)
 {
     char name[16];
     snprintf(name, sizeof name, "WM_S%d", screen);
     Window wm = XGetSelectionOwner(dpy, XInternAtom(dpy, name, False));
     long pid = wm ? same_program(wm) : 0;
     XEvent e;
-    if (!pid || sigqueue(pid, SESSION_SIGNAL, (union sigval){.sival_int = (int)w})) return false;
-    for (int i = 0; i < 200; i++) {
-        if (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) return e.xclient.data.l[0];
+    while (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) {}  /* 前の求めへの、遅れた返事 */
+    if (!pid || sigqueue(pid, SESSION_SIGNAL, (union sigval){.sival_int = (int)w})) return 0;
+    for (int i = 0; i < 500; i++) {
+        if (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) return e.xclient.data.l[0] != 0;
         usleep(10000);
     }
-    return false;
+    return -1;
 }
 
 /* session_ask を受けて登録し、w に結果を知らせる */
@@ -530,15 +846,15 @@ void session_exit(void)
 
 /* ---- 開き直す ---- */
 
-/* leader のプロセスを、s-x-window が spawn で実行したか */
-static bool spawned(pid_t leader)
+/* もう group を割り当てたプロセス */
+static pid_t *owner;
+static int nowner;
+
+static bool owns(pid_t pid)
 {
-    char s[1024];
-    if (leader <= 0 || !contents(leader, "stat", s, sizeof s)) return false;
-    const char *p = strrchr(s, ')');  /* 名前には括弧や空白も入る */
-    char state;
-    int parent;
-    return p && sscanf(p + 1, " %c %d", &state, &parent) == 2 && parent == getpid();
+    for (int i = 0; i < nowner; i++)
+        if (owner[i] == pid) return true;
+    return false;
 }
 
 /* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
@@ -557,16 +873,22 @@ static bool take(Window w, Place *p)
     if (f) fclose(f);
     /* D-Bus から起動されるアプリなどは、実行したプロセスとは別のプロセスがウィンドウを開くので、コマンドで照らし
        合わせる。設定ファイルの startup やメニューから開いたものは、同じコマンドでも別のもの */
-    if (spawned(leader)) known = false;
+    if (spawned(leader) || (has_env(pid, SESSION_FROM "=1") && !has_terminal(pid))) known = false;
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
+        /* 1 つのプロセスのウィンドウは、1 つの group に入っている。ほかの group の分まで取らない */
+        if (s->group && s->owner != pid && owns(pid)) continue;
         int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
                   : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
         if (fit > best) best = fit, found = i;
     }
     if (found >= 0) {
         *p = waiting[found].place;
+        if (waiting[found].group && !owns(pid)) {
+            pid_t *q = realloc(owner, (nowner + 1) * sizeof *q);
+            if (q) owner = q, owner[nowner++] = pid;
+        }
         for (int i = 0; i < nwaiting; i++)
             if (waiting[i].group && waiting[i].group == waiting[found].group) waiting[i].owner = pid;
             /* D-Bus から起動されるアプリは、2 回目からの実行も、初めのプロセスがウィンドウを開く */
@@ -584,12 +906,15 @@ void session_restore(void)
     char p[4096], *line = NULL;
     size_t cap = 0;
     ssize_t n;
+    if (!knows_pids()) return;  /* どれがもう開いているかも、開いたものがどれかも分からない */
     FILE *f = path(p, sizeof p, "screen", false) ? fopen(p, "re") : NULL;
     if (!f) return;
+    int last = 0;
     while ((n = getline(&line, &cap, f)) > 0) {
         Saved s = {0};
         int max = 0, at = 0;
-        if (line[n - 1] == '\n') line[n - 1] = 0;
+        if (line[n - 1] != '\n') break;  /* 途中で切れている。違う引数で実行しない */
+        line[n - 1] = 0;
         if (sscanf(line, "%d %d %d %d %d %d%n", &s.place.r.x, &s.place.r.y, &s.place.r.w, &s.place.r.h, &max,
                    &s.group, &at) != 6 ||
             line[at] != '\t')
@@ -607,8 +932,14 @@ void session_restore(void)
         s.class = strdup(class);
         s.cmd = strdup(rest);
         const char *opener = rest;
-        for (int i = 0; !*rest && s.group && i < nwaiting; i++)
-            if (waiting[i].group == s.group) opener = waiting[i].opener;
+        /* いま動いているプロセスの番号や、ほかの group と重ならないように、番号を振り直す */
+        s.written = s.group;
+        if (s.group) s.group = --last;
+        for (int i = 0; s.written && i < nwaiting; i++)
+            if (waiting[i].written == s.written) {
+                s.group = waiting[i].group;
+                if (!*rest) opener = waiting[i].opener;
+            }
         s.opener = strdup(opener);
         waiting[nwaiting++] = s;
     }
@@ -627,7 +958,29 @@ void session_restore(void)
     give_up = now_ms() + WAIT_FOR;
 }
 
+/* D-Bus から起動されたアプリか */
+static bool by_dbus(Window w)
+{
+    XClassHint ch = {0};
+    char *cmd = NULL;
+    size_t len = 0;
+    int npids = 0, group = -1;
+    long pids[1];
+    FILE *f = open_memstream(&cmd, &len);
+    const bool ok = f && XGetClassHint(dpy, w, &ch) && ch.res_name && ch.res_class && write_command(f, w, &ch, pids, &npids, &group);
+    if (f) fclose(f);
+    free(cmd);
+    if (ch.res_name) XFree(ch.res_name);
+    if (ch.res_class) XFree(ch.res_class);
+    return ok && !group;
+}
+
 bool session_claim(Window w, Place *p)
 {
-    return still_opening() && take(w, p);  /* 後から自分で開いたものまで動かさない */
+    if (still_opening() && take(w, p)) return true;  /* 後から自分で開いたものまで動かさない */
+    if (now_ms() < startup_until && by_dbus(w)) {
+        const long one = 1;
+        XChangeProperty(dpy, w, XInternAtom(dpy, STARTUP_MARK, False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&one, 1);
+    }
+    return false;
 }

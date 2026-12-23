@@ -47,17 +47,19 @@ int app_ask(Window parent, const char *title, const char *msg, Field *f, const c
     XMapWindow(dpy, win);
     if (f) app_input(win);
     int held = -1, down = -1, got = -1;
+    bool resized = false, shut = false;
+    XEvent later;
     while (got < 0) {
         XEvent e;
         bool draw = false;
         if (!app_event(&e, -1) || app_clipboard(&e)) continue;
         if (e.xany.window != win) {
             if (e.type == Expose && !e.xexpose.count && redraw) redraw();
-            if (e.type == ConfigureNotify && redraw) {  /* 閉じた後で、大きさの変更に気づけるようにする */
-                XEvent again = e;
-                again.xclient = (XClientMessageEvent){.type = ClientMessage, .window = e.xany.window,
-                                                      .message_type = XInternAtom(dpy, "_SXW_RESIZED", False), .format = 32};
-                XSendEvent(dpy, e.xany.window, False, NoEventMask, &again);
+            if (e.type == ConfigureNotify) resized = true;
+            if (app_closed(&e)) {  /* 親も閉じる。取り消したことにして、親の処理に渡す */
+                shut = true;
+                later = e;
+                got = nb - 1;
             }
             continue;
         }
@@ -94,7 +96,14 @@ int app_ask(Window parent, const char *title, const char *msg, Field *f, const c
         canvas_free(&v);
     }
     if (f) app_input(parent);
+    app_hand_over(win, parent);
     XDestroyWindow(dpy, win);
+    if (shut) XPutBackEvent(dpy, &later);
+    if (resized) {  /* 開いている間に親の大きさが変わった。親の処理に気づかせる */
+        XEvent again = {.xclient = {.type = ClientMessage, .window = parent, .format = 32,
+                                    .message_type = XInternAtom(dpy, "_SXW_RESIZED", False)}};
+        XSendEvent(dpy, parent, False, NoEventMask, &again);
+    }
     return got;
 }
 
@@ -114,7 +123,7 @@ const MenuItem *app_menu(const Menu *m, const XEvent *e)
     while (menu_active()) {
         XEvent v;
         menu_tick();
-        if (!app_event(&v, menu_timeout())) continue;
+        if (!app_event(&v, menu_timeout()) || app_clipboard(&v)) continue;
         switch (v.type) {
         case ButtonPress:
             last_time = v.xbutton.time;
@@ -144,7 +153,13 @@ bool app_run(const char *const *argv)
     pid_t pid = fork();
     if (!pid) {
         setsid();
-        if (fork()) _exit(0);  /* 終わるのを待たなくてよいように、孫として動かす */
+        pid_t child = fork();  /* 終わるのを待たなくてよいように、孫として動かす */
+        if (child > 0) _exit(0);
+        if (child < 0) {
+            int why = errno;
+            while (write(p[1], &why, sizeof why) < 0 && errno == EINTR) {}
+            _exit(127);
+        }
         close(ConnectionNumber(dpy));
         execvp(argv[0], (char *const *)argv);
         int why = errno;

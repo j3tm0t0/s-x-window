@@ -136,7 +136,8 @@ Part frame_part(const Client *c, int px, int py);
 
 /* ewmh.c */
 void ewmh_init(Window w);
-void ewmh_tini(void);
+void ewmh_tini(bool restarting);
+void ewmh_adopted(void);
 void ewmh_geometry(void);
 void ewmh_lists(void);
 void ewmh_active(void);
@@ -272,6 +273,7 @@ void volume_expose(Window w);
 void volume_tini(void);
 
 /* session.c */
+#define SESSION_FROM "SXW_FROM_STARTUP"    /* startup から起動したプロセスの環境変数 */
 #define SESSION_SIGNAL SIGRTMIN            /* ダイアログが送ると、いまの画面を登録する */
 #define SESSION_SAVED "_SXW_SCREEN_SAVED"  /* 登録したかどうかを、ダイアログに返す */
 void session_settings(bool *always, bool *at_exit);
@@ -281,7 +283,7 @@ bool session_save(void);
 void session_changed(void);              /* ウィンドウを開いたり、動かしたりした */
 void session_startup(pid_t pid);           /* 設定ファイルの startup のプロセス */
 void session_carry(bool out);              /* それを、再起動の前後で引き継ぐ */
-bool session_ask(Window w);
+int session_ask(Window w);
 void session_request(Window w);
 void session_ending_by(pid_t pid);       /* 電源を切るなどのコマンドのプロセス */
 void session_reaped(pid_t pid, int status);
@@ -305,11 +307,13 @@ void app_move(const XButtonEvent *e);
 bool app_in(const Rect *r, int px, int py);  /* px と py は画素、r は論理ドット */
 Time app_time(const XEvent *e);
 void app_copy(Window w, const char *s, Time t);
+void app_hand_over(Window from, Window to);
 typedef enum { FETCH_OK, FETCH_REFUSED, FETCH_TIMEOUT, FETCH_BIG } FetchStatus;
 typedef struct {
     char *data;            /* 32 ビットのものは long の並び。末尾に 0 を足してある */
     size_t len;
     Atom type;
+    int format;
 } Fetched;
 FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f);
 FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f);

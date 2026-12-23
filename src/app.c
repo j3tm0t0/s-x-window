@@ -134,6 +134,7 @@ Time app_time(const XEvent *e)
 
 static char *copied;  /* クリップボードに置いている文字列 */
 static Time copied_at;
+static Window copied_by;
 
 void app_copy(Window w, const char *s, Time t)
 {
@@ -142,7 +143,16 @@ void app_copy(Window w, const char *s, Time t)
     free(copied);
     copied = p;
     copied_at = t;
+    copied_by = w;
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), w, t);
+}
+
+/* from が閉じるので、クリップボードの持ち主を to に替える */
+void app_hand_over(Window from, Window to)
+{
+    if (!copied || copied_by != from || XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) != from) return;
+    copied_by = to;
+    XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), to, copied_at);
 }
 
 /* type のイベントを、until (now_ms の時刻) まで待つ */
@@ -173,6 +183,7 @@ static long receive(Window w, Atom prop, size_t max, Fetched *f)
     if (rest) XDeleteProperty(dpy, w, prop);  /* 残りがあると、サーバーは消さない */
     size_t size = n * (fmt == 32 ? sizeof(long) : (size_t)fmt / 8);
     char *q;
+    f->format = fmt;
     if (f->type == XInternAtom(dpy, "INCR", False)) got = -2;
     else if (rest || f->len + size > max) got = -3;
     else if (p && fmt && (q = realloc(f->data, f->len + size + 1))) {
@@ -197,23 +208,15 @@ static Time stamp(Window w)
     return CurrentTime;
 }
 
-/* クリップボードの中身を target の種類で受け取る。t が CurrentTime なら、いまの時刻で求める。1 秒待っても届かなければあきらめる。
-   待っている間の操作は、受け取った後に処理される。data は使い終わったら free する */
-FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
+static FetchStatus fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
 {
-    char name[24];
-    static unsigned int count;
-    snprintf(name, sizeof name, "_SXW_PASTE_%u", count++ % 8);  /* 遅れて届いた前の返事と、混ざらないように */
-    Atom prop = XInternAtom(dpy, name, False);
+    Atom prop = XInternAtom(dpy, "_SXW_PASTE", False);
     XEvent e;
-    *f = (Fetched){0};
-    if (t == CurrentTime) t = stamp(w);  /* 前に求めたものへの遅れた返事と、時刻で見分ける */
-    XDeleteProperty(dpy, w, prop);
     XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), target, prop, w, t);
-    long long end = now_ms() + 1000;
+    const long long end = now_ms() + 1000, limit = end + 4000;  /* 少しずつ送り続けられても、合わせて 5 秒でやめる */
     do {
         if (!await(w, SelectionNotify, &e, end)) return FETCH_TIMEOUT;
-    } while (e.xselection.target != target || e.xselection.time != t ||
+    } while (e.xselection.selection != XInternAtom(dpy, "CLIPBOARD", False) || e.xselection.target != target || e.xselection.time != t ||
              (e.xselection.property != None && e.xselection.property != prop));
     if (e.xselection.property == None) return FETCH_REFUSED;
     while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
@@ -222,7 +225,7 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     if (got != -2) return got == -3 ? FETCH_BIG : FETCH_REFUSED;
     FetchStatus r = FETCH_TIMEOUT;
     bool big = false;
-    long long until = now_ms() + 1000, limit = now_ms() + 5000;  /* 少しずつ送り続けられても、5 秒でやめる */
+    long long until = now_ms() + 1000;
     while (await(w, PropertyNotify, &e, until)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
         long n = receive(w, prop, max, f);
@@ -243,15 +246,30 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     return r;
 }
 
+/* クリップボードの中身を target の種類で受け取る。t が CurrentTime なら、いまの時刻で求める。1 秒待っても届かなければあきらめる。
+   待っている間の操作は、受け取った後に処理される。data は使い終わったら free する */
+FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
+{
+    *f = (Fetched){0};
+    if (t == CurrentTime) t = stamp(w);
+    /* 毎回、別のウィンドウで受け取る。前に求めたものへの遅れた返事と混ざらず、途中でやめたときも、消えたことが
+       送る側に伝わる */
+    XSetWindowAttributes a = {.event_mask = PropertyChangeMask};
+    Window in = XCreateWindow(dpy, w, -10, -10, 1, 1, 0, 0, InputOnly, CopyFromParent, CWEventMask, &a);
+    FetchStatus r = fetch(in, target, max, t, f);
+    XDestroyWindow(dpy, in);
+    return r;
+}
+
 /* クリップボードの文字列を UTF-8 で受け取る。UTF8_STRING を渡せない持ち主には、STRING (ISO 8859-1) を求める */
 FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
 {
     FetchStatus r = app_fetch(w, UTF8_STRING, max, t, f);
-    if (r != FETCH_REFUSED && (r != FETCH_OK || f->type == UTF8_STRING)) return r;
+    if (r != FETCH_REFUSED && (r != FETCH_OK || (f->type == UTF8_STRING && f->format == 8))) return r;
     free(f->data);
     r = app_fetch(w, XA_STRING, max, t, f);
     if (r != FETCH_OK) return r;
-    char *s = f->type == XA_STRING ? malloc(f->len * 2 + 1) : NULL;
+    char *s = f->type == XA_STRING && f->format == 8 ? malloc(f->len * 2 + 1) : NULL;
     size_t n = 0;
     for (size_t i = 0; s && i < f->len; i++) {
         unsigned char c = f->data[i];
@@ -259,7 +277,7 @@ FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
         s[n++] = c < 0x80 ? c : 0x80 | (c & 0x3f);
     }
     free(f->data);
-    *f = (Fetched){.data = s, .len = n, .type = UTF8_STRING};
+    *f = (Fetched){.data = s, .len = n, .type = UTF8_STRING, .format = 8};
     if (!s) return FETCH_REFUSED;
     s[n] = 0;
     if (n <= max) return FETCH_OK;
@@ -321,6 +339,7 @@ static bool convert_many(Window w, Atom prop)
 bool app_clipboard(const XEvent *e)
 {
     if (e->type == SelectionClear) {
+        if (e->xselectionclear.window != copied_by) return true;  /* 自分の別のウィンドウに替えた */
         free(copied);
         copied = NULL;
         return true;

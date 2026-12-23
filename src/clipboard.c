@@ -103,44 +103,66 @@ static bool check(Window w, bool force)
 {
     static Window owner = 1;
     static long stamp;
-    static bool failed;  /* 前に返事がなかった。戻ったときに読み直す */
-    static long long rest;  /* 返事をしない持ち主には、間を空けて尋ねる */
+    static bool failed[2];  /* 前に返事がなかった。中身と、種類の一覧 */
+    static long long big[2];  /* 大きすぎたものを受け取り直すまでの間。中身と、種類の一覧 */
+    static long long rest[2];  /* 返事をしない持ち主には、間を空けて尋ねる */
     Window now = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False));
-    if (!force && now == owner && now_ms() < rest) return false;
+    const int k = mode == LIST;
+    if (now == owner && failed[k] && now_ms() < rest[k]) {
+        if (!force) return false;
+        free(data);
+        data = NULL;
+        len = 0;
+        note = "返事がない";
+        layout();
+        return true;
+    }
     long at = 0;
     Fetched f = {0};
     FetchStatus r = now == None ? FETCH_REFUSED : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
-    if (r == FETCH_OK && f.len >= sizeof at) memcpy(&at, f.data, sizeof at);
+    if (r == FETCH_OK && f.type == XA_INTEGER && f.format == 32 && f.len == sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
-    rest = r == FETCH_TIMEOUT ? now_ms() + 5000 : 0;
-    if (!force && !failed && now == owner && at == stamp && (at || now == None)) return false;
+    const bool silent = r == FETCH_TIMEOUT;  /* 何を求めても返事がない */
+    if (!force && !failed[k] && now == owner && at == stamp && (at || now == None)) return false;
+    if (now != owner || at != stamp) big[0] = big[1] = 0, failed[0] = failed[1] = false;
     owner = now;
     stamp = at;
 
     char *d = NULL;
     size_t n = 0;
-    const char *why = "文字列ではない";
+    const char *why = mode == LIST ? "種類が分からない" : "文字列ではない";
     f = (Fetched){0};
     if (now == None) why = "何も入っていない";
+    else if (r != FETCH_TIMEOUT && now_ms() < big[mode == LIST]) r = FETCH_BIG;
     else if (r != FETCH_TIMEOUT)
-        r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 4096 * sizeof(Atom), CurrentTime, &f)
+        r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 65536 * sizeof(Atom), CurrentTime, &f)
                          : app_fetch_text(w, LIMIT, CurrentTime, &f);
-    failed = r == FETCH_TIMEOUT;
-    if (failed) {
+    failed[k] = r == FETCH_TIMEOUT;
+    if (silent) failed[!k] = true;
+    if (failed[k]) {
         why = "返事がない";
-        rest = now_ms() + 5000;
+        rest[k] = now_ms() + 5000;
+        if (silent) rest[!k] = rest[k];
     }
+    if (r == FETCH_BIG && now_ms() >= big[mode == LIST]) big[mode == LIST] = now_ms() + 5000;
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
         d = f.data;
         n = f.len;
         f.data = NULL;
-    } else if (f.data && mode == LIST && f.type == XA_ATOM) {
+    } else if (f.data && mode == LIST && f.type == XA_ATOM && f.format == 32) {
         FILE *m = open_memstream(&d, &n);
-        for (size_t i = 0; m && i < f.len / sizeof(Atom) && r != FETCH_BIG; i++) {
+        const int count = r == FETCH_BIG ? 0 : f.len / sizeof(Atom);
+        for (int at = 0; m && at < count && r != FETCH_BIG; at += 64) {  /* まとめて聞く。1 つずつだと、多いときに待たせる */
+            char *name[64] = {0};
+            const int k = count - at < 64 ? count - at : 64;
             trap_errors();
-            char *name = XGetAtomName(dpy, ((Atom *)f.data)[i]);
-            if (!untrap_errors() && name) fprintf(m, "%s\n", name);
-            if (name) XFree(name);
+            if (!XGetAtomNames(dpy, (Atom *)f.data + at, k, name))  /* 正しくないものが混ざると、どれも受け取れない */
+                for (int i = 0; i < k; i++) name[i] = XGetAtomName(dpy, ((Atom *)f.data)[at + i]);
+            untrap_errors();
+            for (int i = 0; i < k; i++) {
+                if (name[i]) fprintf(m, "%s\n", name[i]);
+                if (name[i]) XFree(name[i]);
+            }
             if (ftell(m) > LIMIT) r = FETCH_BIG;  /* 長い名前が続くと、受け取った大きさよりずっと大きくなる */
         }
         if (m) fclose(m);

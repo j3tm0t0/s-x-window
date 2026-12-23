@@ -1,11 +1,14 @@
 /* ファイル窓、ドライブトレイ、ごみ箱 */
 #define _GNU_SOURCE
 #include "sxw.h"
+#include <X11/Xatom.h>
 #include <X11/keysym.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,12 +25,19 @@
 
 enum kind { DIR_WINDOW, TRASH_WINDOW, DRIVE_WINDOW };
 
+/* 名前が同じでも、別のファイルに替わっていないかを見分ける。番号は使い回されるので、作った時刻も比べる */
+typedef struct {
+    unsigned long long dev, ino;
+    long long sec, nsec;
+} Id;
+
 typedef struct {
     char *name;         /* 表示する名前。フォルダとごみ箱では、ファイルの名前でもある */
     char *path;         /* ドライブトレイで開くもの。NULL ならごみ箱 */
     char *device;       /* 取り出せるドライブの装置 */
     enum { FOLDER, FILE_, PROGRAM, DRIVE, HOME, TRASH } type;
     bool sel;
+    Id id;
 } Item;
 
 static enum kind kind;
@@ -195,7 +205,28 @@ static void add(const char *name, const char *path, const char *device, int type
         if (!p) return;
         item = p;
     }
-    item[nitem++] = (Item){strdup(name), path ? strdup(path) : NULL, device ? strdup(device) : NULL, type, false};
+    item[nitem++] = (Item){strdup(name), path ? strdup(path) : NULL, device ? strdup(device) : NULL, type, false, {0}};
+}
+
+static bool identify(int dir, const char *path, Id *id)
+{
+    struct statx x;
+    if (statx(dir, path, AT_SYMLINK_NOFOLLOW, STATX_INO | STATX_BTIME, &x)) return false;
+    *id = (Id){(unsigned long long)x.stx_dev_major << 32 | x.stx_dev_minor, x.stx_ino, 0, 0};
+    if (x.stx_mask & STATX_BTIME) id->sec = x.stx_btime.tv_sec, id->nsec = x.stx_btime.tv_nsec;
+    return true;
+}
+
+static bool same_id(const Id *a, const Id *b)
+{
+    return a->dev == b->dev && a->ino == b->ino && a->sec == b->sec && a->nsec == b->nsec;
+}
+
+/* path が、一覧に出したときのものか */
+static bool still(const char *path, const Id *was)
+{
+    Id now;
+    return identify(AT_FDCWD, path, &now) && same_id(&now, was);
 }
 
 static int by_name(const void *a, const void *b)
@@ -220,6 +251,15 @@ static bool trash_dir(char *s, size_t n, const char *sub, bool make)
     int len = data && *data == '/' ? snprintf(s, n, "%s/Trash/%s", data, sub)
               : home && *home == '/' ? snprintf(s, n, "%s/.local/share/Trash/%s", home, sub) : -1;
     if (len < 0 || (size_t)len >= n) return false;
+    /* リンクだと、空にするときに、ごみ箱ではないところのものを消してしまう */
+    struct stat st;
+    char *last = strrchr(s, '/');
+    *last = 0;  /* Trash そのもの */
+    bool link = !lstat(s, &st) && !S_ISDIR(st.st_mode);
+    *last = '/';
+    link = link || (!lstat(s, &st) && !S_ISDIR(st.st_mode));
+    errno = link ? ENOTDIR : 0;
+    if (link) return false;
     if (!make) return true;
     for (char *p = strchr(s + 1, '/');; p = strchr(p + 1, '/')) {
         if (p) *p = 0;
@@ -248,33 +288,70 @@ static bool under(const char *path, const char *dir)
     return !strncmp(path, dir, n) && path[n] == '/';
 }
 
+static FILE *mounts(void)
+{
+    const char *from = getenv("SXW_MOUNTINFO");  /* 試験用 */
+    return fopen(from ? from : "/proc/self/mountinfo", "re");
+}
+
+/* mountinfo の次の行を読む。終われば false */
+static bool next_mount(FILE *f, char *at, char *dev, Id *id)
+{
+    char *line = NULL;
+    size_t cap = 0;
+    bool got = false;
+    while (f && !got && getline(&line, &cap, f) > 0) {
+        unsigned mount, major, minor;
+        char *dash = strstr(line, " - ");
+        if (!dash || sscanf(line, "%u %*s %u:%u %*s %4095s", &mount, &major, &minor, at) != 4 || sscanf(dash + 3, "%*s %4095s", dev) != 1) continue;
+        unescape(at);
+        unescape(dev);
+        *id = (Id){(unsigned long long)major << 32 | minor, mount, 0, 0};
+        got = true;
+    }
+    free(line);
+    return got;
+}
+
+/* 一覧に出したときと同じドライブが、同じところにあるか */
+static bool still_mounted(const Item *d)
+{
+    char at[4096], dev[4096];
+    Id id;
+    bool found = false;
+    FILE *f = mounts();
+    while (!found && next_mount(f, at, dev, &id)) found = same_id(&id, &d->id) && !strcmp(at, d->path) && !strcmp(dev, d->device);
+    if (f) fclose(f);
+    return found;
+}
+
 static void list_drives(void)
 {
     const char *home = getenv("HOME");
     add("ごみ箱", NULL, NULL, TRASH);
     if (home) add("ホーム", home, NULL, HOME);
     add("システム", "/", NULL, DRIVE);
-    const char *from = getenv("SXW_MOUNTINFO");  /* 試験用 */
-    FILE *f = fopen(from ? from : "/proc/self/mountinfo", "re");
-    char *line = NULL;
-    size_t cap = 0;
-    while (f && getline(&line, &cap, f) > 0) {
-        char at[4096], dev[4096], *dash = strstr(line, " - ");
-        if (!dash || sscanf(line, "%*s %*s %*s %*s %4095s", at) != 1 || sscanf(dash + 3, "%*s %4095s", dev) != 1) continue;
-        unescape(at);
-        unescape(dev);
+    char at[4096], dev[4096];
+    Id id;
+    FILE *f = mounts();
+    while (next_mount(f, at, dev, &id)) {
         bool removable = under(at, "/media") || under(at, "/run/media");
         if (!removable && !under(at, "/mnt")) continue;
         add(strrchr(at, '/') + 1, at, removable && under(dev, "/dev") ? dev : NULL, DRIVE);
+        if (nitem) item[nitem - 1].id = id;
     }
-    free(line);
     if (f) fclose(f);
 }
 
 static void list_dir(void)
 {
-    DIR *d = opendir(here);
+    char s[4096];
     trouble = NULL;
+    if (kind == TRASH_WINDOW && !trash_dir(s, sizeof s, "files", false)) {
+        trouble = strerror(errno);
+        return;
+    }
+    DIR *d = opendir(here);
     if (!d) {
         if (kind != TRASH_WINDOW || errno != ENOENT) trouble = strerror(errno);
         return;
@@ -286,6 +363,7 @@ static void list_dir(void)
         bool ok = !fstatat(dirfd(d), e->d_name, &st, 0);
         add(e->d_name, NULL, NULL, ok && S_ISDIR(st.st_mode) ? FOLDER
             : ok && S_ISREG(st.st_mode) && st.st_mode & 0111 ? PROGRAM : FILE_);
+        if (nitem) identify(dirfd(d), e->d_name, &item[nitem - 1].id);
     }
     closedir(d);
     if (nitem) qsort(item, nitem, sizeof *item, by_name);
@@ -302,7 +380,13 @@ static void layout(void)
     scroll_to(&bar, bar.pos);
 }
 
-/* 読み直す。選んであったものは、名前で選び直す */
+/* どちらも NULL か、同じ文字列 */
+static bool alike(const char *a, const char *b)
+{
+    return a && b ? !strcmp(a, b) : a == b;
+}
+
+/* 読み直す。選んであったものを選び直す */
 static void load(void)
 {
     Item *old = item;
@@ -316,9 +400,12 @@ static void load(void)
     stamp = st.st_mtim;
     if (kind == DRIVE_WINDOW) list_drives();
     else list_dir();
-    for (int i = 0; i < nitem; i++) {
-        for (int j = 0; j < nold; j++)
-            if (old[j].sel && !strcmp(old[j].name, item[i].name)) item[i].sel = true;
+    for (int i = 0, from = 0; i < nitem; i++) {
+        /* フォルダの一覧はどちらも同じ順に並んでいるので、前から順に比べる。総当たりだと、数が多いときに待たせる */
+        while (kind != DRIVE_WINDOW && from < nold && by_name(&old[from], &item[i]) < 0) from++;
+        for (int j = from; j < (kind == DRIVE_WINDOW || from == nold ? nold : from + 1); j++)
+            if (old[j].sel && !strcmp(old[j].name, item[i].name) && same_id(&old[j].id, &item[i].id) &&
+                alike(old[j].path, item[i].path) && alike(old[j].device, item[i].device)) item[i].sel = true;
         if (at && !strcmp(at, item[i].name)) cursor = i;
     }
     free(at);
@@ -342,7 +429,9 @@ static bool changed(void)
         nitem = 0;
         list_drives();
         bool same = nitem == nold;
-        for (int i = 0; same && i < nitem; i++) same = !strcmp(item[i].name, old[i].name);
+        for (int i = 0; same && i < nitem; i++) 
+            same = alike(item[i].name, old[i].name) && alike(item[i].path, old[i].path) && alike(item[i].device, old[i].device) &&
+                   same_id(&item[i].id, &old[i].id);
         clear();
         free(item);
         item = old;
@@ -475,16 +564,195 @@ static void open_item(int i)
 
 /* ---- 子プロセスで行う仕事 ---- */
 
-typedef struct { char *from, *to, *info; } Move;  /* info: 一緒に消す、ごみ箱の記録 */
+/* 中身が変わったかを見分けるもの。strict には ctime も入れる。ctime は、名前を変えたときと、ハードリンクの 1 つを
+   消したときにも変わるので、動かす前だけ比べる */
+typedef struct {
+    unsigned long long sum, strict;
+    bool locked;  /* 書き込めないフォルダに中身があり、消しきれない */
+} Look;
+
+typedef struct {
+    char *from, *to;
+    char *info;      /* 終わったら消す、ごみ箱の記録 */
+    char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
+    Id was;          /* 選んだときのもの。確かめないなら 0 */
+    Look seen;       /* 消すと決めたときの中身 */
+    bool same;       /* 消し始めたとき、それから変わっていなかった */
+} Move;
 static Move *todo;
 static int ntodo;
 
-static void plan(const char *from, const char *to, const char *info)
+static Move *plan(const char *from, const char *to, const char *info)
 {
     Move *p = realloc(todo, (ntodo + 1) * sizeof *p);
-    if (!p) return;
+    if (!p) return NULL;
     todo = p;
-    todo[ntodo++] = (Move){strdup(from), to ? strdup(to) : NULL, info ? strdup(info) : NULL};
+    todo[ntodo] = (Move){.from = strdup(from), .to = to ? strdup(to) : NULL, .info = info ? strdup(info) : NULL};
+    return &todo[ntodo++];
+}
+
+static bool exists(const char *p)
+{
+    struct stat st;
+    return !lstat(p, &st) || errno != ENOENT;
+}
+
+/* 行き先に何かあれば、上書きせずに失敗する */
+static int rename_new(const char *from, const char *to)
+{
+    if (!renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)) return 0;
+    if (errno != EINVAL && errno != ENOSYS) return -1;
+    /* exFAT などでは使えない。空のものを先に作って名前を取り、それと置き換える */
+    struct stat st;
+    if (lstat(from, &st)) return -1;
+    const bool dir = S_ISDIR(st.st_mode);
+    int fd = -1;
+    if (dir ? mkdir(to, 0700) : (fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0) return -1;
+    if (fd >= 0) close(fd);
+    if (!rename(from, to)) return 0;
+    const int why = errno;
+    if (dir) rmdir(to);
+    else unlink(to);
+    return errno = why, -1;
+}
+
+/* path か、その下に、マウントしたものがあるか。rm の --one-file-system は、同じファイルシステムの別の場所をマウント
+   したもの (mount --bind) には入ってしまう */
+static bool mounted_below(const char *path)
+{
+    char dir[8192], real[PATH_MAX + 260], at[4096], *line = NULL;
+    const char *name = strrchr(path, '/');
+    size_t cap = 0;
+    if (!name || snprintf(dir, sizeof dir, "%.*s", name == path ? 1 : (int)(name - path), path) >= (int)sizeof dir ||
+        !realpath(dir, real))
+        return true;
+    if (!strcmp(real, "/")) *real = 0;
+    strncat(real, name, 256);
+    const char *test = getenv("SXW_MOUNTINFO");  /* 試験用 */
+    FILE *f = test ? fopen(test, "re") : NULL;
+    if (!f) f = fopen("/proc/self/mountinfo", "re");
+    if (!f) return true;
+    bool found = false;
+    while (!found && getline(&line, &cap, f) > 0) {
+        if (sscanf(line, "%*s %*s %*s %*s %4095s", at) != 1) continue;
+        unescape(at);
+        found = !strcmp(at, real) || under(at, real);
+    }
+    free(line);
+    fclose(f);
+    return found;
+}
+
+/* op は cp、rm。終わるのを待つ */
+static bool perform(char op, const char *from, const char *to)
+{
+    if (op == 'r' && mounted_below(from)) return false;
+    pid_t p = fork();
+    if (!p) {
+        if (op == 'c') execlp("cp", "cp", "-a", "-T", "--update=none-fail", "--", from, to, (char *)NULL);
+        /* 26.04 で /usr/bin にある cp と rm は GNU 版。Rust 版の rm は --one-file-system を扱わない */
+        if (op == 'r') execlp("rm", "rm", "-rf", "--one-file-system", "--", from, (char *)NULL);
+        _exit(127);
+    }
+    int st = 1;
+    while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    return p > 0 && !st;
+}
+
+/* path とその下の、名前、番号、大きさ、変わった時刻をまとめた値。並びは、同じフォルダなら変わらない */
+static Look look;
+
+static void mix(unsigned long long *sum, const void *p, size_t n)
+{
+    for (const unsigned char *c = p; n--; c++) *sum = (*sum ^ *c) * 1099511628211ull;
+}
+
+static size_t root_length;
+
+static int visit(const char *path, const struct stat *st, int type, struct FTW *at)
+{
+    (void)type;
+    mix(&look.sum, path + root_length, strlen(path + root_length) + 1);
+    mix(&look.sum, &st->st_ino, sizeof st->st_ino);
+    mix(&look.sum, &st->st_size, sizeof st->st_size);
+    mix(&look.sum, &st->st_mtim, sizeof st->st_mtim);
+    mix(&look.strict, &st->st_ctim, sizeof st->st_ctim);
+    if (at->level) {
+        static char dir[8192];
+        snprintf(dir, sizeof dir, "%.*s", at->base, path);
+        if (access(dir, W_OK | X_OK)) look.locked = true;
+    }
+    return 0;
+}
+
+static bool measure(const char *path, Look *out)
+{
+    look = (Look){14695981039346656037ull, 14695981039346656037ull, false};
+    root_length = strlen(path);
+    const bool ok = !nftw(path, visit, 32, FTW_PHYS | FTW_MOUNT);
+    *out = look;
+    return ok;
+}
+
+/* 消す前に、was を調べたときから変わっていないかを確かめる */
+static bool unchanged(const char *path, const Look *was)
+{
+    Look now;
+    return measure(path, &now) && now.sum == was->sum && now.strict == was->strict && !now.locked;
+}
+
+/* path の、up だけ上のフォルダに、隠したフォルダを作る。in は、その中に置くものの名前 */
+static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
+{
+    snprintf(dir, n, "%s", path);
+    for (int i = 0; i < up; i++) *strrchr(dir, '/') = 0;
+    if (strlen(dir) + 20 > n) return false;
+    strcat(dir, "/.sxw-XXXXXX");
+    if (!mkdtemp(dir)) return false;
+    strcpy(in, dir);
+    strcat(in, "/x");
+    return true;
+}
+
+/* was を調べたときから中身が変わっていなければ、消す。先に unchanged で確かめておく。調べている間に保存されたものを消さないように、先に隠して、
+   ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す */
+static bool dispose(const char *path, int up, const Look *was, const char *from, const char *to)
+{
+    char dir[8192], in[8192];
+    Look now;
+    if (mounted_below(path) || !hide_place(path, up, dir, in, sizeof dir)) return false;
+    bool ok = !rename_new(path, in);
+    if (ok) {
+        ok = measure(in, &now) && now.sum == was->sum && (!to || !rename_new(from, to)) && perform('r', in, NULL);
+        if (!ok) rename_new(in, path);  /* 権限がなくて消せなかったものも、見えるところに戻す */
+    }
+    rmdir(dir);  /* 戻せなかったときは、中に残っている */
+    return ok;
+}
+
+/* 移す。別のドライブへは、写し終えてから元のものを消す。写している途中のものが見えて、消されたり使われたりしないように、
+   隠したフォルダに写してから入れる。写している間に元のものが変わっていれば、消さずにやめる */
+static bool move(const Move *m)
+{
+    char stage[8192], in[8192];
+    Look before;
+    if (!rename_new(m->from, m->to)) return true;
+    if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before) || before.locked) return false;
+    if (!hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage)) return false;  /* ごみ箱へは、files ではなく Trash の中 */
+    const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, 1, &before, in, m->to);
+    perform('r', stage, NULL);
+    return ok;
+}
+
+static void forget(void)
+{
+    for (int i = 0; i < ntodo; i++) {
+        free(todo[i].from);
+        free(todo[i].to);
+        free(todo[i].info);
+        free(todo[i].undo);
+    }
+    ntodo = 0;
 }
 
 /* todo を順に実行する。op は cp、mv、rm */
@@ -496,36 +764,46 @@ static void start(const char *op, const char *name)
     if (!job && ntodo) {
         close(ConnectionNumber(dpy));
         int bad = 0;
+        /* 1 つを消すと、それとハードリンクになっているものの ctime も変わるので、先にすべて確かめる */
+        for (int i = 0; *op == 'r' && i < ntodo; i++) todo[i].same = unchanged(todo[i].from, &todo[i].seen);
         for (int i = 0; i < ntodo; i++) {
-            pid_t p = fork();
-            if (!p) {
-                if (*op == 'c') execlp("cp", "cp", "-a", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
-                if (*op == 'm') execlp("mv", "mv", "-n", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
-                if (*op == 'r') execlp("rm", "rm", "-rf", "--one-file-system", "--", todo[i].from, (char *)NULL);
-                _exit(127);
+            if (todo[i].to && exists(todo[i].to)) {  /* 名前を決めた後でできた。上書きしない */
+                if (todo[i].undo) unlink(todo[i].undo);
+                bad = 1;
+                continue;
             }
-            int st = 1;
-            while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+            /* 確かめてから、ほかのアプリが同じ名前の別のものに替えていれば、消したり動かしたりしない */
+            if (((*op == 'r' || todo[i].was.ino) && !still(todo[i].from, &todo[i].was)) || (*op == 'r' && !todo[i].same)) {
+                if (todo[i].undo) unlink(todo[i].undo);
+                bad = 1;
+                continue;
+            }
             struct stat sb;
-            bool ok = p > 0 && !st && (*op == 'c' || lstat(todo[i].from, &sb));  /* mv -n は、断っても成功で終わる */
+            const bool ok = *op == 'm' ? move(&todo[i])
+                            : *op == 'r' ? dispose(todo[i].from, 2, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
+                            : perform('c', todo[i].from, todo[i].to);
             if (ok && todo[i].info) unlink(todo[i].info);
+            if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) unlink(todo[i].undo);
             bad |= !ok;
         }
         _exit(bad);
     }
-    if (job < 0) job = 0;
-    for (int i = 0; i < ntodo; i++) {
-        free(todo[i].from);
-        free(todo[i].to);
-        free(todo[i].info);
+    const bool failed = job < 0;
+    if (failed) {
+        job = 0;
+        for (int i = 0; i < ntodo; i++)
+            if (todo[i].undo) unlink(todo[i].undo);
     }
-    ntodo = 0;
+    forget();
+    if (failed) tell("ファイル窓", "%sできない。プログラムを実行できない", name);
 }
 
-static bool exists(const char *p)
+/* 一緒に貼り付けるものの行き先になっているか */
+static bool planned(const char *p)
 {
-    struct stat st;
-    return !lstat(p, &st) || errno != ENOENT;
+    for (int i = 0; i < ntodo; i++)
+        if (todo[i].to && !strcmp(todo[i].to, p)) return true;
+    return false;
 }
 
 /* 仕事が終わっていれば後始末をする */
@@ -545,11 +823,15 @@ static bool fresh(char *out, size_t n, const char *dir, const char *name)
     if (!join(out, n, dir, name)) return false;
     const char *dot = strrchr(name, '.');
     if (!dot || dot == name) dot = name + strlen(name);
-    for (int i = 2; exists(out); i++) {
-        char s[512];
-        if (i > 9999 || snprintf(s, sizeof s, "%.*s (%d)%s", (int)(dot - name), name, i, dot) >= (int)sizeof s ||
-            !join(out, n, dir, s))
-            return false;
+    for (int i = 2; exists(out) || planned(out); i++) {
+        char s[600];
+        const int more = snprintf(NULL, 0, " (%d)%s", i, dot);
+        int l = dot - name;
+        if (i > 9999 || more >= 255) return false;
+        /* 番号の分だけ短くして、名前の長さの上限に収める */
+        if (l + more > 255) for (l = 255 - more; l > 0 && ((unsigned char)name[l] & 0xc0) == 0x80; l--) {}
+        snprintf(s, sizeof s, "%.*s (%d)%s", l, name, i, dot);
+        if (!join(out, n, dir, s)) return false;
     }
     return true;
 }
@@ -564,18 +846,25 @@ static void put_uri(FILE *f, const char *p)
     }
 }
 
-static void decode(char *s)
+/* 途中に %00 があれば、別の名前になってしまうので false */
+static bool decode(char *s)
 {
     char *d = s;
     for (; *s; s++) {
         unsigned int c;
         if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2]) && sscanf(s + 1, "%2x", &c) == 1) {
+            if (!c) return false;
             *d++ = c;
             s += 2;
         } else *d++ = *s;
     }
     *d = 0;
+    return true;
 }
+
+/* 切り取ったときのファイルの番号。貼り付けるまでに同じ名前の別のものに替わっていれば、動かさない。
+   クリップボードを持つウィンドウに、中身と同じ順で付けておく */
+#define IDS "_SXW_FILE_IDS"
 
 static void copy(bool cut, Time t)
 {
@@ -583,11 +872,14 @@ static void copy(bool cut, Time t)
     size_t n = 0;
     FILE *f = open_memstream(&s, &n);
     if (!f) return;
+    Id *ids = malloc((nitem + 1) * sizeof *ids);
+    int nids = 0;
     fprintf(f, "x-special/nautilus-clipboard\n%s\n", cut ? "cut" : "copy");
     for (int i = 0; i < nitem; i++)
         if (item[i].sel) {
             char p[8192];
             if (!join(p, sizeof p, here, item[i].name)) continue;
+            if (ids) ids[nids++] = item[i].id;
             fputs("file://", f);
             put_uri(f, p);
             fputc('\n', f);
@@ -595,17 +887,39 @@ static void copy(bool cut, Time t)
     fclose(f);
     app_copy(win, s, t);
     free(s);
+    XChangeProperty(dpy, win, XInternAtom(dpy, IDS, False), XA_CARDINAL, 8, PropModeReplace, (unsigned char *)ids,
+                    nids * sizeof *ids);
+    free(ids);
 }
 
 static void paste(Time t)
 {
     char *s = app_paste(win, t), *rest = s, *line;
-    bool cut = false;
+    /* ふつうの文章にファイルの場所が書いてあっても、動かしたりしない */
+    line = strsep(&rest, "\n");
+    const char *what = line && !strcmp(line, "x-special/nautilus-clipboard") ? strsep(&rest, "\n") : NULL;
+    const bool cut = what && !strcmp(what, "cut");
+    bool bad = false;
+    Atom type;
+    int fmt;
+    unsigned long nids = 0, left;
+    unsigned char *ids = NULL;
+    Window from_win = what ? XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) : None;
+    trap_errors();
+    if (from_win) XGetWindowProperty(dpy, from_win, XInternAtom(dpy, IDS, False), 0, 1 << 22, False, XA_CARDINAL, &type, &fmt,
+                                     &nids, &left, &ids);
+    untrap_errors();
+    bool known = ids && fmt == 8;
+    unsigned long at = 0;
+    if (!cut && (!what || strcmp(what, "copy"))) rest = NULL;
     while ((line = strsep(&rest, "\r\n"))) {
-        if (!strcmp(line, "cut")) cut = true;
         if (strncmp(line, "file:///", 8)) continue;
+        const unsigned long k = at++;
         char *from = line + 7, to[8192];
-        decode(from);
+        if (!decode(from)) {
+            bad = true;
+            continue;
+        }
         size_t n = strlen(from);
         while (n > 1 && from[n - 1] == '/') from[--n] = 0;
         char *name = strrchr(from, '/');
@@ -613,11 +927,27 @@ static void paste(Time t)
         char parent[8192];
         snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
         if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
-        if (fresh(to, sizeof to, here, name + 1)) plan(from, to, NULL);
-        /* 2 つ目も同じ名前なら、mv -n と cp は重ならないように断る */
+        Move *m = under(here, from) || !strcmp(here, from) ? NULL  /* 自分の中へは入れられない */
+                  : fresh(to, sizeof to, here, name + 1) ? plan(from, to, NULL) : NULL;
+        if (!m) bad = true;
+        Id id = {0};
+        if (known && (k + 1) * sizeof id <= nids) memcpy(&id, ids + k * sizeof id, sizeof id);
+        if (!id.ino) known = false;  /* ファイル窓が書いたものではない */
+        if (m && cut) m->was = id;  /* コピーでは、保存し直して別のファイルになっていても、新しいほうを写せばよい */
     }
+    /* ファイル窓でコピーしたり切り取ったりしたものではない。文章に同じ書き方があっただけかもしれないので、確かめる */
+    if (ntodo && (!known || nids / sizeof(Id) != at)) {
+        char q[128];
+        snprintf(q, sizeof q, "ほかのアプリで%sした %d 個を、ここに%sする。", cut ? "切り取り" : "コピー", ntodo, cut ? "移動" : "コピー");
+        if (app_ask(win, "ファイル窓", q, NULL, (const char *const[]){"実行", "取消", NULL}, redraw)) {
+            forget();
+            bad = false;
+        }
+    }
+    if (ids) XFree(ids);
     free(s);
     if (ntodo) start(cut ? "mv" : "cp", cut ? "移動" : "コピー");
+    if (bad) tell("ファイル窓", "%sできないものがあった。名前が正しくないか、自分の中へ入れようとした", cut ? "移動" : "コピー");
 }
 
 /* ---- ごみ箱 ---- */
@@ -628,8 +958,11 @@ static bool reserve(const char *path, const char *name, char *to, char *info, si
     char files[4096], infos[4096], s[600];
     if (!trash_dir(files, sizeof files, "files", true) || !trash_dir(infos, sizeof infos, "info", true)) return false;
     for (int i = 1; i < 10000; i++) {
-        if (i == 1) snprintf(s, sizeof s, "%s", name);
-        else snprintf(s, sizeof s, "%s.%d", name, i);
+        /* 後ろに番号と .trashinfo を付けても、名前の長さの上限 (255 バイト) に収める。元の名前は記録に書く */
+        int l = strlen(name);
+        if (l > 235) for (l = 235; l > 0 && ((unsigned char)name[l] & 0xc0) == 0x80; l--) {}
+        if (i == 1) snprintf(s, sizeof s, "%.*s", l, name);
+        else snprintf(s, sizeof s, "%.*s.%d", l, name, i);
         if (!join(to, n, files, s)) return false;
         size_t len = strlen(s);
         if (len + 11 > sizeof s) return false;
@@ -655,19 +988,23 @@ static bool reserve(const char *path, const char *name, char *to, char *info, si
 
 static void throw_away(void)
 {
-    char inside[4096];
+    char inside[PATH_MAX] = "", files[4096];
     bool ok = true;
+    if (trash_dir(files, sizeof files, "files", true) && realpath(files, inside)) *strrchr(inside, '/') = 0;
     for (int i = 0; i < nitem; i++) {
         char p[8192], to[8192], info[8192];
         if (!item[i].sel || !join(p, sizeof p, here, item[i].name)) continue;
-        /* ごみ箱を含むフォルダは、自分の中へ移すことになる */
-        if (trash_dir(inside, sizeof inside, "files", false) && (under(inside, p) || !strcmp(inside, p) || under(p, inside))) {
+        /* ごみ箱を含むフォルダは、自分の中へ移すことになる。ごみ箱の中のものも、記録と食い違ってしまう */
+        if (!still(p, &item[i].id) || (*inside && (under(inside, p) || !strcmp(inside, p) || under(p, inside)))) {
             ok = false;
             continue;
         }
         if (!reserve(p, item[i].name, to, info, sizeof to)) ok = false;
-        else if (!rename(p, to)) continue;
-        else if (errno == EXDEV) plan(p, to, NULL);  /* 別のドライブからは、写してから消す */
+        else if (!rename_new(p, to)) continue;
+        else if (errno == EXDEV) {  /* 別のドライブからは、写してから消す */
+            Move *m = plan(p, to, NULL);
+            if (m) m->undo = strdup(info), m->was = item[i].id;
+        }
         else {
             unlink(info);
             ok = false;
@@ -686,13 +1023,15 @@ static bool origin(const char *name, char *path, size_t n, char *info, size_t ni
     if (!trash_dir(dir, sizeof dir, "info", false) ||
         snprintf(s, sizeof s, "%s.trashinfo", name) >= (int)sizeof s || !join(info, ninfo, dir, s))
         return false;
-    FILE *f = fopen(info, "re");
+    struct stat st;
+    const int fd = open(info, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);  /* 名前つきパイプなどで止まらないように */
+    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
+    if (fd >= 0 && !f) close(fd);
     bool ok = false;
     while (f && !ok && fgets(line, sizeof line, f))
         if (!strncmp(line, "Path=/", 6)) {
             line[strcspn(line, "\n")] = 0;
-            decode(line + 5);
-            ok = snprintf(path, n, "%s", line + 5) < (int)n;
+            ok = decode(line + 5) && snprintf(path, n, "%s", line + 5) < (int)n;
         }
     if (f) fclose(f);
     return ok;
@@ -705,7 +1044,10 @@ static void restore(void)
         char from[8192], to[8192], info[8192];
         if (!item[i].sel || !join(from, sizeof from, here, item[i].name)) continue;
         if (!origin(item[i].name, to, sizeof to, info, sizeof info) || exists(to)) bad++;
-        else plan(from, to, info);
+        else {
+            Move *m = plan(from, to, info);
+            if (m) m->was = item[i].id;
+        }
     }
     if (ntodo) start("mv", "移動");
     if (bad) tell("ごみ箱", "元に戻せないものがあった。元の場所が分からないか、同じ名前のものがある%s", "");
@@ -714,17 +1056,20 @@ static void restore(void)
 /* ごみ箱の中のものを消す。all なら全部 */
 static void erase(bool all)
 {
-    int n = all ? nitem : selected();
     char s[128];
+    int n = 0;
+    for (int i = 0; i < nitem; i++) {
+        char p[8192], path[8192], info[8192] = "";
+        if ((!all && !item[i].sel) || !join(p, sizeof p, here, item[i].name)) continue;
+        origin(item[i].name, path, sizeof path, info, sizeof info);
+        Move *m = plan(p, NULL, *info ? info : NULL);
+        if (m) m->was = item[i].id, measure(p, &m->seen), n++;
+    }
     if (!n) return;
     snprintf(s, sizeof s, "%d 個を消す。消したものは元に戻せない。", n);
-    if (app_ask(win, "ごみ箱", s, NULL, (const char *const[]){"消す", "取消", NULL}, redraw)) return;
-    for (int i = 0; i < nitem; i++) {
-        char p[8192], path[8192], info[8192];
-        if ((!all && !item[i].sel) || !join(p, sizeof p, here, item[i].name)) continue;
-        *info = 0;
-        origin(item[i].name, path, sizeof path, info, sizeof info);
-        plan(p, NULL, *info ? info : NULL);
+    if (app_ask(win, "ごみ箱", s, NULL, (const char *const[]){"消す", "取消", NULL}, redraw)) {
+        forget();
+        return;
     }
     start("rm", "消去");
 }
@@ -745,9 +1090,10 @@ static void name_it(bool make)
     static const char *const buttons[] = {"確認", "取消", NULL};
     Field f;
     char old[512] = "";
+    Id id = {0};
     if (!make) {
         for (int i = 0; i < nitem; i++)
-            if (item[i].sel) snprintf(old, sizeof old, "%s", item[i].name);
+            if (item[i].sel) snprintf(old, sizeof old, "%s", item[i].name), id = item[i].id;
     }
     field_set(&f, make ? "新しいフォルダ" : old);
     f.all = true;
@@ -757,8 +1103,12 @@ static void name_it(bool make)
         char from[8192], to[8192];
         const char *why = bad_name(f.s);
         if (!why && (!join(from, sizeof from, here, old) || !join(to, sizeof to, here, f.s))) why = "名前が長すぎる";
-        if (!why && exists(to)) why = "同じ名前のものがある";
-        if (!why && (make ? mkdir(to, 0777) : rename(from, to))) why = strerror(errno);
+        /* FAT では、大文字と小文字だけを変えると、自分が見つかる */
+        Id a, b;
+        const bool self = !make && !strcasecmp(old, f.s) && identify(AT_FDCWD, from, &a) && identify(AT_FDCWD, to, &b) && same_id(&a, &b);
+        if (!why && !make && !still(from, &id)) why = "選んだものがなくなった";
+        if (!why && !self && exists(to)) why = "同じ名前のものがある";
+        if (!why && (make ? mkdir(to, 0777) : self ? rename(from, to) : rename_new(from, to))) why = strerror(errno);
         if (!why) break;
         app_tell(win, "ファイル窓", why, redraw);
     }
@@ -772,6 +1122,11 @@ static void eject(void)
 {
     for (int i = 0; i < nitem; i++)
         if (item[i].sel && item[i].device) {
+            if (!still_mounted(&item[i])) {  /* 一覧に出した後で、差し替えられた */
+                load();
+                redraw();
+                return;
+            }
             XFlush(dpy);
             job_name = "取り出し";
             job = fork();
@@ -780,7 +1135,10 @@ static void eject(void)
                 execlp("udisksctl", "udisksctl", "unmount", "--no-user-interaction", "-b", item[i].device, (char *)NULL);
                 _exit(127);
             }
-            if (job < 0) job = 0;
+            if (job < 0) {
+                job = 0;
+                tell("ドライブ", "%s", "取り出しできない。プログラムを実行できない");
+            }
             return;
         }
 }
@@ -824,7 +1182,7 @@ static void menu(const XEvent *e)
     const signed char *list = kind == DIR_WINDOW ? dir_menu : kind == TRASH_WINDOW ? trash_menu : drive_menu;
     int n = selected();
     bool dev = false;
-    for (int i = 0; i < nitem; i++) dev = dev || (item[i].sel && item[i].device);
+    for (int i = 0; i < nitem; i++) dev = dev || (item[i].sel && item[i].device && selected() == 1);
     Menu m = {0};
     for (; *list != -2; list++) {
         int a = *list;
@@ -832,7 +1190,7 @@ static void menu(const XEvent *e)
             menu_add(&m, "", ACT_SEPARATOR, NULL);
             continue;
         }
-        bool can = a == OPEN ? n : a == UP ? here[1] : a == RENAME ? n == 1 : a == MKDIR ? !trouble
+        bool can = a == OPEN ? n : a == UP ? here[1] : a == RENAME ? !job && n == 1 : a == MKDIR ? !trouble
                    : a == PASTE ? !job && !trouble : a == EMPTY ? !job && nitem : a == EJECT ? !job && dev
                    : a == CUT || a == COPY ? n : !job && n;
         menu_add(&m, name[a], can ? ACT_WINDOW : ACT_DISABLED, NULL);
@@ -884,7 +1242,7 @@ static void key(const XEvent *e)
     case XK_End: by = nitem; break;
     case XK_BackSpace: go_up(); break;
     case XK_F2:
-        if (kind == DIR_WINDOW && selected() == 1) name_it(false);
+        if (kind == DIR_WINDOW && !job && selected() == 1) name_it(false);
         break;
     case XK_Delete:
         if (job || !selected()) break;
@@ -897,7 +1255,7 @@ static void key(const XEvent *e)
         break;
     }
     if (by && nitem) {
-        int to = cursor < 0 ? 0 : cursor + by;
+        int to = cursor >= 0 ? cursor + by : k == XK_End ? nitem - 1 : 0;
         select_only(to < 0 ? 0 : to >= nitem ? nitem - 1 : to);
         show_cursor();
     }
@@ -999,7 +1357,7 @@ int files_main(const char *path)
 int trash_main(void)
 {
     kind = TRASH_WINDOW;
-    if (!trash_dir(here, sizeof here, "files", false)) return 1;
+    if (!trash_dir(here, sizeof here, "files", false) && errno != ENOTDIR) return 1;  /* リンクなら、そのことを出す */
     return run("trash", "ごみ箱");
 }
 
