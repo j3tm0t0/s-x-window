@@ -740,7 +740,7 @@ static bool take(Window w, Place *p)
     if (f) fclose(f);
     /* D-Bus から起動されるアプリなどは、実行したプロセスとは別のプロセスがウィンドウを開くので、コマンドで照らし
        合わせる。設定ファイルの startup やメニューから開いたものは、同じコマンドでも別のもの */
-    if (spawned(leader) || has_env(pid, SESSION_FROM "=1")) known = false;
+    if (spawned(leader) || (has_env(pid, SESSION_FROM "=1") && !has_terminal(pid))) known = false;
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
