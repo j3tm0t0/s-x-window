@@ -40,6 +40,7 @@ static Client *transient_target(const Client *c)
 
 /* 管理しているウィンドウか、その WM_TRANSIENT_FOR が変わったら真にする */
 static bool families_stale;
+static bool circles_stale;  /* 遮り合っている組を、求め直す。親子、グループ、モーダル、開いた順のどれかが変わったとき */
 
 /* c の親。c から親をたどって c に戻る (循環している) ときは、親がないものとして扱う */
 static Client *parent_of(const Client *c)
@@ -127,6 +128,7 @@ static void read_wm_hints(Client *c)
 {
     XWMHints *h = XGetWMHints(dpy, c->win);
     c->input_hint = !h || !(h->flags & InputHint) || h->input;
+    circles_stale = true;
     c->group = h && h->flags & WindowGroupHint ? h->window_group : None;
     if (h) XFree(h);
 }
@@ -137,7 +139,7 @@ static void read_type(Client *c)
     Window t = None;
     c->transient_for = XGetTransientForHint(dpy, c->win, &t) ? t : None;
     c->parent = transient_target(c);  /* まだ一覧に入れていないとき */
-    families_stale = true;
+    families_stale = circles_stale = true;
     c->modal = c->unmanaged_type = false;
     c->dialog = t != None;
     c->layer = LAYER_NORMAL;
@@ -417,7 +419,7 @@ static bool app_places(const Client *c)
 }
 
 static bool group_blocks(const Client *k, const Client *c);
-static bool blocks(Client *k, const Client *c);
+static bool blocks(const Client *k, const Client *c);
 static bool group_modal(const Client *k);
 static bool descends(const Client *c, const Client *a);
 
@@ -589,21 +591,43 @@ static bool covers(const Client *k, const Client *c)
     return k != c && k->modal && !k->unmanaged_type && !c->unmanaged_type && (parent_of(k) == c || group_blocks(k, c));
 }
 
-/* k が、直接か、間のウィンドウを経て、target に遮られるか */
-static bool covered_by(Client *k, const Client *target)
+/* 遮るウィンドウをたどって戻ってこられるものどうしに、同じ circle の番号を付ける (Tarjan の強連結成分) */
+static int visited, circles;
+static Client *chain;
+
+static void find_circle(Client *c)
 {
-    k->seen = true;
-    for (Client *j = clients; j; j = j->next)
-        if (covers(j, k) && (j == target || (!j->seen && covered_by(j, target)))) return true;
-    return false;
+    c->order = c->low = ++visited;
+    c->below = chain;
+    chain = c;
+    c->on_chain = true;
+    for (Client *k = clients; k; k = k->next) {
+        if (!covers(k, c)) continue;
+        if (!k->order) find_circle(k);
+        if (k->on_chain && k->low < c->low) c->low = k->low;
+    }
+    if (c->low != c->order) return;
+    circles++;
+    for (Client *k = NULL; k != c;) {
+        k = chain;
+        chain = k->below;
+        k->on_chain = false;
+        k->circle = circles;
+    }
 }
 
 /* k が c を遮るか。互いに遮り合っていると、どれも操作できなくなるので、その間では遮らないものとする */
-static bool blocks(Client *k, const Client *c)
+static bool blocks(const Client *k, const Client *c)
 {
     if (!covers(k, c)) return false;
-    for (Client *j = clients; j; j = j->next) j->seen = false;
-    return !covered_by(k, c);
+    if (circles_stale) {
+        circles_stale = false;
+        visited = circles = 0;
+        for (Client *j = clients; j; j = j->next) j->order = 0;
+        for (Client *j = clients; j; j = j->next)
+            if (!j->order) find_circle(j);
+    }
+    return k->circle != c->circle;
 }
 
 /* c の代わりにアクティブにするモーダルなウィンドウ。なければ c */
@@ -768,7 +792,7 @@ static void unlink_client(Client *c)
     for (Client **p = &clients; *p; p = &(*p)->next)
         if (*p == c) {
             *p = c->next;
-            families_stale = true;
+            families_stale = circles_stale = true;
             return;
         }
 }
@@ -1196,7 +1220,7 @@ static void manage(Window w, bool existing, const Place *back)
     c->shaped = shaped;
     c->next = clients;
     clients = c;
-    families_stale = true;
+    families_stale = circles_stale = true;
     client_place(c, c->x, c->y, c->w, c->h);
     set_extents(c);
     read_strut(c);
@@ -1256,27 +1280,11 @@ void client_manage(Window w, bool existing)
     XUngrabServer(dpy);
 }
 
-/* save_order で書いた順番に戻す。書いてないものは、その後ろに並べる */
-static void restore_order(void)
-{
-    unsigned long n;
-    long *v = get_prop(root, _SXW_ORDER, XA_WINDOW, &n);
-    if (!v) return;
-    XDeleteProperty(dpy, root, _SXW_ORDER);
-    for (Client *c = clients; c; c = c->next) c->serial += n;
-    for (unsigned long i = 0; i < n; i++)
-        for (Client *c = clients; c; c = c->next)
-            if (c->win == (Window)v[i]) c->serial = i + 1;
-    XFree(v);
-    for (Client *c = clients; c; c = c->next)
-        if (c->serial > last_serial) last_serial = c->serial;
-}
-
 /* 起動する前から開いていたウィンドウをすべて管理した後で、アクティブにするものを決める。focus は、起動したときに
    フォーカスを持っていたウィンドウ */
 void client_adopted(Window focus)
 {
-    restore_order();
+    circles_stale = true;  /* 開いた順を直した */
     order_families();
     Client *c = holder_of(focus);
     if (c && c->unmanaged_type) c = NULL;
@@ -1340,30 +1348,6 @@ void client_unmanage(Client *c, bool withdrawn)
     if (panel) panels_changed();
 }
 
-static int by_serial(const void *a, const void *b)
-{
-    const Client *p = *(Client *const *)a, *q = *(Client *const *)b;
-    return p->serial < q->serial ? -1 : p->serial > q->serial;
-}
-
-/* 再起動の後も同じ順番になるように、開いた順をルートウィンドウに書く */
-static void save_order(void)
-{
-    int n = 0;
-    for (Client *c = clients; c; c = c->next) n++;
-    Client **list = malloc((n + 1) * sizeof *list);
-    long *v = malloc((n + 1) * sizeof *v);
-    if (list && v) {
-        n = 0;
-        for (Client *c = clients; c; c = c->next) list[n++] = c;
-        qsort(list, n, sizeof *list, by_serial);
-        for (int i = 0; i < n; i++) v[i] = list[i]->win;
-        XChangeProperty(dpy, root, _SXW_ORDER, XA_WINDOW, 32, PropModeReplace, (unsigned char *)v, n);
-    }
-    free(list);
-    free(v);
-}
-
 /* 終了するとき、すべてのウィンドウを表示したまま root に戻す。重なり順は後ろから戻して保つ。サーバーをグラブして呼ぶ */
 void client_release_all(bool restarting)
 {
@@ -1371,7 +1355,6 @@ void client_release_all(bool restarting)
     int revert;
     XGetInputFocus(dpy, &focus, &revert);
     active = focused = NULL;
-    if (restarting) save_order();
     rank_all();
     for (Client *k = clients; k; k = k->next) k->last_layer = k->rank;  /* 親を先に外すと変わってしまう */
     while (clients) {
@@ -1571,6 +1554,7 @@ void client_set_modal(Client *c, bool on)
     if (c->modal == on) return;
     if (!on && blocks_active(c)) hushed = false;
     c->modal = on;
+    circles_stale = true;
     ewmh_state(c);
     if (active) {
         reactivate(false);

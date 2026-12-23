@@ -3360,6 +3360,23 @@ def aspect_over_frame_minimum(t):
 
 
 @test()
+def many_modals(t):
+    """同じグループにモーダルなウィンドウがたくさんあっても、待たせない"""
+    state = [t.d.intern_atom("_NET_WM_STATE_MODAL")]
+    for i in range(120):
+        w = t.root.create_window(100 + i, 100, 100, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=1000)
+        w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, state)
+        w.map()
+    t.d.sync()
+    wait(lambda: len(client_list(t)) == 120, "開くのに時間がかかる", 30)
+    start = time.time()
+    t.key("Alt_L", "Tab")
+    t.settle(0)
+    assert time.time() - start < 3, time.time() - start
+
+
+@test()
 def modals_in_a_circle(t):
     """互いに遮り合っているモーダルなウィンドウは、どれも操作できる"""
     def make(x, group, parent=None):
@@ -3457,7 +3474,6 @@ def order_over_restart(t):
     time.sleep(0.7)
     d = t.window(150, 80, "d", pos=(300, 100))
     eq(client_list(t), [w.id for w in (*wins, d)])
-    assert root_prop(t, "_SXW_ORDER") is None
 
 
 @test()
