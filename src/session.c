@@ -296,10 +296,13 @@ static bool command_of(FILE *out, long pid, bool *each)
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
     char *second = arg + strlen(arg) + 1;
-    /* 相対パスで見つからなければ、後でディレクトリを変えている */
-    if (!interpreter(arg) && second < arg + n && *second != '-' && strchr(second, '/') && !strstr(second, "://") &&
-        !found_at(cwd, second))
-        return false;
+    /* 相対パスのフォルダが見つからなければ、後でディレクトリを変えている。ファイルは、まだ保存していないだけかもしれない */
+    if (!interpreter(arg) && second < arg + n && *second != '-' && *second != '/' && !strstr(second, "://")) {
+        char at[4096];
+        const char *slash = strrchr(second, '/');
+        if (slash && (snprintf(at, sizeof at, "%.*s", (int)(slash - second), second) >= (int)sizeof at || !found_at(cwd, at)))
+            return false;
+    }
     const char *body = arg;
     if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
@@ -460,7 +463,7 @@ void session_startup(pid_t pid)
     if (!p) return;
     startup = p;
     startup[nstartup++] = pid;
-    startup_until = now_ms() + STARTUP_FOR;
+    if (!startup_until) startup_until = now_ms() + STARTUP_FOR;
 }
 
 void session_carry(bool out)
@@ -469,6 +472,7 @@ void session_carry(bool out)
         char *s = NULL;
         size_t n = 0;
         FILE *f = open_memstream(&s, &n);
+        if (f) fprintf(f, "%lld ", startup_until);  /* 再起動しても、30 秒を数え直さない */
         for (int i = 0; f && i < nstartup; i++) fprintf(f, "%d ", (int)startup[i]);
         if (f) fclose(f);
         if (s) setenv("SXW_STARTUP", s, 1);
@@ -476,6 +480,11 @@ void session_carry(bool out)
         return;
     }
     const char *s = getenv("SXW_RESTARTED") ? getenv("SXW_STARTUP") : NULL;
+    if (s) {
+        char *end;
+        startup_until = strtoll(s, &end, 10);
+        s = end + (*end == ' ');
+    }
     for (char *end; s && *s; s = end + (*end == ' ')) {
         long pid = strtol(s, &end, 10);
         if (end == s) break;
@@ -605,8 +614,8 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     free(cmd);
 }
 
-/* 同じプロセスのウィンドウどうしは、開いた順に書く。次も同じ順に開くので、位置を取り違えない。開いた順は、アプリが
-   ウィンドウに振る番号の順で分かる。list は、書く順と逆に並んでいる */
+/* 同じプロセスのウィンドウどうしは、開いた順に書く。次も同じ順に開くので、位置を取り違えない。
+   list は、書く順と逆に並んでいる */
 static void order_by_opening(const Client **list, int n)
 {
     long *pid = malloc((n + 1) * sizeof *pid);
@@ -616,7 +625,7 @@ static void order_by_opening(const Client **list, int n)
     untrap_errors();
     for (int i = 0; i < n; i++)
         for (int j = i + 1; j < n; j++)
-            if (pid[i] && pid[i] == pid[j] && list[i]->win < list[j]->win) {
+            if (pid[i] && pid[i] == pid[j] && list[i]->serial < list[j]->serial) {
                 const Client *c = list[i];
                 list[i] = list[j];
                 list[j] = c;
@@ -690,20 +699,21 @@ static Bool is_reply(Display *d, XEvent *e, XPointer w)
 }
 
 /* ダイアログから、ウィンドウマネージャに登録を頼む。X のメッセージはよそのアプリも送れるので、同じ利用者の
-   プロセスだけが送れるシグナルを使う。登録できたら true */
-bool session_ask(Window w)
+   プロセスだけが送れるシグナルを使う。登録できたら 1、できなければ 0、5 秒待っても返事がなければ -1 */
+int session_ask(Window w)
 {
     char name[16];
     snprintf(name, sizeof name, "WM_S%d", screen);
     Window wm = XGetSelectionOwner(dpy, XInternAtom(dpy, name, False));
     long pid = wm ? same_program(wm) : 0;
     XEvent e;
-    if (!pid || sigqueue(pid, SESSION_SIGNAL, (union sigval){.sival_int = (int)w})) return false;
-    for (int i = 0; i < 200; i++) {
-        if (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) return e.xclient.data.l[0];
+    while (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) {}  /* 前の求めへの、遅れた返事 */
+    if (!pid || sigqueue(pid, SESSION_SIGNAL, (union sigval){.sival_int = (int)w})) return 0;
+    for (int i = 0; i < 500; i++) {
+        if (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) return e.xclient.data.l[0] != 0;
         usleep(10000);
     }
-    return false;
+    return -1;
 }
 
 /* session_ask を受けて登録し、w に結果を知らせる */

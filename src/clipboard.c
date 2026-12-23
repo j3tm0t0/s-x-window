@@ -145,7 +145,8 @@ static bool check(Window w, bool force)
             char *name[64] = {0};
             const int k = count - at < 64 ? count - at : 64;
             trap_errors();
-            XGetAtomNames(dpy, (Atom *)f.data + at, k, name);
+            if (!XGetAtomNames(dpy, (Atom *)f.data + at, k, name))  /* 正しくないものが混ざると、どれも受け取れない */
+                for (int i = 0; i < k; i++) name[i] = XGetAtomName(dpy, ((Atom *)f.data)[at + i]);
             untrap_errors();
             for (int i = 0; i < k; i++) {
                 if (name[i]) fprintf(m, "%s\n", name[i]);

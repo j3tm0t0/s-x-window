@@ -70,8 +70,9 @@ static int dialog(const char *name, const char *title, const char *what, bool st
                 continue;
             }
         }
-        if (act == 2 && !session_ask(w)) {
-            draw(w, what = "登録できなかった", on, nbuttons, down);
+        const int asked = act == 2 ? session_ask(w) : 1;
+        if (asked != 1) {
+            draw(w, what = asked ? "返事がない" : "登録できなかった", on, nbuttons, down);
             continue;
         }
         break;
