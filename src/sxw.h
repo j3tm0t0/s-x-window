@@ -270,12 +270,13 @@ void volume_expose(Window w);
 void volume_tini(void);
 
 /* session.c */
-#define SESSION_SAVE "_SXW_SAVE_SCREEN"  /* root に送ると、いまの画面を登録する */
+#define SESSION_SAVE "_SXW_SAVE_SCREEN"  /* ダイアログが root に送ると、いまの画面を登録し、同じものをダイアログに返す */
 void session_settings(bool *always, bool *at_exit);
 bool session_set(bool always, bool at_exit);
 void session_restore(void);
 void session_save(void);
 void session_changed(void);              /* ウィンドウを開いたり、動かしたりした */
+void session_request(Window w);
 void session_ending_by(pid_t pid);       /* 電源を切るなどのコマンドのプロセス */
 void session_reaped(pid_t pid, int status);
 void session_ending(void);               /* このあと、アプリが順に終わっていく */
