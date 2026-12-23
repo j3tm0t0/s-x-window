@@ -3,17 +3,21 @@
 #include <X11/Xatom.h>
 #include <X11/extensions/shape.h>
 #include <errno.h>
+#include <locale.h>
 #include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 int app_main(const char *name)
 {
     static const struct { const char *name; int (*run)(void); } app[] = {
-        {"about", about_main}, {"clock", clock_main},
+        {"about", about_main}, {"calc", calc_main}, {"clock", clock_main}, {"meminfo", meminfo_main},
     };
     for (size_t i = 0; i < sizeof app / sizeof *app; i++)
         if (!strcmp(name, app[i].name)) {
+            setlocale(LC_NUMERIC, "C");  /* 小数点をいつも . にする */
             draw_init();
             return app[i].run();
         }
@@ -43,7 +47,8 @@ Window app_window(const char *name, const char *title, int w, int h, AppFrame fr
     XSetClassHint(dpy, win, &ch);
     XSetWMProtocols(dpy, win, &WM_DELETE_WINDOW, 1);
     XDefineCursor(dpy, win, cursor_arrow);
-    XSelectInput(dpy, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | ButtonMotionMask | KeyPressMask);
+    XSelectInput(dpy, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | ButtonMotionMask | KeyPressMask |
+                           PropertyChangeMask);
     return win;
 }
 
@@ -54,6 +59,14 @@ void app_shape(Window w, const Rect *r, int n)
     if (n > 8) n = 8;
     for (int i = 0; i < n; i++) x[i] = (XRectangle){r[i].x * scale, r[i].y * scale, r[i].w * scale, r[i].h * scale};
     XShapeCombineRectangles(dpy, w, ShapeBounding, 0, 0, x, n, ShapeSet, Unsorted);
+}
+
+/* 単調に増える時刻 (ミリ秒) */
+long long app_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
 /* イベントを 1 つ取る。ms ミリ秒 (負ならいつまでも) 待っても届かなければ false */
@@ -103,4 +116,168 @@ void app_button(Canvas *v, const Rect *r, const char *label, bool down)
     fill(v, r->x + 1, r->y + 1, x1 - 1, y1 - 1, D);
     int tw = text_width(label);
     text(v, r->x + (r->w - tw) / 2, r->y + (r->h - 11) / 2, tw, label, W);
+}
+
+/* 右下に明るい影の付いた文字 */
+void app_text(Canvas *v, int x, int y, const char *s)
+{
+    int w = text_width(s);
+    text(v, x + 1, y + 1, w, s, W);
+    text(v, x, y, w, s, K);
+}
+
+/* 操作のイベントの時刻。選択範囲の持ち主になるときと、受け取るときに使う */
+Time app_time(const XEvent *e)
+{
+    return e->type == KeyPress || e->type == KeyRelease ? e->xkey.time
+           : e->type == ButtonPress || e->type == ButtonRelease ? e->xbutton.time : CurrentTime;
+}
+
+#define PASTE_MAX (64 << 20)
+
+static char *copied;  /* クリップボードに置いている文字列 */
+static Time copied_at;
+
+void app_copy(Window w, const char *s, Time t)
+{
+    char *p = strdup(s);
+    if (!p) return;
+    free(copied);
+    copied = p;
+    copied_at = t;
+    XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), w, t);
+}
+
+/* type のイベントを、until (app_now の時刻) まで待つ */
+static bool await(Window w, int type, XEvent *e, long long until)
+{
+    for (;;) {
+        long long left = until - app_now();
+        if (left <= 0) return false;  /* 先に確かめないと、届き続ける間は終わらない */
+        if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
+        XFlush(dpy);
+        struct pollfd p = {.fd = ConnectionNumber(dpy), .events = POLLIN};
+        poll(&p, 1, left);
+        XEventsQueued(dpy, QueuedAfterReading);
+    }
+}
+
+/* prop に届いた分を s に足し、足した大きさを返す。文字列でなければ -1、分けて送られてくるなら -2 */
+static long receive(Window w, Atom prop, char **s, size_t *len)
+{
+    Atom type;
+    int fmt;
+    unsigned long n, rest;
+    unsigned char *p = NULL;
+    /* 分けて送る相手は、プロパティを消したのを見て次を送る */
+    if (XGetWindowProperty(dpy, w, prop, 0, 1 << 24, True, AnyPropertyType, &type, &fmt, &n, &rest, &p) != Success)
+        return -1;
+    long got = -1;
+    char *q;
+    if (type == XInternAtom(dpy, "INCR", False)) got = -2;
+    else if (p && fmt == 8 && type == UTF8_STRING && !rest && (q = realloc(*s, *len + n + 1))) {
+        memcpy(q + *len, p, n);
+        q[*len += n] = 0;
+        *s = q;
+        got = n;
+    }
+    if (p) XFree(p);
+    return got;
+}
+
+/* クリップボードの文字列。使い終わったら free する。文字列でないか、1 秒待っても届かなければ NULL。
+   待っている間の操作は、受け取った後に処理される */
+char *app_paste(Window w, Time t)
+{
+    char name[24];
+    static unsigned int count;
+    snprintf(name, sizeof name, "_SXW_PASTE_%u", count++ % 8);  /* 遅れて届いた前の返事と、混ざらないように */
+    Atom prop = XInternAtom(dpy, name, False), sel = XInternAtom(dpy, "CLIPBOARD", False);
+    if (copied && XGetSelectionOwner(dpy, sel) == w) return strdup(copied);  /* 自分に求めると、答えられずに待つ */
+    XEvent e;
+    char *s = NULL;
+    size_t len = 0;
+    XDeleteProperty(dpy, w, prop);
+    XConvertSelection(dpy, sel, UTF8_STRING, prop, w, t);
+    long long end = app_now() + 1000;
+    do {
+        if (!await(w, SelectionNotify, &e, end)) return NULL;
+    } while (e.xselection.target != UTF8_STRING || e.xselection.time != t ||
+             (e.xselection.property != None && e.xselection.property != prop));
+    if (e.xselection.property == None) return NULL;
+    while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
+    long got = receive(w, prop, &s, &len);
+    if (got >= 0 && memchr(s, 0, len)) got = -1;  /* 途中に 0 があると、続きを見落とす */
+    if (got == -1) free(s), s = NULL;
+    if (got != -2) return s;
+    long long until = app_now() + 1000, limit = app_now() + 5000;  /* 少しずつ送り続けられても、5 秒でやめる */
+    while (await(w, PropertyNotify, &e, until)) {
+        if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
+        got = receive(w, prop, &s, &len);
+        if (!got && !memchr(s ? s : "", 0, len)) return s;
+        if (!got) break;
+        if (got < 0 || len > PASTE_MAX) break;
+        until = app_now() + 1000 < limit ? app_now() + 1000 : limit;
+    }
+    free(s);
+    return NULL;
+}
+
+/* 文字列を target の種類に直し、w の prop に入れる。できなければ false */
+static bool convert(Window w, Atom target, Atom prop)
+{
+    Atom targets = XInternAtom(dpy, "TARGETS", False), stamp = XInternAtom(dpy, "TIMESTAMP", False);
+    if (!copied || prop == None) return false;
+    if (target == targets) {
+        Atom list[] = {targets, stamp, XInternAtom(dpy, "MULTIPLE", False), UTF8_STRING};
+        XChangeProperty(dpy, w, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)list, 4);
+    } else if (target == stamp) {
+        long at = copied_at;
+        XChangeProperty(dpy, w, prop, XA_INTEGER, 32, PropModeReplace, (unsigned char *)&at, 1);
+    } else if (target == UTF8_STRING)
+        XChangeProperty(dpy, w, prop, UTF8_STRING, 8, PropModeReplace, (unsigned char *)copied, strlen(copied));
+    else return false;
+    return true;
+}
+
+/* 種類とプロパティの組が並んだプロパティを渡される。できなかったものは None にして返す。
+   ICCCM では種類のほうを None にするが、Xt のようにプロパティを見るアプリもあるので、両方とも None にする */
+static bool convert_many(Window w, Atom prop)
+{
+    unsigned long n = 0;
+    Atom pair = XInternAtom(dpy, "ATOM_PAIR", False);
+    long *p = prop != None ? get_prop(w, prop, pair, &n) : NULL;
+    if (p && n >= 1024) {  /* get_prop はここまでしか読まない。一部だけ答えると、残りが失われる */
+        XFree(p);
+        p = NULL;
+    }
+    if (!p) return false;
+    for (unsigned long i = 0; i + 1 < n; i += 2)
+        if (!convert(w, p[i], p[i + 1])) p[i] = p[i + 1] = None;
+    XChangeProperty(dpy, w, prop, pair, 32, PropModeReplace, (unsigned char *)p, n);
+    XFree(p);
+    return true;
+}
+
+/* クリップボードの持ち主としての仕事。そのイベントなら true */
+bool app_clipboard(const XEvent *e)
+{
+    if (e->type == SelectionClear) {
+        free(copied);
+        copied = NULL;
+        return true;
+    }
+    if (e->type != SelectionRequest) return false;
+    const XSelectionRequestEvent *q = &e->xselectionrequest;
+    bool many = q->target == XInternAtom(dpy, "MULTIPLE", False);
+    Atom prop = q->property != None || many ? q->property : q->target;  /* 古い書き方のアプリは None を渡す */
+    /* 持ち主になる前の時刻を指定した求めは、前の持ち主に宛てたもの */
+    if (q->time != CurrentTime && copied_at != CurrentTime && (int32_t)((uint32_t)q->time - (uint32_t)copied_at) < 0) prop = None;
+    trap_errors();  /* 求めた側のウィンドウは、もうないかもしれない */
+    if (prop != None && !(many ? convert_many(q->requestor, prop) : convert(q->requestor, q->target, prop))) prop = None;
+    XEvent r = {.xselection = {.type = SelectionNotify, .requestor = q->requestor, .selection = q->selection,
+                               .target = q->target, .property = prop, .time = q->time}};
+    XSendEvent(dpy, q->requestor, False, NoEventMask, &r);
+    untrap_errors();
+    return true;
 }

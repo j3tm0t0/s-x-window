@@ -629,6 +629,7 @@ int main(int argc, char **argv)
             config = argv[++i];
             setenv("SXW_CONFIG", config, 1);
         } else if (!strcmp(a, "-app") && i + 1 < argc) app = argv[++i];  /* 付属アプリとして動く */
+        else if (!strcmp(a, "-about")) app = "about";  /* 0.1.0 が、入れ替わった新しい実行ファイルを起動するとき */
         else if (!strcmp(a, "-version")) return puts("s-x-window " VERSION), 0;
         else if (!strcmp(a, "-help")) return usage(stdout), 0;
         else return usage(stderr), 2;

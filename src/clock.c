@@ -8,7 +8,7 @@
 #define CW 124
 #define CH 21
 
-static const Rect knob = {3, 5, 11, 11}, mark = {108, 5, 11, 11};
+static const Rect knob = {3, 5, 12, 12}, mark = {108, 5, 11, 11};
 
 static void now(char *s, size_t n, bool date)
 {

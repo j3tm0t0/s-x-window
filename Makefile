@@ -3,7 +3,7 @@ CFLAGS ?= -O2 -g
 PKGS = x11 xext xrandr
 CPPFLAGS += -Ibuild $(shell pkg-config --cflags $(PKGS))
 override CFLAGS += -std=gnu11 -Wall -Wextra
-LDLIBS += $(shell pkg-config --libs $(PKGS))
+LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
 OBJ = $(patsubst src/%.c,build/%.o,$(wildcard src/*.c))
 
 build/s-x-window: $(OBJ)

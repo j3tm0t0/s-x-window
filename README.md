@@ -50,7 +50,7 @@ build/s-x-window            # X のセッションの中で起動する
 | `-config ファイル` | 設定ファイル。省くと `~/.config/s-x-window/config` を読む |
 | `-replace` | 動いているウィンドウマネージャと入れ替わる |
 | `-display 名前` | 接続する X サーバー |
-| `-app 名前` | ウィンドウマネージャではなく、付属アプリとして動く。名前は `clock` (時計)、`about` (シェル情報) |
+| `-app 名前` | ウィンドウマネージャではなく、付属アプリとして動く。名前は `calc` (電卓)、`clock` (時計)、`meminfo` (メモリ情報)、`about` (シェル情報) |
 
 ## 設定ファイル
 
@@ -97,7 +97,7 @@ announce-scale no
 Xvfb の中で動かし、枠の絵柄を仕様書の表と 1 ドット単位で比べ、操作の結果を確かめる。
 
 ```sh
-sudo apt install xvfb python3-xlib python3-pil xterm x11-apps x11-xserver-utils
+sudo apt install xvfb python3-xlib python3-pil xterm x11-apps x11-xserver-utils locales
 make check
 ```
 

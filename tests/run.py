@@ -44,6 +44,14 @@ def runnable(path):
 for name in ("systemd-inhibit", "systemctl"):
     runnable(f"{FAKE_BIN}/{name}")
 
+def rows(*labels):
+    """メニューの項目の、上端からの位置。区切りも 1 行"""
+    return {name: 16 * i + 10 for i, name in enumerate(labels)}
+
+
+LOGO = rows("シェル情報", "メモリ情報", "全クローズ", "", "再起動", "終了")
+MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "ブラウザ")
+
 class Session:
     def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
         r, w = os.pipe()
@@ -2733,14 +2741,14 @@ def menu_looks(t):
     t.move(22 * s, 15 * s)
     t.press(3)
     x, y, w, h = menu_rect(t)
-    eq((x, y, w, h), (18 * s, 23 * s, 154 * s, (5 * 16 + 4) * s))
+    eq((x, y, w, h), (18 * s, 23 * s, 154 * s, (len(LOGO) * 16 + 4) * s))
     t.move(60 * s, (23 + 2 + 16 + 8) * s)              # 2 行目
     t.grab()
     px = lambda i, j: t.px(x + i * s, y + j * s)
     eq([px(i, 1) for i in range(1, 152)], [W] * 151)
-    eq([px(1, j) for j in range(1, 82)], [W] * 81)
-    eq([px(i, 82) for i in range(1, 153)], [K] * 152)
-    eq([px(152, j) for j in range(2, 83)], [K] * 81)
+    eq([px(1, j) for j in range(1, 98)], [W] * 97)
+    eq([px(i, 98) for i in range(1, 153)], [K] * 152)
+    eq([px(152, j) for j in range(2, 99)], [K] * 97)
     eq({px(i, 18) for i in range(2, 13)}, {D})
     eq({px(i, 33) for i in range(80, 152)}, {D})
     eq({px(i, 34) for i in range(2, 152)}, {L})
@@ -2973,7 +2981,7 @@ def long_press(t):
     s = t.s
     win = t.window(200 * s, 100 * s, "w", pos=(200 * s, 100 * s), delete=True)
     n = len(t.root.query_tree().children)
-    for x, y, rows in ((300, 110, 2), (700, 400, 1), (22, 15, 5)):     # タイトル、背景、左端のアイコン
+    for x, y, rows in ((300, 110, 2), (700, 400, 1), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
         t.move(x * s, y * s)
         t.press()
         t.move((x + 1) * s, y * s)                      # 指は少し揺れる
@@ -3082,7 +3090,7 @@ BITMAP
         u.press_menu(700, 450, 16 + 10)                 # 背景のメニュー。整頓の下に足す
         wait(lambda: os.path.exists(tmp + "/desk"), "背景のメニューのコマンドが動かない")
         os.remove(tmp + "/started")
-        u.press_menu(22, 15, 16 * 3 + 10)               # 再起動では startup を実行しない
+        u.press_menu(22, 15, LOGO["再起動"])               # 再起動では startup を実行しない
         time.sleep(1)
         u.settle()
         eq((u.wm.poll(), os.path.exists(tmp + "/started")), (None, False))
@@ -3240,7 +3248,7 @@ def menu_needs_own_press(t):
     t.settle()
     n = len(t.root.query_tree().children)
     mx, my, _, _ = menu_rect(t)
-    t.move(mx + 20, my + 16 * 4 + 10)                   # 終了
+    t.move(mx + 20, my + LOGO["終了"])                   # 終了
     t.release(1)
     eq((t.wm.poll(), len(t.root.query_tree().children)), (None, n))
     t.move(600, 400)
@@ -3263,7 +3271,7 @@ def menu_second_button(t):
     """開いたままのメニューの項目を右ボタンで押している間に、左ボタンを離しても選ばれない"""
     t.click(22, 15, 3)
     mx, my, _, _ = menu_rect(t)
-    t.move(mx + 20, my + 16 * 4 + 10)                   # 終了
+    t.move(mx + 20, my + LOGO["終了"])                   # 終了
     t.press(3)
     t.press(1)
     t.release(1)
@@ -3345,8 +3353,8 @@ def menu_other_button(t):
     t.move(22, 15)
     t.press(3)
     mx, my, _, _ = menu_rect(t)
-    t.move(mx + 20, my + 16 * 4 + 10)                   # 終了
-    t.click(mx + 20, my + 16 * 4 + 10)
+    t.move(mx + 20, my + LOGO["終了"])                   # 終了
+    t.click(mx + 20, my + LOGO["終了"])
     eq(t.wm.poll(), None)
     t.move(400, 400)
     t.release(3)
@@ -3507,7 +3515,7 @@ def arrange_restores_client(t):
 def close_all(t):
     a = t.window(200, 100, "a", delete=True)
     b = t.window(200, 100, "b", delete=True)
-    t.press_menu(22, 15, 16 + 10)
+    t.press_menu(22, 15, LOGO["全クローズ"])
     msgs = [e.window.id for e in (t.d.next_event() for _ in range(t.d.pending_events())) if e.type == X.ClientMessage]
     eq(set(msgs), {a.id, b.id})
 
@@ -3532,7 +3540,7 @@ def check_close_all(t):
     pair = display.Display(t.name)              # 対応するウィンドウがどれもなければ、何枚あっても閉じる
     t.window(100, 50, "pair1", d=pair)
     t.window(100, 50, "pair2", d=pair)
-    t.press_menu(22, 15, 16 + 10)
+    t.press_menu(22, 15, LOGO["全クローズ"])
     eq(doc.get_attributes().map_state, X.IsViewable)
     for d in (alone, pair):
         try:
@@ -3552,7 +3560,7 @@ def restart_without_binary(t):
         t.start_wm()
         win = t.window(200, 100, "w", pos=(300, 100))
         os.unlink(t.wm_path)
-        t.press_menu(22, 15, 16 * 3 + 10)
+        t.press_menu(22, 15, LOGO["再起動"])
         time.sleep(0.7)
         eq((t.wm.poll(), t.frame(win)), (None, (300, 100, 202, 141)))
 
@@ -3890,6 +3898,228 @@ def clock_app(t):
     wait(lambda: not app_window(t, "clock"), "閉じるボタンで閉じない")
 
 
+def clipboard(t):
+    """クリップボードの文字列。なければ None"""
+    w = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+    atom = t.d.intern_atom
+    w.convert_selection(atom("CLIPBOARD"), atom("UTF8_STRING"), atom("GOT"), X.CurrentTime)
+    got = []
+    def arrived():
+        while t.d.pending_events():
+            e = t.d.next_event()
+            if e.type == X.SelectionNotify and e.requestor == w:
+                got.append(e.property)
+        return got
+    wait(arrived, "クリップボードの返事がない")
+    p = w.get_full_property(atom("GOT"), X.AnyPropertyType) if got[0] else None
+    w.destroy()
+    return bytes(p.value).decode() if p else None
+
+
+def own_clipboard(t, data, kind="UTF8_STRING"):
+    """クリップボードに data を置く。別のプロセスで動かす"""
+    code = f"""
+import sys
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+a = d.intern_atom
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionClear:
+        break
+    if e.type != X.SelectionRequest:
+        continue
+    prop = e.property
+    if e.target == a("TARGETS"):
+        e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r})])
+    elif e.target == a({kind!r}):
+        e.requestor.change_property(prop, a({kind!r}), 8, {data!r})
+    else:
+        prop = X.NONE
+    e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                 target=e.target, property=prop))
+    d.flush()
+"""
+    p = subprocess.Popen([sys.executable, "-c", code], env=t.env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+
+
+@test()
+def calc_app(t):
+    """電卓: 計算の結果を、クリップボードに写して確かめる"""
+    win = open_app(t, "calc")
+    x, y, w, h = t.frame(win)
+    eq((w, h), (145, 149))
+    t.check(x, y, [(K, 0, 0, 143, 0), (W, 1, 1, 141, 1), (D, 2, 2, 140, 2), (K, 3, 3, 140, 3), (K, 143, 1, 143, 148),
+                   (K, 144, 3, 144, 148), (K, 3, 148, 144, 148), (K, 6, 6, 137, 6), (W, 7, 7, 136, 8), (D, 137, 7, 137, 35),
+                   (W, 138, 7, 138, 36), (W, 56, 61, 74, 61), (K, 75, 62, 75, 80), (K, 57, 80, 75, 80)])
+    names = {"/": "slash", ".": "period", "-": "minus", "=": "Return", "e": "e"}
+
+    def calc(keys):
+        for k in keys:
+            if k in "+*":
+                t.key("Shift_L", {"+": "plus", "*": "asterisk"}[k])
+            else:
+                t.key(names.get(k, k))
+        t.key("Control_L", "c")
+        t.settle(0.1)
+        return clipboard(t)
+    for keys, want in (("12", "12"), ("7/3=", "2.3333333333333"), ("2+3*4=", "20"), ("8-+2=", "10"), ("5-8=", "-3"),
+                       (".1+.2=", "0.3"), ("1/3=", "0.3333333333333"),
+                       ("12345678.901234-12345678.901233=", "0.000001"), ("1/3*3=", "0.9999999999999"),
+                       ("20000000000001/2=", "10000000000001"), ("1/16384=", "0.0000610351563"), ("0-1/16384=", "-0.0000610351563"),
+                       (".1+.2-.3*9999999999999*9999999999999*9999999999=", "0"), ("007", "7"), ("1.50", "1.50"),
+                       ("99999999999999", "99999999999999"), ("123456789012345", "12345678901234"),
+                       ("2*3=4", "4"), ("2*3=+1=", "7")):
+        t.key("Escape")
+        eq((keys, calc(keys)), (keys, want))
+    t.key("Escape")
+    eq(calc("255h"), "FF")
+    eq(calc("+1="), "100")
+    eq(calc("h"), "256")
+    t.key("Escape")
+    eq(calc("0-1=h"), "FFFFFFFF")                       # 負の数は 2 の補数
+    eq(calc("h"), "4294967295")
+    t.key("Escape")
+    before = calc("5")
+    calc("/0=")                                         # ERROR は写さない。C を押すまで、数を受け付けない
+    eq((clipboard(t), calc("7")), (before, before))
+    t.key("Escape")
+    calc("42")
+    t.key("Escape")
+    t.key("Control_L", "v")
+    t.settle(0.2)
+    eq(calc("+1="), "43")
+    for keys, want in (("2+", "45"), ("5*2+", "53")):   # 貼った数も、入力した数として計算に使う
+        t.key("Escape")
+        calc("43")
+        t.key("Escape")
+        for k in keys[:-1]:
+            t.key("Shift_L", "asterisk") if k == "*" else t.key(k)
+        t.key("Shift_L", "plus")
+        t.key("Control_L", "v")
+        t.settle(0.2)
+        t.key("Shift_L", "asterisk")
+        t.key("1")
+        eq((keys, calc("=")), (keys, want))
+    t.key("Escape")
+    eq(calc("8+a-2="), "6")                             # 10 進では A を受け付けない
+    t.key("Escape")
+    eq(calc("99999999999999+.6="), "6")                 # 丸めて 15 桁になるので ERROR。写さない
+    t.key("Escape")
+    calc("0-5=")
+    t.key("Escape")
+    t.key("h")
+    t.key("Control_L", "v")
+    t.settle(0.2)
+    eq(calc(""), "FFFFFFFB")
+    t.key("Escape")
+    calc("ffffffff")
+    t.click(x + 106, y + 51)                            # ±
+    eq(calc(""), "1")
+    eq(calc("+ffffffff="), "0")                         # 32 ビットを超えた分は捨てる
+    eq(calc("ffffffff/2="), "7FFFFFFF")
+    eq(calc("ffffffff*ffffffff="), "1")
+    eq(calc("0-1=+hh1="), "0")                          # 演算の途中で切り替えても、表示どおりに計算する
+    eq(calc("0-1=+h1="), "4294967296")
+    t.key("Escape")
+    eq(calc("5000000000-5000000000=h"), "0")
+    t.key("h")
+    t.key("Escape")
+    eq(calc("4294967295.9h"), "FFFFFFFF")               # 小数を切り捨ててから、収まるかどうかを見る
+    t.key("h")
+    t.key("Escape")
+    eq(calc("1/3*3=h"), "0")
+    t.key("h")
+    t.key("Escape")
+    eq(calc(".3/.1=h"), "3")                            # 表示しているとおりの数を 16 進にする
+    t.key("h")
+    t.key("Escape")
+    own_clipboard(t, b"3")
+    t.key("2")
+    t.key("Shift_L", "plus")
+    ctrl, v, enter = (t.d.keysym_to_keycode(XK.string_to_keysym(k)) for k in ("Control_L", "v", "Return"))
+    for kind, code in ((X.KeyPress, ctrl), (X.KeyPress, v), (X.KeyRelease, v), (X.KeyRelease, ctrl),
+                       (X.KeyPress, enter), (X.KeyRelease, enter)):     # 貼った後に続けて打っても、順に処理する
+        xtest.fake_input(t.d, kind, code)
+    t.d.sync()
+    t.settle(0.3)
+    eq(calc(""), "5")
+    t.key("Escape")
+    own_clipboard(t, b"1,234")
+    t.key("7")
+    t.key("Control_L", "v")
+    eq(calc("+1="), "8")
+    t.key("Escape")
+    own_clipboard(t, b"12\0abc")
+    t.key("7")
+    t.key("Control_L", "v")
+    eq(calc("+1="), "8")
+    t.key("Escape")
+    own_clipboard(t, b"information")                    # 数でない文は貼らない
+    t.key("7")
+    t.key("Control_L", "v")
+    t.settle(0.2)
+    eq(calc("+1="), "8")
+    atom = t.d.intern_atom                              # いくつかの種類を 1 度に求める
+    req = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+    req.change_property(atom("PAIRS"), atom("ATOM_PAIR"), 32,
+                        [atom("UTF8_STRING"), atom("A1"), atom("image/png"), atom("A2")])
+    req.convert_selection(atom("CLIPBOARD"), atom("MULTIPLE"), atom("PAIRS"), X.CurrentTime)
+    wait(lambda: req.get_full_property(atom("A1"), X.AnyPropertyType), "MULTIPLE に応えない")
+    t.settle(0.1)
+    eq(bytes(req.get_full_property(atom("A1"), X.AnyPropertyType).value), b"8")
+    eq(list(req.get_full_property(atom("PAIRS"), X.AnyPropertyType).value)[2:], [X.NONE, X.NONE])
+    for kx, ky in ((66, 71), (126, 111), (66, 71), (106, 51), (126, 131)):     # 7 + 7 ± =
+        t.click(x + kx, y + ky)
+    eq(calc(""), "0")
+    t.move(x + 66, y + 71)                              # キーの外で離すと、押したことにならない
+    t.press()
+    t.move(x + 66, y + 140)
+    t.release()
+    eq(calc(""), "0")
+    t.click(x + 17, y + 48)                             # OFF
+    wait(lambda: not app_window(t, "calc"), "OFF で閉じない")
+
+
+@test()
+def calc_comma_locale(t):
+    """小数点がコンマのロケールでも、同じように計算する"""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["localedef", "-i", "de_DE", "-f", "UTF-8", tmp + "/de_DE.UTF-8"], check=True, capture_output=True)
+        t.env = lambda env=t.env(): dict(env, LOCPATH=tmp, LC_ALL="de_DE.UTF-8")
+        open_app(t, "calc")
+        for k in ("1", "period", "5"):
+            t.key(k)
+        t.key("Shift_L", "plus")
+        t.key("1")
+        t.key("Return")
+        t.key("Control_L", "c")
+        t.settle(0.1)
+        eq(clipboard(t), "2.5")
+
+
+@test(1, 2)
+def meminfo_app(t):
+    t.press_menu(22, 15, LOGO["メモリ情報"])
+    wait(lambda: app_window(t, "meminfo"), "メモリ情報が開かない")
+    t.settle(0.3)
+    x, y, w, h = t.frame(app_window(t, "meminfo"))
+    eq((w, h), (226 * t.s, 112 * t.s))
+    t.move(0, 0)
+    t.grab()
+    for row in range(3):                                # 名前と値が 3 行ある
+        for left, right in ((20, 100), (100, 168)):
+            assert any(t.px(x + i * t.s, y + (22 + 16 + 20 * row + j) * t.s) == K
+                       for i in range(left, right) for j in range(12)), f"{row + 1} 行目に文字がない"
+
+
 @test()
 def unknown_app(t):
     p = subprocess.run([t.wm_path, "-app", "none"], env=t.env(), capture_output=True, text=True)
@@ -3905,7 +4135,7 @@ def restart_keeps_changed_hints(t):
     t.double()
     win.set_wm_normal_hints(flags=Xutil.PResizeInc | Xutil.PBaseSize, width_inc=30, height_inc=30, base_width=0, base_height=0)
     t.settle()
-    t.press_menu(22, 15, 16 * 3 + 10)                   # 再起動
+    t.press_menu(22, 15, LOGO["再起動"])                   # 再起動
     time.sleep(0.7)
     x, y, w, h = t.frame(win)
     time.sleep(0.6)
@@ -3924,7 +4154,7 @@ def restart_and_quit(t):
     t.move(400 + 192, 200 + 131)
     t.double()
     eq(t.frame(big), (0, 0, 602, 441))
-    t.press_menu(22, 15, 16 * 3 + 10)                   # 再起動
+    t.press_menu(22, 15, LOGO["再起動"])                   # 再起動
     time.sleep(0.7)
     eq((t.wm.poll(), t.wm.pid), (None, pid))
     eq(t.frame(win)[:2], (300, 300))
@@ -3932,7 +4162,7 @@ def restart_and_quit(t):
     t.move(592, 431)
     t.double()
     eq(t.frame(big), (400, 200, 202, 141))              # 広げる前の大きさに戻せる
-    t.press_menu(22, 15, 16 * 4 + 10)                   # 終了
+    t.press_menu(22, 15, LOGO["終了"])                   # 終了
     logout(t)
     eq(t.wm.wait(10), 0)
     eq(win.query_tree().parent, t.root)
@@ -3995,7 +4225,7 @@ def power_key_and_quit_menu(t):
         other.close()
         t.release(1)
         t.settle(0.3)
-        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.press_menu(22, 15, LOGO["終了"])               # 終了
         t.settle(0.3)
         x, y, w, h = menu_rect(t)
         eq((x, y, h), (45 * t.s, 8 * t.s, (16 * 4 + 4) * t.s))  # スリープ、ログアウト、パソコンを再起動、電源を切る
@@ -4005,13 +4235,13 @@ def power_key_and_quit_menu(t):
         t.key("Return")                                 # 電源を切る
         wait(lambda: open(tmp + "/log").read().endswith("poweroff\n"), "電源を切れない")
         eq(t.wm.poll(), None)
-        t.press_menu(22, 15, 16 * 4 + 10)
+        t.press_menu(22, 15, LOGO["終了"])
         t.settle(0.3)
         t.key("Escape")                                 # 取り消す
         t.settle()
         eq(t.wm.poll(), None)
         pid = int(open(tmp + "/pid").read())
-        t.press_menu(22, 15, 16 * 4 + 10)
+        t.press_menu(22, 15, LOGO["終了"])
         logout(t)
         eq(t.wm.wait(10), 0)
         wait(lambda: proc_state(pid) in (None, "Z"),  # 親が終わった後の子は、コンテナの PID 1 が回収しないとゾンビで残る
@@ -4024,7 +4254,7 @@ def power_key_in_menu(t):
     """メニューを開いている間も、電源ボタンでスリープする。キーボードをグラブされていても「終了」は選べる"""
     with tempfile.TemporaryDirectory() as tmp:
         power_session(t, tmp)
-        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.press_menu(22, 15, LOGO["終了"])               # 終了
         t.settle(0.3)
         t.key("Return")                                 # スリープ
         wait(lambda: os.path.exists(tmp + "/log"), "メニューからスリープしない")
@@ -4041,7 +4271,7 @@ def power_key_in_menu(t):
         other.ungrab_keyboard(X.CurrentTime)
         eq(other.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime), X.GrabSuccess)
         other.sync()
-        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.press_menu(22, 15, LOGO["終了"])               # 終了
         t.settle(0.3)
         mx, my, _, _ = menu_rect(t)
         eq((mx, my), (45 * t.s, 8 * t.s))
@@ -4162,7 +4392,7 @@ def quit_menu_press_outside(t):
     """終わり方のメニューの外を押したら閉じる。押したまま「電源を切る」まで動かして離しても、電源を切らない"""
     with tempfile.TemporaryDirectory() as tmp:
         power_session(t, tmp)
-        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.press_menu(22, 15, LOGO["終了"])               # 終了
         t.settle(0.3)
         x, y, w, h = menu_rect(t)
         t.move(x + w + 40 * t.s, y + h + 40 * t.s)
@@ -4175,7 +4405,7 @@ def quit_menu_press_outside(t):
         t.settle(0.5)
         assert menu_rect(t) != (x, y, w, h), "メニューが閉じない"
         eq(open(tmp + "/log").read() if os.path.exists(tmp + "/log") else "", "")
-        t.press_menu(22, 15, 16 * 4 + 10)               # 開いてすぐ (続けて押した 2 回目) に外で押しても
+        t.press_menu(22, 15, LOGO["終了"])               # 開いてすぐ (続けて押した 2 回目) に外で押しても
         xtest.fake_input(t.d, X.ButtonPress, 1)
         t.d.sync()
         t.move(x + w // 2, y + h - 6 * t.s)
@@ -4212,7 +4442,7 @@ def power_key_other_action(t):
     """電源ボタンにほかの操作を割り当てても、スリープの直後の押下ではその操作をしない"""
     with tempfile.TemporaryDirectory() as tmp:
         power_session(t, tmp, f"bind XF86PowerOff exec touch {tmp}/pressed\n")
-        t.press_menu(22, 15, 16 * 4 + 10)               # 終了
+        t.press_menu(22, 15, LOGO["終了"])               # 終了
         t.settle(0.3)
         t.key("Return")                                 # スリープ
         wait(lambda: os.path.exists(tmp + "/log"), "メニューからスリープしない")
@@ -4396,7 +4626,7 @@ def states_over_restart(t):
     change_state(t, f, 1, *MAX)
     change_state(t, f, 1, "FULLSCREEN")
     t.window(60, 40, "menu", pos=(300, 300))            # アイコンを前に戻す
-    t.press_menu(22, 15, 16 * 3 + 10)
+    t.press_menu(22, 15, LOGO["再起動"])
     time.sleep(0.7)
     eq(t.frame(f), (0, 0, 768, 512))
     change_state(t, f, 0, "FULLSCREEN")
@@ -4414,7 +4644,7 @@ def moved_maximized_over_restart(t):
     t.drag(400, 10, 420, 60)
     at = t.frame(win)
     eq(at[:2], (20, 50))
-    t.press_menu(22, 15, 16 * 3 + 10)
+    t.press_menu(22, 15, LOGO["再起動"])
     time.sleep(0.7)
     eq(t.frame(win), at)
     change_state(t, win, 0, *MAX)
@@ -4621,8 +4851,8 @@ def fullscreen_from_moved_max(t):
         eq(t.frame(win), (0, 0, 768, 512))
         if again:
             t.key("Alt_L", "F2")
-            t.key("Down")
-            t.key("Down")
+            t.key("Up")                                 # 下から数えて 2 つ目
+            t.key("Up")
             t.key("Return")                             # 再起動
             time.sleep(0.7)
             eq(t.frame(win), (0, 0, 768, 512))
