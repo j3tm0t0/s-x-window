@@ -199,7 +199,7 @@ static int fit(int want, int min, int max, int base, int inc)
 }
 
 /* 縦横比の指定があり、満たせる値になっているか */
-static bool aspect_valid(const XSizeHints *s)
+bool aspect_valid(const XSizeHints *s)
 {
     return s->flags & PAspect && s->min_aspect.x > 0 && s->min_aspect.y > 0 && s->max_aspect.x > 0 && s->max_aspect.y > 0 &&
            (long long)s->min_aspect.x * s->max_aspect.y <= (long long)s->max_aspect.x * s->min_aspect.y;

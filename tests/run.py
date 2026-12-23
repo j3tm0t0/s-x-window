@@ -3390,6 +3390,36 @@ def aspect_over_frame_minimum(t):
 
 
 @test()
+def aspect_with_keys(t):
+    """キーボードのサイズ変更でも、枠の最小の幅より縦横比を優先する。範囲が逆の縦横比は無視する"""
+    win = t.root.create_window(200, 20, 40, 400, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PMaxSize, max_width=500, max_height=400,
+                            min_aspect={"num": 1, "denum": 10}, max_aspect={"num": 1, "denum": 10})
+    win.map()
+    t.settle()
+    last = 400
+    for keys in (["Left"], ["Left", "Left"]):
+        t.key("Alt_L", "F8")
+        for k in keys:
+            t.key(k)
+        t.key("Return")
+        g = win.get_geometry()
+        eq((g.width * 10, g.height < last), (g.height, True))
+        last = g.height
+    win.destroy()
+    win = t.root.create_window(200, 20, 200, 100, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PMaxSize, max_width=200, max_height=400,
+                            min_aspect={"num": 3, "denum": 1}, max_aspect={"num": 1, "denum": 1})
+    win.map()
+    t.settle()
+    t.key("Alt_L", "F8")
+    t.key("Right")
+    t.key("Return")
+    g = win.get_geometry()
+    eq((g.width, g.height), (200, 100))
+
+
+@test()
 def many_modals(t):
     """同じグループにモーダルなウィンドウがたくさんあっても、待たせない"""
     state = [t.d.intern_atom("_NET_WM_STATE_MODAL")]

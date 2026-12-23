@@ -172,7 +172,7 @@ bool drag_key(KeySym k, unsigned int state)
         return true;
     }
     const int dx = d.kx - kx, dy = d.ky - ky;
-    if (d.r.w == old.w && d.r.h == old.h && s->flags & PAspect && d.from.w > 0 && d.from.h > 0) {
+    if (d.r.w == old.w && d.r.h == old.h && aspect_valid(s) && d.from.w > 0 && d.from.h > 0) {
         /* 縦横比が決まっていると、片方だけを変えても元に戻される。もう片方も同じ割合で変える */
         if (dx) d.ky += ratio(dx, d.from.h, d.from.w);
         else d.kx += ratio(dy, d.from.w, d.from.h);
@@ -182,9 +182,11 @@ bool drag_key(KeySym k, unsigned int state)
        最小や最大に達したときはためず、逆の向きのキーですぐに戻れるようにする */
     int w = d.from.w + d.kx, h = d.from.h + d.ky;
     const int rw = w, rh = h;
-    client_limit(d.c, min_w(d.c), &w, &h);
-    if (w == rw && h == rh) return true;
     const Extents e = frame_extents(d.c);
+    /* 縦横比を守るために枠の最小の幅より狭くなっていれば、量もその幅では止めない */
+    const int least = min_w(d.c);
+    client_limit(d.c, d.r.w - e.l - e.r < least ? 0 : least, &w, &h);
+    if (w == rw && h == rh) return true;
     const bool stuck = d.r.w == old.w && d.r.h == old.h;
     d.kx = (stuck ? d.r.w - e.l - e.r : w) - d.from.w;
     d.ky = (stuck ? d.r.h - e.t - e.b : h) - d.from.h;

@@ -179,6 +179,7 @@ void client_keep_reachable(Client *c);    /* タイトルバーをつかめる�
 void client_place(Client *c, int x, int y, int w, int h);
 void client_constrain(const Client *c, int min_w, int *w, int *h);
 void client_limit(Client *c, int min_w, int *w, int *h);
+bool aspect_valid(const XSizeHints *s);
 void client_close(Client *c, Time when);
 bool client_has_siblings(const Client *c);
 void client_send_configure(const Client *c);
