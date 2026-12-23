@@ -718,10 +718,11 @@ int main(int argc, char **argv)
     ewmh_init(selection_owner);
     keys_grab();
     xsettings_init();
+    session_carry(false);
     manage_existing();
     if (!getenv("SXW_RESTARTED") && !took_over) session_restore();
     if (!getenv("SXW_RESTARTED"))
-        for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
+        for (int i = 0; i < conf.startup.n; i++) session_startup(spawn(conf.startup.item[i].cmd));
     unsetenv("SXW_RESTARTED");
 
     struct pollfd fds[3] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN},
@@ -790,6 +791,7 @@ int main(int argc, char **argv)
     if (restarting) {
         sigprocmask(SIG_UNBLOCK, &set, NULL);
         setenv("SXW_RESTARTED", "1", 1);
+        session_carry(true);
         execvp(self, argv);
         execv("/proc/self/exe", argv);  /* 実行ファイルが消されていても、いま動いているものを使える */
         perror("s-x-window");
