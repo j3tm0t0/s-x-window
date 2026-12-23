@@ -92,6 +92,7 @@ static void art(Canvas *v, int x, int y, const unsigned char *row, int h, enum c
             if (row[j] & 0x80 >> i) dot(v, x + i, y + j, c);
 }
 
+static bool typed;         /* 演算子の後で、数を入れた */
 static double acc, val;    /* 演算子の左の値と、表示している値 */
 static char op;            /* 押してある演算子。なければ 0 */
 static char in[DIGITS + 4]; /* 入力中の数字。空なら val を表示する */
@@ -100,7 +101,7 @@ static bool neg, hex, error;
 /* 16 進では、32 ビットの整数で計算する */
 static double fit(double v)
 {
-    if (isnan(v) || fabs(v) >= 1e14 || (hex && (v < -2147483648.0 || v > 4294967295.0))) {
+    if (isnan(v) || fabs(v) >= 1e14 - .5 || (hex && (v < -2147483648.0 || v > 4294967295.0))) {
         error = true;
         return 0;
     }
@@ -134,20 +135,22 @@ static void shown(char *s, size_t n)
     }
 }
 
-static void digit(char c)
+/* 受け付けたら true */
+static bool digit(char c)
 {
-    if (error || (!hex && c >= 'A') || (hex && c == '.')) return;
+    if (error || (!hex && c >= 'A') || (hex && c == '.')) return false;
     if (!*in) neg = false;
     size_t n = strlen(in), used = n - (strchr(in, '.') != NULL);
     if (c == '.') {
-        if (strchr(in, '.')) return;
+        if (strchr(in, '.')) return false;
         if (!n) in[n++] = '0';
     } else {
         if (!strcmp(in, "0")) n = 0;
-        else if (used >= (hex ? 8u : (size_t)DIGITS)) return;
+        else if (used >= (hex ? 8u : (size_t)DIGITS)) return false;
     }
     in[n] = c;
     in[n + 1] = 0;
+    return true;
 }
 
 static void take(void)
@@ -187,20 +190,21 @@ static void paste(const char *s)
     if (error) return;
     char *end;
     while (*s == ' ' || *s == '\n' || *s == '\t') s++;
+    bool minus = hex && *s == '-';  /* 符号なしの変換は、負の数を大きな数にしてしまう */
+    s += minus;
     double v = hex ? (double)strtoull(s, &end, 16) : strtod(s, &end);
     if (end == s) return;
     *in = 0;
     neg = false;
-    val = fit(v);
+    val = fit(minus ? -v : v);
+    typed = true;
 }
 
 /* キーを 1 つ押した。電卓を閉じるなら false */
 static bool press(char k)
 {
-    static bool typed;  /* 演算子の後で、数を入れた */
     if ((k >= '0' && k <= '9') || (k >= 'A' && k <= 'F') || k == '.') {
-        digit(k);
-        typed = true;
+        if (digit(k)) typed = true;
         return true;
     }
     switch (k) {
@@ -229,7 +233,7 @@ static bool press(char k)
         if (*in && !hex) neg = !neg;
         else {
             take();
-            val = fit(-val);
+            val = hex ? (double)(uint32_t)-(long long)val : fit(-val);
         }
         typed = true;
         break;

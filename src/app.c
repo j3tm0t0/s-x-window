@@ -3,6 +3,7 @@
 #include <X11/Xatom.h>
 #include <X11/extensions/shape.h>
 #include <errno.h>
+#include <locale.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,7 @@ int app_main(const char *name)
     };
     for (size_t i = 0; i < sizeof app / sizeof *app; i++)
         if (!strcmp(name, app[i].name)) {
+            setlocale(LC_NUMERIC, "C");  /* 小数点をいつも . にする */
             draw_init();
             return app[i].run();
         }

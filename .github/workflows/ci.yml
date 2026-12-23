@@ -24,7 +24,7 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y -qq build-essential pkgconf libx11-dev libxext-dev libxrandr-dev \
-            python3 python3-xlib python3-pil xvfb xterm x11-apps x11-utils x11-xserver-utils
+            python3 python3-xlib python3-pil xvfb xterm x11-apps x11-utils x11-xserver-utils locales
       - uses: actions/checkout@v7
       - name: Build with sanitizers
         run: make -j"$(nproc)" CFLAGS="-O1 -g -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
