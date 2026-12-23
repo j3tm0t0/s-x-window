@@ -247,6 +247,10 @@ static bool convert_many(Window w, Atom prop)
     unsigned long n = 0;
     Atom pair = XInternAtom(dpy, "ATOM_PAIR", False);
     long *p = prop != None ? get_prop(w, prop, pair, &n) : NULL;
+    if (p && n >= 1024) {  /* get_prop はここまでしか読まない。一部だけ答えると、残りが失われる */
+        XFree(p);
+        p = NULL;
+    }
     if (!p) return false;
     for (unsigned long i = 0; i + 1 < n; i += 2)
         if (!convert(w, p[i], p[i + 1])) p[i] = p[i + 1] = None;

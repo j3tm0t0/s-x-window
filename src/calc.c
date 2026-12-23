@@ -109,7 +109,8 @@ static void decimal(char *s, size_t n, Num v)
     int whole = 1;
     for (Num t = fabsf128(v); t >= 10; t /= 10) whole++;
     snprintf(f, sizeof f, "%%.%df", DIGITS > whole ? DIGITS - whole : 0);
-    strfromf128(s, n, f, v);
+    /* 書式の変換は、ちょうど中間の値を偶数のほうに丸める。わずかに大きくしておくと、四捨五入になる */
+    strfromf128(s, n, f, v * (1 + (Num)1e-30));
     if (strchr(s, '.')) {
         char *e = s + strlen(s);
         while (e[-1] == '0') *--e = 0;
