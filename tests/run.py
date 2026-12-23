@@ -4732,7 +4732,7 @@ time.sleep(100 if count else 0)
         with open(tmp + "/share/applications/org.x.Svc.desktop", "w") as f:
             f.write(f"[Desktop Action new]\nExec=true\n[Desktop Entry]\nName=S\nExec=env A=1 {tmp}/svc %U\n")
         with open(tmp + "/config", "w") as f:
-            f.write("startup false && gtk-launch org.x.Svc\n")
+            f.write("startup gio open /nowhere; false && gtk-launch org.x.Svc\n")
         t.wm_env["XDG_DATA_DIRS"] = tmp + "/share"
         t.start_wm()
         wait(lambda: len(client_list(t)) == 2, "開かない")
@@ -4909,6 +4909,10 @@ def session_slow_to_open(t):
     code = """import os, sys, time
 from Xlib import X, display
 slow = not os.path.exists("quick")
+if slow and os.path.exists("fork"):                     # 起動したプロセスは終わり、セッションも分ける
+    if os.fork():
+        sys.exit()
+    os.setsid()
 time.sleep(2.5 if slow else 0)
 d = display.Display()
 w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
@@ -4918,19 +4922,26 @@ w.map()
 d.sync()
 time.sleep(100)
 """
-    with tempfile.TemporaryDirectory() as tmp:
-        os.mkdir(tmp + "/s-x-window")
-        with open(tmp + "/app.py", "w") as f:
-            f.write(code)
-        with open(tmp + "/s-x-window/screen", "w") as f:
-            f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
-        state_home(t, tmp)
-        time.sleep(1)
-        open(tmp + "/quick", "w").close()
-        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
-        wait(lambda: len(client_list(t)) == 2, "開かない")
-        t.settle(0.3)
-        eq({w.get_wm_name(): t.frame(w)[:2] == (400, 300) for w in client_windows(t)}, {"slow": True, "quick": False})
+    for fork in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
+            if fork:
+                open(tmp + "/fork", "w").close()
+            state_home(t, tmp)
+            time.sleep(1)
+            open(tmp + "/quick", "w").close()
+            t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+            wait(lambda: len(client_list(t)) == 2, "開かない")
+            t.settle(0.3)
+            eq({w.get_wm_name(): t.frame(w)[:2] == (400, 300) for w in client_windows(t)}, {"slow": True, "quick": False})
+            for w in client_windows(t):
+                w.kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
 
 
 @test()
