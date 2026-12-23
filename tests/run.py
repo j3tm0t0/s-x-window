@@ -4940,6 +4940,12 @@ time.sleep(100 if count else 0)
         wait(lambda: len(client_list(t)) == 2, "開かない")
         stop_wm(t)
         eq(saved_screen(tmp), [])
+        with open(tmp + "/config", "w") as f:           # 引数に名前があるだけなら登録する
+            f.write("startup true svc\n")
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq(len(saved_screen(tmp)), 2)
 
 
 @test()
