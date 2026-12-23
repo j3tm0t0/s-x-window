@@ -175,8 +175,8 @@ static void add_default_apps(void)
     add_own(&menu_machine, "文字選択", "chars");
     add_own(&menu_machine, "電卓", "calc");
     add_own(&menu_machine, "時計", "clock");
-    add_app("コントロールパネル",
-            CMDS("XDG_CURRENT_DESKTOP=GNOME gnome-control-center", "xfce4-settings-manager", "lxqt-config"));
+    add_own(&menu_machine, "コントロールパネル", "panel");
+    add_own(&menu_machine, "アイコンメンテ", "iconmnt");
     add_app("ブラウザ", CMDS("x-www-browser", "firefox", "chromium", "google-chrome"));  /* SX-Window にはない */
 }
 

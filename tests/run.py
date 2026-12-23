@@ -51,7 +51,7 @@ def rows(*labels):
 
 
 LOGO = rows("シェル情報", "メモリ情報", "ドライブトレイ", "画面状態の記憶", "クリップボード", "全クローズ", "", "再起動", "終了")
-MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "ブラウザ")
+MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "アイコンメンテ", "ブラウザ")
 
 class Session:
     def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
@@ -3569,18 +3569,18 @@ def restart_without_binary(t):
 
 @test()
 def launch_app(t):
-    t.press_menu(22, 45, 16 * 4 + 10)                   # 時計
+    t.press_menu(22, 45, MACHINE["時計"])
     wait(lambda: app_window(t, "clock"), "時計が開かない")
 
 
 @test()
-def control_panel_and_display(t):
+def launch_candidates(t):
     """-display の指定が子にも伝わる。1 つ目の候補がなければ、次の候補を使う"""
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
     with tempfile.TemporaryDirectory() as tmp:
-        app = os.path.join(tmp, "xfce4-settings-manager")
-        os.mkdir(os.path.join(tmp, "gnome-control-center"))     # 同じ名前のディレクトリは起動できない
+        app = os.path.join(tmp, "firefox")
+        os.mkdir(os.path.join(tmp, "x-www-browser"))     # 同じ名前のディレクトリは起動できない
         with open(app, "w") as f:
             f.write(f'#!/bin/sh\necho "$DISPLAY $GDK_BACKEND $WAYLAND_DISPLAY" > {tmp}/out.tmp\n/bin/mv {tmp}/out.tmp {tmp}/out\n')
         os.chmod(app, 0o755)
@@ -3588,8 +3588,8 @@ def control_panel_and_display(t):
         del env["DISPLAY"]
         t.wm_env = env
         t.start_wm("-display", t.name)
-        t.press_menu(22, 45, 16 * 5 + 10)
-        wait(lambda: os.path.exists(tmp + "/out"), "コントロールパネルが起動しない")
+        t.press_menu(22, 45, MACHINE["ブラウザ"])
+        wait(lambda: os.path.exists(tmp + "/out"), "ブラウザが起動しない")
         with open(tmp + "/out") as f:
             eq(f.read().split(), [t.name, "x11"])
 
@@ -4915,6 +4915,103 @@ def console_history(t):
             c.win.configure(width=8 + rnd.randrange(20, 90) * 6 + 18, height=8 + rnd.randrange(8, 30) * 14)
             t.settle(0.2)
         assert app_window(t, "console"), "落ちた"
+
+
+@test(1, 2)
+def panel_app(t):
+    """コントロールパネル: 最初に見つかった設定アプリを開く。なければ知らせる"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        with open(tmp + "/xfce4-mouse-settings", "w") as f:
+            f.write(f"#!/bin/sh\necho > {tmp}/mouse\n")
+        os.chmod(tmp + "/xfce4-mouse-settings", 0o755)
+        old = t.env()
+        t.env = lambda: dict(old, PATH=f"{tmp}:{FAKE_BIN}", XDG_CONFIG_HOME=tmp + "/conf")
+        win = open_app(t, "panel")
+        x, y, w, h = t.frame(win)
+        eq((w, h), (296 * s, (116 + 23) * s))
+        x, y = x + s, y + 22 * s
+
+        def press(i):
+            t.click(x + (12 + 46 * (i % 6) + 19) * s, y + (10 + 42 * (i // 6) + 18) * s)
+        press(2)
+        wait(lambda: os.path.exists(tmp + "/mouse"), "マウスの設定が開かない")
+        press(4)                                        # 音。入っていない
+        wait(lambda: app_window(t, "dialog"), "入っていないと知らせない")
+        t.settle(0.3)
+        t.key("Return")
+        wait(lambda: not app_window(t, "dialog"), "ダイアログが閉じない")
+        press(10)
+        wait(lambda: app_window(t, "startscreen"), "スタート画面設定が開かない")
+        t.settle(0.3)
+        t.key("Escape")
+        t.settle(0.3)
+        press(11)
+        wait(lambda: app_window(t, "edit"), "設定ファイルが開かない")
+        t.settle(0.3)
+        t.key("a")
+        t.key("Control_L", "s")
+        wait(lambda: os.path.exists(tmp + "/conf/s-x-window/config"), "設定ファイルを保存できない")
+
+
+@test(1, 2)
+def iconmnt_app(t):
+    """アイコンメンテ: 拡張子の絵とコマンドを決めると、ファイル窓に出る"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        old = t.env()
+        t.env = lambda: dict(old, XDG_CONFIG_HOME=tmp + "/conf")
+        with open(tmp + "/open", "w") as f:
+            f.write(f'#!/bin/sh\nprintf "%s|" "$@" > {tmp}/opened.new; mv {tmp}/opened.new {tmp}/opened\n')
+        os.chmod(tmp + "/open", 0o755)
+        files = open_app(t, "files")
+        fx, fy = item_at(t, files, 1)                   # b c.txt。中央は書類の絵の W
+        t.move(0, 0)
+        t.grab()
+        eq(t.px(fx, fy), W)
+        t.key("Escape")
+        win = open_app(t, "iconmnt")
+        x, y, w, h = t.frame(win)
+        eq((w, h), (390 * s, (272 + 23) * s))
+        x, y = x + s, y + 22 * s
+        icon = tmp + "/conf/s-x-window/icons/txt"
+
+        def rows():
+            with open(icon) as f:
+                return f.read().splitlines()
+        for k in ("T", "x", "t", "Return", "o", "p", "e", "n", "space", "minus", "v"):
+            t.key(k)
+        t.click(x + (12 + 23 * 6 + 3) * s, y + (60 + 15 * 6 + 3) * s)       # 中央の 1 ドットを K にする
+        t.click(x + 338 * s, y + 99 * s)                                    # 緑
+        t.drag(x + 15 * s, y + 63 * s, x + (12 + 44 * 6 + 3) * s, y + 63 * s)
+        t.click(x + 40 * s, y + 257 * s)                                    # 登録
+        wait(lambda: os.path.exists(icon), "登録しない")
+        got = rows()
+        eq((got[0], len(got), {len(r) for r in got[1:]}), ("exec open -v", 31, {45}))
+        eq(got[16][23], "K")
+        eq(got[1], "G" * 45)
+        t.key("Escape")
+        wait(lambda: not app_window(t, "iconmnt"), "閉じない")
+        files = open_app(t, "files")
+        fx, fy = item_at(t, files, 1)
+        t.move(0, 0)
+        t.grab()
+        eq(t.px(fx, fy), K)
+        t.click(fx, fy)
+        t.key("Return")
+        wait(lambda: os.path.exists(tmp + "/opened"), "決めたコマンドで開かない")
+        with open(tmp + "/opened") as f:
+            eq(f.read(), f"-v|{tmp}/home/b c.txt|")
+        t.key("Escape")
+        win = open_app(t, "iconmnt")
+        x, y, _, _ = t.frame(win)
+        x, y = x + s, y + 22 * s
+        t.click(x + 215 * s, y + 17 * s)                                    # ▶ で登録してあるものを出す
+        t.settle(0.2)
+        t.click(x + 100 * s, y + 257 * s)                                   # 削除
+        wait(lambda: not os.path.exists(icon), "削除しない")
 
 
 @test()

@@ -337,6 +337,29 @@ bool field_key(Field *f, Window w, const XEvent *e);
 void field_draw(Canvas *v, const Rect *r, const Field *f, bool focus);
 void field_press(Field *f, const Rect *r, int px);
 
+/* types.c */
+#define ICON_W 45
+#define ICON_H 30
+#define TYPE_NAME 16
+#define TYPE_COMMAND 512
+typedef struct {
+    char command[TYPE_COMMAND];             /* 空なら xdg-open で開く。ファイルは最後に足す */
+    bool drawn;                             /* 絵がある */
+    unsigned char dot[ICON_H][ICON_W];
+} Type;
+void make_parents(const char *path);
+bool types_dir(char *s, size_t n);
+bool type_name(char *out, const char *ext);
+const char *type_of(const char *file);
+bool type_load(const char *ext, Type *t);
+bool type_save(const char *ext, const Type *t);
+bool type_remove(const char *ext);
+bool type_step(const char *ext, int by, char *out);
+
+/* panel.c、iconmnt.c */
+int panel_main(void);
+int iconmnt_main(const char *ext);
+
 /* console.c */
 int console_main(const char *command);
 
@@ -344,6 +367,7 @@ int console_main(const char *command);
 int edit_main(const char *path);
 
 /* files.c */
+void draw_paper(Canvas *v, int x, int y);
 void draw_home(Canvas *v, int x, int y);
 void draw_cleaner(Canvas *v, int x, int y);
 
