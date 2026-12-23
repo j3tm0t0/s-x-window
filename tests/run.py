@@ -49,7 +49,7 @@ def rows(*labels):
     return {name: 16 * i + 10 for i, name in enumerate(labels)}
 
 
-LOGO = rows("シェル情報", "メモリ情報", "画面状態の記憶", "クリップボード", "全クローズ", "", "再起動", "終了")
+LOGO = rows("シェル情報", "メモリ情報", "ドライブトレイ", "画面状態の記憶", "クリップボード", "全クローズ", "", "再起動", "終了")
 MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "ブラウザ")
 
 class Session:
@@ -2747,9 +2747,9 @@ def menu_looks(t):
     t.grab()
     px = lambda i, j: t.px(x + i * s, y + j * s)
     eq([px(i, 1) for i in range(1, 152)], [W] * 151)
-    eq([px(1, j) for j in range(1, 130)], [W] * 129)
-    eq([px(i, 130) for i in range(1, 153)], [K] * 152)
-    eq([px(152, j) for j in range(2, 131)], [K] * 129)
+    eq([px(1, j) for j in range(1, 146)], [W] * 145)
+    eq([px(i, 146) for i in range(1, 153)], [K] * 152)
+    eq([px(152, j) for j in range(2, 147)], [K] * 145)
     eq({px(i, 18) for i in range(2, 13)}, {D})
     eq({px(i, 33) for i in range(80, 152)}, {D})
     eq({px(i, 34) for i in range(2, 152)}, {L})
@@ -3978,6 +3978,7 @@ def calc_app(t):
     for keys, want in (("12", "12"), ("7/3=", "2.3333333333333"), ("2+3*4=", "20"), ("8-+2=", "10"), ("5-8=", "-3"),
                        (".1+.2=", "0.3"), ("1/3=", "0.3333333333333"),
                        ("12345678.901234-12345678.901233=", "0.000001"), ("1/3*3=", "0.9999999999999"),
+                       ("20000000000001/2=", "10000000000001"), ("1/16384=", "0.0000610351563"), ("0-1/16384=", "-0.0000610351563"),
                        (".1+.2-.3*9999999999999*9999999999999*9999999999=", "0"), ("007", "7"), ("1.50", "1.50"),
                        ("99999999999999", "99999999999999"), ("123456789012345", "12345678901234"),
                        ("2*3=4", "4"), ("2*3=+1=", "7")):
@@ -4295,7 +4296,7 @@ def start_screen_dialog(t):
         t.click(x + 60 * s, y + 57 * s)                 # 現在の画面を登録。ダイアログ自身は含まない
         closed()
         wait(lambda: saved_screen(tmp), "登録しない")
-        eq([r[1:] for r in saved_screen(tmp)], [["clock", "S-x-window", 'exec "$SXW_SELF" -app clock']])
+        eq([r[1:] for r in saved_screen(tmp)], [["clock", "S-x-window", "exec \"$SXW_SELF\" '-app' 'clock'"]])
 
 
 @test()
@@ -4380,6 +4381,232 @@ def session_always(t):
         t.settle(2.5)
         stop_wm(t)
         eq(len(saved_screen(tmp)), 1)
+
+
+def file_home(t, tmp):
+    """ホームとごみ箱を tmp に置き、xdg-open と udisksctl を偽物にする"""
+    os.makedirs(tmp + "/home/書類/中")
+    for name, mode in (("メモ.txt", 0o644), ("b c.txt", 0o644), ("run", 0o755), (".hidden", 0o644)):
+        with open(tmp + "/home/" + name, "w") as f:
+            f.write(name)
+        os.chmod(tmp + "/home/" + name, mode)
+    for name in ("xdg-open", "udisksctl"):
+        with open(f"{tmp}/{name}", "w") as f:
+            f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp}/{name}.new; mv {tmp}/{name}.new {tmp}/{name}.log\n')
+        os.chmod(f"{tmp}/{name}", 0o755)
+    old = t.env()
+    t.env = lambda: dict(old, HOME=tmp + "/home", XDG_DATA_HOME=tmp + "/data", PATH=tmp + ":" + old["PATH"],
+                         SXW_MOUNTINFO=tmp + "/mounts", SXW_SELF=t.wm_path)
+
+
+def item_at(t, win, i, columns=4):
+    """ファイル窓の i 番目の絵の中央"""
+    x, y, _, _ = t.frame(win)
+    return x + (1 + 80 * (i % columns) + 40) * t.s, y + (22 + 27 + 56 * (i // columns) + 15) * t.s
+
+
+def file_menu(t, at, row):
+    t.press_menu(*at, 16 * row + 10)
+    t.settle(0.25)
+
+
+def dialog_button(t, n, title=None):
+    """ダイアログの右から n 番目 (0 から) のボタンを押す。どれも 2 文字"""
+    wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
+    t.settle(0.3)
+    x, y, w, h = t.frame(app_window(t, "dialog"))
+    t.click(x + w - (4 + 10 + 18 + 42 * n) * t.s, y + h - (4 + 17) * t.s)
+    wait(lambda: not app_window(t, "dialog"), "ダイアログが閉じない")
+    t.settle(0.3)
+
+
+def app_windows(t, name):
+    return [w for w in client_windows(t) if w.get_wm_class()[0] == name]
+
+
+@test(1, 2)
+def files_app(t):
+    """ファイル窓: 並び方、選択、開く、上のフォルダ"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        win = open_app(t, "files")
+        x, y, w, h = t.frame(win)
+        eq((w, h), (386 * s, (240 + 41) * s))
+        x, y = x + s, y + 22 * s
+        t.check(x, y, [(W, 0, 19, 383, 19), (K, 0, 20, 383, 20), (W, 366, 21, 381, 21), (K, 382, 23, 383, 239)])
+
+        def labels():
+            """名前を反転して (選んで) あるもの"""
+            t.move(0, 0)
+            t.settle(0.1)
+            t.grab()
+            return [i for i in range(4) if t.px(x + (80 * i + 40) * s, y + (27 + 33) * s) == K]
+        eq(labels(), [])
+        t.click(*item_at(t, win, 1))
+        eq(labels(), [1])
+        t.key("Right")
+        eq(labels(), [2])
+        t.key("Control_L", "a")
+        eq(labels(), [0, 1, 2, 3])
+        t.click(x + 200 * s, y + 200 * s)
+        eq(labels(), [])
+        t.click(*item_at(t, win, 1))                    # 書類、b c.txt、run、メモ.txt の順
+        t.key("Return")
+        wait(lambda: os.path.exists(tmp + "/xdg-open.log"), "ファイルを開かない")
+        with open(tmp + "/xdg-open.log") as f:
+            eq(f.read(), tmp + "/home/b c.txt\n")
+        t.move(*item_at(t, win, 0))
+        for _ in range(2):
+            t.press()
+            t.release()
+        wait(lambda: len(app_windows(t, "files")) == 2, "フォルダが開かない")
+        t.settle(0.4)
+        inner = [w for w in app_windows(t, "files") if w.id != win.id][0]
+        eq(inner.get_full_text_property(t.d.intern_atom("_NET_WM_NAME")), "書類")
+        ix, iy, _, _ = t.frame(inner)
+        t.click(ix + 13 * s, iy + 32 * s)               # 上のフォルダ。いままでいたところを選ぶ
+        t.settle(0.2)
+        eq(inner.get_full_text_property(t.d.intern_atom("_NET_WM_NAME")), "home")
+        x, y = ix + s, iy + 22 * s
+        eq(labels(), [0])
+
+
+@test()
+def files_operations(t):
+    """ファイル窓: 名前、フォルダ、コピー、移動、ごみ箱"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        home = tmp + "/home"
+
+        def tree():
+            return sorted(os.path.relpath(os.path.join(a, n), home) for a, d, f in os.walk(home) for n in d + f)
+        base = tree()
+        win = open_app(t, "files")
+        empty = (t.frame(win)[0] + 200, t.frame(win)[1] + 240)
+        file_menu(t, empty, 8)                          # フォルダを作る
+        for k in ("n", "e", "w"):
+            t.key(k)
+        t.key("Return")
+        wait(lambda: os.path.isdir(home + "/new"), "フォルダができない")
+        t.settle(0.3)                                   # new、書類、b c.txt、run、メモ.txt の順
+        t.key("F2")                                     # 作ったものが選ばれている。同じ名前には変えられない
+        wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+        t.settle(0.3)
+        for k in ("r", "u", "n"):
+            t.key(k)
+        t.key("Return")
+        t.settle(0.4)
+        t.key("Return")                                 # 「同じ名前のものがある」
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("d")
+        dialog_button(t, 1)                             # 確認
+        eq(tree(), sorted(base + ["d"]))
+        file_menu(t, item_at(t, win, 2), 4)             # b c.txt をコピー
+        eq(clipboard(t), f"x-special/nautilus-clipboard\ncopy\nfile://{home}/b%20c.txt\n")
+        file_menu(t, empty, 5)                          # 同じ場所に貼り付けると、別の名前になる
+        wait(lambda: os.path.exists(home + "/b c (2).txt"), "コピーしない")
+        t.settle(0.5)
+        file_menu(t, item_at(t, win, 2), 3)             # 切り取り (d、書類、b c (2).txt、b c.txt …)
+        t.run(t.wm_path, "-scale", "1", "-app", "files", home + "/d")
+        wait(lambda: len(app_windows(t, "files")) == 2, "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "v")
+        wait(lambda: os.path.exists(home + "/d/b c (2).txt"), "移動しない")
+        t.settle(0.5)
+        eq(tree(), sorted(base + ["d", "d/b c (2).txt"]))
+        t.key("Escape")
+        wait(lambda: len(app_windows(t, "files")) == 1, "閉じない")
+        t.settle(1.2)
+        t.click(*item_at(t, win, 0))                    # d をごみ箱に入れる
+        t.key("Delete")
+        wait(lambda: not os.path.exists(home + "/d"), "ごみ箱に入れない")
+        with open(tmp + "/data/Trash/info/d.trashinfo") as f:
+            lines = f.read().splitlines()
+        eq(lines[:2], ["[Trash Info]", f"Path={home}/d"])
+        t.settle(0.3)
+        t.key("Escape")
+        os.rename(home + "/run", tmp + "/data/Trash/files/run")     # 記録のないもの
+        trash = open_app(t, "trash")
+        eq(len(client_list(t)), 1)
+        file_menu(t, item_at(t, trash, 1), 0)           # 記録がないので、元に戻せない
+        dialog_button(t, 0)
+        file_menu(t, item_at(t, trash, 0), 0)
+        wait(lambda: os.path.exists(home + "/d/b c (2).txt"), "元に戻さない")
+        t.settle(0.5)
+        eq(os.listdir(tmp + "/data/Trash/info"), [])
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)                             # 取消
+        eq(os.listdir(tmp + "/data/Trash/files"), ["run"])
+        file_menu(t, item_at(t, trash, 0), 3)           # 空にする
+        dialog_button(t, 1)
+        wait(lambda: not os.listdir(tmp + "/data/Trash/files"), "空にしない")
+        eq(tree(), sorted(set(base) - {"run"} | {"d", "d/b c (2).txt"}))
+
+
+@test()
+def drives_app(t):
+    """ドライブトレイ: 差してあるものを並べ、取り出せる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        with open(tmp + "/mounts", "w") as f:
+            f.write("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+                    "2 1 8:17 / /media/u/MY\\040USB rw shared:1 - vfat /dev/sdb1 rw\n"
+                    "3 1 0:5 / /proc rw - proc proc rw\n4 1 0:6 / /mnt/nas rw - nfs nas:/x rw\n")
+        win = open_app(t, "drives")                     # ごみ箱、ホーム、システム、MY USB、nas
+
+        def names(row):
+            t.move(0, 0)
+            t.settle(0.1)
+            t.grab()
+            x, y, _, _ = t.frame(win)
+            return [i for i in range(4) if any(t.px(x + 1 + 80 * i + a, y + 22 + 27 + 56 * row + 34 + b) == K
+                                               for a in range(4, 76) for b in range(12))]
+        eq((names(0), names(1)), ([0, 1, 2, 3], [0]))
+        file_menu(t, item_at(t, win, 3), 1)             # 取り出す
+        wait(lambda: os.path.exists(tmp + "/udisksctl.log"), "取り出さない")
+        with open(tmp + "/udisksctl.log") as f:
+            eq(f.read().split(), ["unmount", "--no-user-interaction", "-b", "/dev/sdb1"])
+        with open(tmp + "/mounts", "w") as f:
+            f.write("")
+        time.sleep(1.3)
+        eq((names(0), names(1)), ([0, 1, 2], []))
+        t.click(*item_at(t, win, 1))
+        t.key("Return")
+        wait(lambda: app_window(t, "files"), "ホームが開かない")
+
+
+@test(1, 2)
+def desktop_shortcuts(t):
+    """左端の下にあるホームとごみ箱は、続けて 2 回押すと開く。ウィンドウの後ろになる"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        stop_wm(t)
+        t.start_wm()
+        for y, name in ((512 - 90 + 15, "files"), (512 - 45 + 15, "trash")):
+            t.move(20 * s, y * s)
+            t.settle(0.1)
+            t.press()
+            t.release()
+            time.sleep(0.7)
+            t.press()
+            t.release()
+            t.settle(0.4)
+            assert not app_window(t, name), "1 回で開いた"
+            time.sleep(0.4)
+            for _ in range(2):
+                t.press()
+                t.release()
+            wait(lambda: app_window(t, name), f"{name} が開かない")
+        win = t.window(200 * s, 100 * s, "w", pos=(0, 380 * s))
+        t.settle(0.2)
+        x, y, w, h = t.frame(win)
+        change_state(t, win, 1, *MAX)
+        t.grab()
+        eq(t.px(20 * s, (512 - 90 + 15) * s), t.px(400 * s, 300 * s))
 
 
 @test()

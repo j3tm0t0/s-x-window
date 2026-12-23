@@ -10,20 +10,26 @@
 #include <string.h>
 #include <unistd.h>
 
-int app_main(const char *name)
+int app_main(const char *name, const char *arg)
 {
-    static const struct { const char *name; int (*run)(void); } app[] = {
-        {"about", about_main}, {"startscreen", startscreen_main}, {"screenstate", screenstate_main},
-        {"calc", calc_main}, {"chars", chars_main}, {"clipboard", clipboard_main},
-        {"clock", clock_main}, {"meminfo", meminfo_main},
+    static const struct { const char *name; int (*run)(void); int (*run_with)(const char *arg); } app[] = {
+        {"about", about_main, NULL}, {"calc", calc_main, NULL}, {"chars", chars_main, NULL},
+        {"clipboard", clipboard_main, NULL}, {"clock", clock_main, NULL}, {"drives", drives_main, NULL},
+        {"files", NULL, files_main}, {"meminfo", meminfo_main, NULL}, {"screenstate", screenstate_main, NULL},
+        {"startscreen", startscreen_main, NULL}, {"trash", trash_main, NULL},
     };
     for (size_t i = 0; i < sizeof app / sizeof *app; i++)
         if (!strcmp(name, app[i].name)) {
             setlocale(LC_NUMERIC, "C");  /* 小数点をいつも . にする */
             draw_init();
-            return app[i].run();
+            return app[i].run ? app[i].run() : app[i].run_with(arg);
         }
     return -1;
+}
+
+void app_title(Window w, const char *s)
+{
+    XChangeProperty(dpy, w, _NET_WM_NAME, UTF8_STRING, 8, PropModeReplace, (const unsigned char *)s, strlen(s));
 }
 
 /* w と h は論理ドット。大きさは変えられない */
@@ -32,7 +38,7 @@ Window app_window(const char *name, const char *title, int w, int h, AppFrame fr
     Window win = XCreateSimpleWindow(dpy, root, 0, 0, w * scale, h * scale, 0, 0, pixel[L]);
     XSetWindowBackgroundPixmap(dpy, win, None);  /* 描き直すときにちらつかないように、背景を塗らせない */
     XStoreName(dpy, win, name);
-    XChangeProperty(dpy, win, _NET_WM_NAME, UTF8_STRING, 8, PropModeReplace, (const unsigned char *)title, strlen(title));
+    app_title(win, title);
     if (frame == APP_DIALOG)
         XChangeProperty(dpy, win, _NET_WM_WINDOW_TYPE, XA_ATOM, 32, PropModeReplace,
                         (unsigned char *)&_NET_WM_WINDOW_TYPE_DIALOG, 1);
@@ -86,7 +92,8 @@ bool app_event(XEvent *e, int ms)
         if (!XPending(dpy)) return false;
     }
     XNextEvent(dpy, e);
-    return true;
+    if (e->type == MappingNotify) XRefreshKeyboardMapping(&e->xmapping);
+    return !XFilterEvent(e, None);  /* 日本語入力が使うイベントは渡さない */
 }
 
 bool app_closed(const XEvent *e)
@@ -250,6 +257,10 @@ static bool convert_many(Window w, Atom prop)
     unsigned long n = 0;
     Atom pair = XInternAtom(dpy, "ATOM_PAIR", False);
     long *p = prop != None ? get_prop(w, prop, pair, &n) : NULL;
+    if (p && n >= 1024) {  /* get_prop はここまでしか読まない。一部だけ答えると、残りが失われる */
+        XFree(p);
+        p = NULL;
+    }
     if (!p) return false;
     for (unsigned long i = 0; i + 1 < n; i += 2)
         if (!convert(w, p[i], p[i + 1])) p[i] = p[i + 1] = None;

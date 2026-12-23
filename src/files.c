@@ -1,0 +1,955 @@
+/* ファイル窓、ドライブトレイ、ごみ箱 */
+#define _GNU_SOURCE
+#include "sxw.h"
+#include <X11/keysym.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define HEAD 21         /* 上の欄の高さ。境目の線を含む */
+#define CELL_W 80
+#define CELL_H 56
+#define DOUBLE_MS 500
+
+enum kind { DIR_WINDOW, TRASH_WINDOW, DRIVE_WINDOW };
+
+typedef struct {
+    char *name;         /* 表示する名前。フォルダとごみ箱では、ファイルの名前でもある */
+    char *path;         /* ドライブトレイで開くもの。NULL ならごみ箱 */
+    char *device;       /* 取り出せるドライブの装置 */
+    enum { FOLDER, FILE_, PROGRAM, DRIVE, HOME, TRASH } type;
+    bool sel;
+} Item;
+
+static enum kind kind;
+static char here[4096];       /* 表示しているフォルダ */
+static Window win;
+static int cw = 384, ch = 240;
+static Item *item;
+static int nitem, cursor = -1;
+static Scroll bar;
+static bool back_down;
+static const Rect back = {4, 2, 18, 16};
+static struct timespec stamp;
+static pid_t job;             /* コピーなどをしている子プロセス */
+static const char *job_name = "";
+static const char *trouble;   /* 読めない理由 */
+
+static void redraw(void);
+
+/* ---- 絵。45×30 の範囲に描く ---- */
+
+static void box(Canvas *v, int x0, int y0, int x1, int y1, enum color face)
+{
+    fill(v, x0, y0, x1, y1, K);
+    fill(v, x0 + 1, y0 + 1, x1 - 1, y1 - 1, D);
+    fill(v, x0 + 1, y0 + 1, x1 - 2, y1 - 2, W);
+    fill(v, x0 + 2, y0 + 2, x1 - 2, y1 - 2, face);
+}
+
+/* 次の 2 つは desktop.c でも使う */
+void draw_home(Canvas *v, int x, int y)
+{
+    for (int i = 0; i < 13; i++) {
+        fill(v, x + 22 - i, y + 2 + i, x + 22 + i, y + 2 + i, K);
+        if (i > 1) fill(v, x + 24 - i, y + 2 + i, x + 20 + i, y + 2 + i, D);
+    }
+    box(v, x + 13, y + 14, x + 31, y + 28, L);
+    fill(v, x + 20, y + 19, x + 24, y + 26, K);
+}
+
+/* 掃除機 */
+void draw_cleaner(Canvas *v, int x, int y)
+{
+    static const int8_t hose[][2] = {{8, 21}, {5, 17}, {6, 12}, {11, 9}, {17, 8}, {22, 10}, {25, 14}};
+    for (int pass = 1; pass >= 0; pass--)
+        for (size_t i = 0; i + 1 < sizeof hose / sizeof *hose; i++)
+            for (int n = 0; n <= 6; n++) {
+                int hx = x + hose[i][0] + (hose[i + 1][0] - hose[i][0]) * n / 6;
+                int hy = y + hose[i][1] + (hose[i + 1][1] - hose[i][1]) * n / 6;
+                fill(v, hx - pass, hy - pass, hx + 1 + pass, hy + 1 + pass, pass ? K : W);
+            }
+    for (int j = 0; j < 14; j++) {  /* 本体 */
+        static const int8_t in[] = {7, 5, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2};
+        int l = x + 20 + in[j], r = x + 42 - in[j] / 2;
+        fill(v, l, y + 12 + j, r, y + 12 + j, K);
+        if (j && j < 13) fill(v, l + 1, y + 12 + j, r - 1, y + 12 + j, j < 4 ? W : j > 10 ? D : L);
+    }
+    fill(v, x + 24, y + 19, x + 38, y + 19, D);
+    for (int k = 0; k < 2; k++) {  /* 車輪 */
+        int wx = x + 23 + 13 * k;
+        fill(v, wx, y + 24, wx + 4, y + 27, K);
+        fill(v, wx + 1, y + 25, wx + 2, y + 26, W);
+    }
+    box(v, x + 2, y + 21, x + 15, y + 27, L);  /* 吸い込み口 */
+}
+
+static void picture(Canvas *v, const Item *it, int x, int y)
+{
+    switch (it->type) {
+    case FOLDER:
+        box(v, x + 6, y + 3, x + 20, y + 12, L);
+        box(v, x + 6, y + 7, x + 38, y + 27, L);
+        fill(v, x + 9, y + 11, x + 35, y + 11, D);
+        fill(v, x + 9, y + 12, x + 35, y + 12, W);
+        break;
+    case FILE_:
+        box(v, x + 12, y + 1, x + 33, y + 28, W);
+        for (int i = 0; i < 6; i++) fill(v, x + 28 + i, y + 1, x + 33, y + 1 + i, i ? (i == 5 ? K : L) : K);
+        for (int i = 0; i < 5; i++) fill(v, x + 16, y + 9 + 4 * i, x + (i == 4 ? 23 : 29), y + 9 + 4 * i, D);
+        break;
+    case PROGRAM:
+        box(v, x + 7, y + 3, x + 37, y + 26, L);
+        fill(v, x + 9, y + 5, x + 35, y + 8, D);
+        fill(v, x + 32, y + 6, x + 34, y + 7, W);
+        fill(v, x + 11, y + 12, x + 33, y + 22, K);
+        fill(v, x + 13, y + 14, x + 15, y + 15, G);
+        fill(v, x + 15, y + 16, x + 17, y + 17, G);
+        fill(v, x + 13, y + 18, x + 15, y + 19, G);
+        fill(v, x + 19, y + 19, x + 24, y + 19, G);
+        break;
+    case DRIVE:
+        box(v, x, y + 5, x + 44, y + 25, D);
+        fill(v, x + 4, y + 13, x + 32, y + 14, K);
+        fill(v, x + 4, y + 15, x + 32, y + 15, W);
+        fill(v, x + 37, y + 19, x + 40, y + 20, G);
+        break;
+    case HOME: draw_home(v, x, y); break;
+    case TRASH: draw_cleaner(v, x, y); break;
+    }
+}
+
+/* ---- 一覧 ---- */
+
+static void clear(void)
+{
+    for (int i = 0; i < nitem; i++) {
+        free(item[i].name);
+        free(item[i].path);
+        free(item[i].device);
+    }
+    nitem = 0;
+}
+
+static void add(const char *name, const char *path, const char *device, int type)
+{
+    if (nitem % 64 == 0) {
+        Item *p = realloc(item, (nitem + 64) * sizeof *p);
+        if (!p) return;
+        item = p;
+    }
+    item[nitem++] = (Item){strdup(name), path ? strdup(path) : NULL, device ? strdup(device) : NULL, type, false};
+}
+
+static int by_name(const void *a, const void *b)
+{
+    const Item *p = a, *q = b;
+    if ((p->type == FOLDER) != (q->type == FOLDER)) return p->type == FOLDER ? -1 : 1;
+    int c = strcoll(p->name, q->name);
+    return c ? c : strcmp(p->name, q->name);
+}
+
+/* dir と name をつなぐ。長すぎれば false */
+static bool join(char *s, size_t n, const char *dir, const char *name)
+{
+    int len = snprintf(s, n, "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] == '/' ? "" : "/", name);
+    return len >= 0 && (size_t)len < n;
+}
+
+/* ごみ箱の sub (files か info)。make なら作る */
+static bool trash_dir(char *s, size_t n, const char *sub, bool make)
+{
+    const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    int len = data && *data == '/' ? snprintf(s, n, "%s/Trash/%s", data, sub)
+              : home && *home == '/' ? snprintf(s, n, "%s/.local/share/Trash/%s", home, sub) : -1;
+    if (len < 0 || (size_t)len >= n) return false;
+    if (!make) return true;
+    for (char *p = strchr(s + 1, '/');; p = strchr(p + 1, '/')) {
+        if (p) *p = 0;
+        if (mkdir(s, 0700) && errno != EEXIST) return false;
+        if (!p) return true;
+        *p = '/';
+    }
+}
+
+/* mountinfo の \040 などを元に戻す */
+static void unescape(char *s)
+{
+    char *d = s;
+    while (*s) {
+        if (s[0] == '\\' && isdigit((unsigned char)s[1]) && isdigit((unsigned char)s[2]) && isdigit((unsigned char)s[3])) {
+            *d++ = (s[1] - '0') << 6 | (s[2] - '0') << 3 | (s[3] - '0');
+            s += 4;
+        } else *d++ = *s++;
+    }
+    *d = 0;
+}
+
+static bool under(const char *path, const char *dir)
+{
+    size_t n = strlen(dir);
+    return !strncmp(path, dir, n) && path[n] == '/';
+}
+
+static void list_drives(void)
+{
+    const char *home = getenv("HOME");
+    add("ごみ箱", NULL, NULL, TRASH);
+    if (home) add("ホーム", home, NULL, HOME);
+    add("システム", "/", NULL, DRIVE);
+    const char *from = getenv("SXW_MOUNTINFO");  /* 試験用 */
+    FILE *f = fopen(from ? from : "/proc/self/mountinfo", "re");
+    char *line = NULL;
+    size_t cap = 0;
+    while (f && getline(&line, &cap, f) > 0) {
+        char at[4096], dev[4096], *dash = strstr(line, " - ");
+        if (!dash || sscanf(line, "%*s %*s %*s %*s %4095s", at) != 1 || sscanf(dash + 3, "%*s %4095s", dev) != 1) continue;
+        unescape(at);
+        unescape(dev);
+        bool removable = under(at, "/media") || under(at, "/run/media");
+        if (!removable && !under(at, "/mnt")) continue;
+        add(strrchr(at, '/') + 1, at, removable && under(dev, "/dev") ? dev : NULL, DRIVE);
+    }
+    free(line);
+    if (f) fclose(f);
+}
+
+static void list_dir(void)
+{
+    DIR *d = opendir(here);
+    trouble = NULL;
+    if (!d) {
+        if (kind != TRASH_WINDOW || errno != ENOENT) trouble = strerror(errno);
+        return;
+    }
+    for (struct dirent *e; (e = readdir(d));) {
+        struct stat st;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (*e->d_name == '.' && kind != TRASH_WINDOW) continue;
+        bool ok = !fstatat(dirfd(d), e->d_name, &st, 0);
+        add(e->d_name, NULL, NULL, ok && S_ISDIR(st.st_mode) ? FOLDER
+            : ok && S_ISREG(st.st_mode) && st.st_mode & 0111 ? PROGRAM : FILE_);
+    }
+    closedir(d);
+    if (nitem) qsort(item, nitem, sizeof *item, by_name);
+}
+
+static int columns(void) { return cw - 18 >= CELL_W ? (cw - 18) / CELL_W : 1; }
+
+static void layout(void)
+{
+    bar.r = (Rect){cw - 18, HEAD, SCROLL_W, ch - HEAD - 2};
+    bar.total = (nitem + columns() - 1) / columns();
+    bar.page = (ch - HEAD - 6) / CELL_H;
+    if (bar.page < 1) bar.page = 1;
+    scroll_to(&bar, bar.pos);
+}
+
+/* 読み直す。選んであったものは、名前で選び直す */
+static void load(void)
+{
+    Item *old = item;
+    int nold = nitem, was = cursor;
+    char *at = was >= 0 && was < nold ? strdup(old[was].name) : NULL;
+    item = NULL;
+    nitem = 0;
+    cursor = -1;
+    struct stat st = {0};
+    stat(here, &st);
+    stamp = st.st_mtim;
+    if (kind == DRIVE_WINDOW) list_drives();
+    else list_dir();
+    for (int i = 0; i < nitem; i++) {
+        for (int j = 0; j < nold; j++)
+            if (old[j].sel && !strcmp(old[j].name, item[i].name)) item[i].sel = true;
+        if (at && !strcmp(at, item[i].name)) cursor = i;
+    }
+    free(at);
+    Item *now = item;
+    int n = nitem;
+    item = old;
+    nitem = nold;
+    clear();
+    free(old);
+    item = now;
+    nitem = n;
+    layout();
+}
+
+static bool changed(void)
+{
+    if (kind == DRIVE_WINDOW) {  /* つないだり外したりしたとき。一覧を作り直して比べる */
+        Item *old = item;
+        int nold = nitem;
+        item = NULL;
+        nitem = 0;
+        list_drives();
+        bool same = nitem == nold;
+        for (int i = 0; same && i < nitem; i++) same = !strcmp(item[i].name, old[i].name);
+        clear();
+        free(item);
+        item = old;
+        nitem = nold;
+        return !same;
+    }
+    struct stat st = {0};
+    stat(here, &st);
+    return st.st_mtim.tv_sec != stamp.tv_sec || st.st_mtim.tv_nsec != stamp.tv_nsec;
+}
+
+/* ---- 表示 ---- */
+
+/* 名前を幅に収まるところで切る。切ったら … を付ける */
+static void shorten(char *out, size_t n, const char *s, int w)
+{
+    if (text_width(s) <= w) {
+        snprintf(out, n, "%s", s);
+        return;
+    }
+    const char *p = s;
+    int x = 0;
+    while (*p) {
+        const char *q = p;
+        x += text_next(&q);
+        if (x > w - 12 || (size_t)(q - s) + 4 > n) break;
+        p = q;
+    }
+    snprintf(out, n, "%.*s…", (int)(p - s), s);
+}
+
+static void redraw(void)
+{
+    Canvas v = canvas_new(cw, ch, L);
+    int cols = columns();
+    for (int i = bar.pos * cols; i < nitem && i < (bar.pos + bar.page + 1) * cols; i++) {
+        int x = i % cols * CELL_W, y = HEAD + 6 + (i / cols - bar.pos) * CELL_H;
+        char s[512];
+        picture(&v, &item[i], x + 17, y);
+        shorten(s, sizeof s, item[i].name, CELL_W - 4);
+        int w = text_width(s), tx = x + (CELL_W - w) / 2 + 1;
+        if (item[i].sel) fill(&v, tx - 1, y + 33, tx + w, y + 45, K);
+        text(&v, tx, y + 34, w, s, item[i].sel ? W : K);
+        if (i == cursor && !item[i].sel)
+            for (int k = 0; k < w + 2; k += 2) dot(&v, tx - 1 + k, y + 46, K);
+    }
+    if (trouble) text(&v, 12, HEAD + 10, cw - 40, trouble, K);
+    fill(&v, 0, 0, cw - 1, HEAD - 1, L);
+    fill(&v, 2, 0, cw - 1, 0, D);
+    fill(&v, 0, HEAD - 2, cw - 1, HEAD - 2, W);
+    fill(&v, 0, HEAD - 1, cw - 1, HEAD - 1, K);
+    char count[64], s[sizeof here];
+    if (job) snprintf(count, sizeof count, "%s中", job_name);
+    else snprintf(count, sizeof count, "%d 個", nitem);
+    int right = cw - 8 - text_width(count), left = 8;
+    app_text(&v, right, 4, count);
+    if (kind == DIR_WINDOW) {
+        fill(&v, back.x + 1, back.y + 1, back.x + back.w - 1, back.y + back.h - 1, K);
+        fill(&v, back.x, back.y, back.x + back.w - 2, back.y + back.h - 2, back_down ? K : W);
+        fill(&v, back.x + 1, back.y + 1, back.x + back.w - 2, back.y + back.h - 2, L);
+        for (int i = 0; i < 5; i++) fill(&v, back.x + 6 + i, back.y + 7 - i, back.x + 6 + i, back.y + 7 + i, K);
+        left = 28;
+    }
+    shorten(s, sizeof s, kind == DIR_WINDOW ? here : kind == TRASH_WINDOW ? "ごみ箱" : "ドライブトレイ", right - left - 8);
+    app_text(&v, left, 4, s);
+    scroll_draw(&v, &bar);
+    blit(&v, win, 0, 0, 0);
+    canvas_free(&v);
+}
+
+static int at(int px, int py)
+{
+    int x = px / scale, y = py / scale - HEAD - 6, cols = columns();
+    if (px < 0 || py < 0 || y < 0 || x >= cols * CELL_W || x >= cw - 18 || y % CELL_H >= 48) return -1;
+    if (x % CELL_W < 6 || x % CELL_W >= CELL_W - 6) return -1;
+    int i = (y / CELL_H + bar.pos) * cols + x / CELL_W;
+    return i < nitem ? i : -1;
+}
+
+static int selected(void)
+{
+    int n = 0;
+    for (int i = 0; i < nitem; i++) n += item[i].sel;
+    return n;
+}
+
+static void select_only(int i)
+{
+    for (int j = 0; j < nitem; j++) item[j].sel = j == i;
+    cursor = i;
+}
+
+/* ---- 開く ---- */
+
+static void tell(const char *title, const char *fmt, const char *what)
+{
+    char s[8192];
+    snprintf(s, sizeof s, fmt, what);
+    app_tell(win, title, s, redraw);
+}
+
+static void open_own(const char *app, const char *arg)
+{
+    const char *self = getenv("SXW_SELF");
+    char num[8];
+    snprintf(num, sizeof num, "%d", scale);
+    app_run((const char *const[]){self ? self : "/proc/self/exe", "-scale", num, "-app", app, arg, NULL});
+}
+
+static void open_item(int i)
+{
+    const Item *it = &item[i];
+    if (kind == TRASH_WINDOW) return;
+    if (kind == DRIVE_WINDOW) {
+        if (it->path) open_own("files", it->path);
+        else open_own("trash", NULL);
+        return;
+    }
+    char p[8192];
+    if (!join(p, sizeof p, here, it->name)) return;
+    if (it->type == FOLDER) open_own("files", p);
+    else if (!app_run((const char *const[]){"xdg-open", p, NULL}))
+        tell("ファイル窓", "%s がないので、開けない", "xdg-open");
+}
+
+/* ---- 子プロセスで行う仕事 ---- */
+
+typedef struct { char *from, *to, *info; } Move;  /* info: 一緒に消す、ごみ箱の記録 */
+static Move *todo;
+static int ntodo;
+
+static void plan(const char *from, const char *to, const char *info)
+{
+    Move *p = realloc(todo, (ntodo + 1) * sizeof *p);
+    if (!p) return;
+    todo = p;
+    todo[ntodo++] = (Move){strdup(from), to ? strdup(to) : NULL, info ? strdup(info) : NULL};
+}
+
+/* todo を順に実行する。op は cp、mv、rm */
+static void start(const char *op, const char *name)
+{
+    XFlush(dpy);
+    job_name = name;
+    job = ntodo ? fork() : 0;
+    if (!job && ntodo) {
+        close(ConnectionNumber(dpy));
+        int bad = 0;
+        for (int i = 0; i < ntodo; i++) {
+            pid_t p = fork();
+            if (!p) {
+                if (*op == 'c') execlp("cp", "cp", "-a", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
+                if (*op == 'm') execlp("mv", "mv", "-n", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
+                if (*op == 'r') execlp("rm", "rm", "-rf", "--one-file-system", "--", todo[i].from, (char *)NULL);
+                _exit(127);
+            }
+            int st = 1;
+            while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+            struct stat sb;
+            bool ok = p > 0 && !st && (*op == 'c' || lstat(todo[i].from, &sb));  /* mv -n は、断っても成功で終わる */
+            if (ok && todo[i].info) unlink(todo[i].info);
+            bad |= !ok;
+        }
+        _exit(bad);
+    }
+    if (job < 0) job = 0;
+    for (int i = 0; i < ntodo; i++) {
+        free(todo[i].from);
+        free(todo[i].to);
+        free(todo[i].info);
+    }
+    ntodo = 0;
+}
+
+static bool exists(const char *p)
+{
+    struct stat st;
+    return !lstat(p, &st) || errno != ENOENT;
+}
+
+/* 仕事が終わっていれば後始末をする */
+static void reap(void)
+{
+    int st;
+    if (!job || waitpid(job, &st, WNOHANG) != job) return;
+    job = 0;
+    load();
+    redraw();
+    if (st) tell("ファイル窓", "%sできないものがあった", job_name);
+}
+
+/* dir の中で、まだない名前にした道筋を作る */
+static bool fresh(char *out, size_t n, const char *dir, const char *name)
+{
+    if (!join(out, n, dir, name)) return false;
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) dot = name + strlen(name);
+    for (int i = 2; exists(out); i++) {
+        char s[512];
+        if (i > 9999 || snprintf(s, sizeof s, "%.*s (%d)%s", (int)(dot - name), name, i, dot) >= (int)sizeof s ||
+            !join(out, n, dir, s))
+            return false;
+    }
+    return true;
+}
+
+/* ---- クリップボード。ほかのファイルマネージャと同じ書き方をする ---- */
+
+static void put_uri(FILE *f, const char *p)
+{
+    for (; *p; p++) {
+        if (isalnum((unsigned char)*p) || strchr("/-_.~", *p)) fputc(*p, f);
+        else fprintf(f, "%%%02X", (unsigned char)*p);
+    }
+}
+
+static void decode(char *s)
+{
+    char *d = s;
+    for (; *s; s++) {
+        unsigned int c;
+        if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2]) && sscanf(s + 1, "%2x", &c) == 1) {
+            *d++ = c;
+            s += 2;
+        } else *d++ = *s;
+    }
+    *d = 0;
+}
+
+static void copy(bool cut, Time t)
+{
+    char *s = NULL;
+    size_t n = 0;
+    FILE *f = open_memstream(&s, &n);
+    if (!f) return;
+    fprintf(f, "x-special/nautilus-clipboard\n%s\n", cut ? "cut" : "copy");
+    for (int i = 0; i < nitem; i++)
+        if (item[i].sel) {
+            char p[8192];
+            if (!join(p, sizeof p, here, item[i].name)) continue;
+            fputs("file://", f);
+            put_uri(f, p);
+            fputc('\n', f);
+        }
+    fclose(f);
+    app_copy(win, s, t);
+    free(s);
+}
+
+static void paste(Time t)
+{
+    char *s = app_paste(win, t), *rest = s, *line;
+    bool cut = false;
+    while ((line = strsep(&rest, "\r\n"))) {
+        if (!strcmp(line, "cut")) cut = true;
+        if (strncmp(line, "file:///", 8)) continue;
+        char *from = line + 7, to[8192];
+        decode(from);
+        size_t n = strlen(from);
+        while (n > 1 && from[n - 1] == '/') from[--n] = 0;
+        char *name = strrchr(from, '/');
+        if (!name || !name[1]) continue;
+        char parent[8192];
+        snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
+        if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
+        if (fresh(to, sizeof to, here, name + 1)) plan(from, to, NULL);
+        /* 2 つ目も同じ名前なら、mv -n と cp は重ならないように断る */
+    }
+    free(s);
+    if (ntodo) start(cut ? "mv" : "cp", cut ? "移動" : "コピー");
+}
+
+/* ---- ごみ箱 ---- */
+
+/* 記録を先に作って名前を確保し、それから移す */
+static bool reserve(const char *path, const char *name, char *to, char *info, size_t n)
+{
+    char files[4096], infos[4096], s[600];
+    if (!trash_dir(files, sizeof files, "files", true) || !trash_dir(infos, sizeof infos, "info", true)) return false;
+    for (int i = 1; i < 10000; i++) {
+        if (i == 1) snprintf(s, sizeof s, "%s", name);
+        else snprintf(s, sizeof s, "%s.%d", name, i);
+        if (!join(to, n, files, s)) return false;
+        size_t len = strlen(s);
+        if (len + 11 > sizeof s) return false;
+        strcpy(s + len, ".trashinfo");
+        if (!join(info, n, infos, s)) return false;
+        if (exists(to)) continue;
+        int fd = open(info, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0 && errno == EEXIST) continue;
+        FILE *f = fd < 0 ? NULL : fdopen(fd, "w");
+        if (!f) return false;
+        char when[32];
+        time_t now = time(NULL);
+        strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%S", localtime(&now));
+        fputs("[Trash Info]\nPath=", f);
+        put_uri(f, path);
+        fprintf(f, "\nDeletionDate=%s\n", when);
+        if (!fclose(f)) return true;
+        unlink(info);
+        return false;
+    }
+    return false;
+}
+
+static void throw_away(void)
+{
+    char inside[4096];
+    bool ok = true;
+    for (int i = 0; i < nitem; i++) {
+        char p[8192], to[8192], info[8192];
+        if (!item[i].sel || !join(p, sizeof p, here, item[i].name)) continue;
+        /* ごみ箱を含むフォルダは、自分の中へ移すことになる */
+        if (trash_dir(inside, sizeof inside, "files", false) && (under(inside, p) || !strcmp(inside, p) || under(p, inside))) {
+            ok = false;
+            continue;
+        }
+        if (!reserve(p, item[i].name, to, info, sizeof to)) ok = false;
+        else if (!rename(p, to)) continue;
+        else if (errno == EXDEV) plan(p, to, NULL);  /* 別のドライブからは、写してから消す */
+        else {
+            unlink(info);
+            ok = false;
+        }
+    }
+    if (ntodo) start("mv", "移動");
+    load();
+    redraw();
+    if (!ok) tell("ファイル窓", "ごみ箱に入れられないものがあった%s", "");
+}
+
+/* 記録にある元の場所。分からなければ false */
+static bool origin(const char *name, char *path, size_t n, char *info, size_t ninfo)
+{
+    char dir[4096], s[600], line[16384];
+    if (!trash_dir(dir, sizeof dir, "info", false) ||
+        snprintf(s, sizeof s, "%s.trashinfo", name) >= (int)sizeof s || !join(info, ninfo, dir, s))
+        return false;
+    FILE *f = fopen(info, "re");
+    bool ok = false;
+    while (f && !ok && fgets(line, sizeof line, f))
+        if (!strncmp(line, "Path=/", 6)) {
+            line[strcspn(line, "\n")] = 0;
+            decode(line + 5);
+            ok = snprintf(path, n, "%s", line + 5) < (int)n;
+        }
+    if (f) fclose(f);
+    return ok;
+}
+
+static void restore(void)
+{
+    int bad = 0;
+    for (int i = 0; i < nitem; i++) {
+        char from[8192], to[8192], info[8192];
+        if (!item[i].sel || !join(from, sizeof from, here, item[i].name)) continue;
+        if (!origin(item[i].name, to, sizeof to, info, sizeof info) || exists(to)) bad++;
+        else plan(from, to, info);
+    }
+    if (ntodo) start("mv", "移動");
+    if (bad) tell("ごみ箱", "元に戻せないものがあった。元の場所が分からないか、同じ名前のものがある%s", "");
+}
+
+/* ごみ箱の中のものを消す。all なら全部 */
+static void erase(bool all)
+{
+    int n = all ? nitem : selected();
+    char s[128];
+    if (!n) return;
+    snprintf(s, sizeof s, "%d 個を消す。消したものは元に戻せない。", n);
+    if (app_ask(win, "ごみ箱", s, NULL, (const char *const[]){"消す", "取消", NULL}, redraw)) return;
+    for (int i = 0; i < nitem; i++) {
+        char p[8192], path[8192], info[8192];
+        if ((!all && !item[i].sel) || !join(p, sizeof p, here, item[i].name)) continue;
+        *info = 0;
+        origin(item[i].name, path, sizeof path, info, sizeof info);
+        plan(p, NULL, *info ? info : NULL);
+    }
+    start("rm", "消去");
+}
+
+/* ---- 名前 ---- */
+
+static const char *bad_name(const char *s)
+{
+    if (!*s) return "名前がない";
+    if (strchr(s, '/')) return "名前に / は使えない";
+    if (!strcmp(s, ".") || !strcmp(s, "..")) return "この名前は使えない";
+    return strlen(s) > 255 ? "名前が長すぎる" : NULL;
+}
+
+/* 名前を尋ねて、フォルダを作るか、選んだものの名前を変える */
+static void name_it(bool make)
+{
+    static const char *const buttons[] = {"確認", "取消", NULL};
+    Field f;
+    char old[512] = "";
+    if (!make) {
+        for (int i = 0; i < nitem; i++)
+            if (item[i].sel) snprintf(old, sizeof old, "%s", item[i].name);
+    }
+    field_set(&f, make ? "新しいフォルダ" : old);
+    f.all = true;
+    for (;;) {
+        if (app_ask(win, make ? "フォルダを作る" : "名前を変える", "名前", &f, buttons, redraw) == 1) return;
+        if (!make && !strcmp(f.s, old)) return;
+        char from[8192], to[8192];
+        const char *why = bad_name(f.s);
+        if (!why && (!join(from, sizeof from, here, old) || !join(to, sizeof to, here, f.s))) why = "名前が長すぎる";
+        if (!why && exists(to)) why = "同じ名前のものがある";
+        if (!why && (make ? mkdir(to, 0777) : rename(from, to))) why = strerror(errno);
+        if (!why) break;
+        app_tell(win, "ファイル窓", why, redraw);
+    }
+    load();
+    for (int i = 0; i < nitem; i++)
+        if (!strcmp(item[i].name, f.s)) select_only(i);
+    redraw();
+}
+
+static void eject(void)
+{
+    for (int i = 0; i < nitem; i++)
+        if (item[i].sel && item[i].device) {
+            XFlush(dpy);
+            job_name = "取り出し";
+            job = fork();
+            if (!job) {
+                close(ConnectionNumber(dpy));
+                execlp("udisksctl", "udisksctl", "unmount", "--no-user-interaction", "-b", item[i].device, (char *)NULL);
+                _exit(127);
+            }
+            if (job < 0) job = 0;
+            return;
+        }
+}
+
+/* ---- 操作 ---- */
+
+static const char *title(void) { return here[1] ? strrchr(here, '/') + 1 : "/"; }
+
+static void go_up(void)
+{
+    char *p = strrchr(here, '/');
+    if (kind != DIR_WINDOW || !p || !here[1]) return;
+    char from[512];
+    snprintf(from, sizeof from, "%s", p + 1);
+    if (p == here) p++;
+    *p = 0;
+    bar.pos = 0;
+    cursor = -1;
+    for (int i = 0; i < nitem; i++) item[i].sel = false;
+    load();
+    for (int i = 0; i < nitem; i++)
+        if (!strcmp(item[i].name, from)) select_only(i);
+    app_title(win, title());
+}
+
+static void show_cursor(void)
+{
+    int r = cursor / columns();
+    if (cursor < 0) return;
+    if (r < bar.pos) scroll_to(&bar, r);
+    if (r >= bar.pos + bar.page) scroll_to(&bar, r - bar.page + 1);
+}
+
+static void menu(const XEvent *e)
+{
+    enum { OPEN, UP, RENAME, MKDIR, CUT, COPY, PASTE, TRASH_IT, RESTORE, ERASE, EMPTY, EJECT };
+    static const char *const name[] = {"開く", "上のフォルダ", "名前を変える", "フォルダを作る", "切り取り", "コピー",
+                                       "貼り付け", "ごみ箱に入れる", "元に戻す", "消す", "ごみ箱を空にする", "取り出す"};
+    static const signed char dir_menu[] = {OPEN, UP, -1, CUT, COPY, PASTE, -1, RENAME, MKDIR, TRASH_IT, -2},
+                             trash_menu[] = {RESTORE, ERASE, -1, EMPTY, -2}, drive_menu[] = {OPEN, EJECT, -2};
+    const signed char *list = kind == DIR_WINDOW ? dir_menu : kind == TRASH_WINDOW ? trash_menu : drive_menu;
+    int n = selected();
+    bool dev = false;
+    for (int i = 0; i < nitem; i++) dev = dev || (item[i].sel && item[i].device);
+    Menu m = {0};
+    for (; *list != -2; list++) {
+        int a = *list;
+        if (a < 0) {
+            menu_add(&m, "", ACT_SEPARATOR, NULL);
+            continue;
+        }
+        bool can = a == OPEN ? n : a == UP ? here[1] : a == RENAME ? n == 1 : a == MKDIR ? !trouble
+                   : a == PASTE ? !job && !trouble : a == EMPTY ? !job && nitem : a == EJECT ? !job && dev
+                   : a == CUT || a == COPY ? n : !job && n;
+        menu_add(&m, name[a], can ? ACT_WINDOW : ACT_DISABLED, NULL);
+        m.item[m.n - 1].win = a;
+    }
+    const MenuItem *it = app_menu(&m, e);
+    int act = it ? (int)it->win : -1;
+    menu_clear(&m);
+    Time t = last_time;
+    switch (act) {
+    case OPEN:
+        for (int i = 0; i < nitem; i++)
+            if (item[i].sel) open_item(i);
+        break;
+    case UP: go_up(); break;
+    case RENAME: name_it(false); break;
+    case MKDIR: name_it(true); break;
+    case CUT: case COPY: copy(act == CUT, t); break;
+    case PASTE: paste(t); break;
+    case TRASH_IT: throw_away(); break;
+    case RESTORE: restore(); break;
+    case ERASE: erase(false); break;
+    case EMPTY: erase(true); break;
+    case EJECT: eject(); break;
+    }
+    redraw();
+}
+
+static void key(const XEvent *e)
+{
+    KeySym k = XLookupKeysym((XKeyEvent *)&e->xkey, 0);
+    int cols = columns(), by = 0;
+    if (e->xkey.state & ControlMask) {
+        if (k == XK_a)
+            for (int i = 0; i < nitem; i++) item[i].sel = true;
+        if (kind == DIR_WINDOW && selected() && (k == XK_c || k == XK_x)) copy(k == XK_x, e->xkey.time);
+        if (kind == DIR_WINDOW && !job && k == XK_v) paste(e->xkey.time);
+        redraw();
+        return;
+    }
+    switch (k) {
+    case XK_Left: by = -1; break;
+    case XK_Right: by = 1; break;
+    case XK_Up: by = -cols; break;
+    case XK_Down: by = cols; break;
+    case XK_Page_Up: by = -cols * bar.page; break;
+    case XK_Page_Down: by = cols * bar.page; break;
+    case XK_Home: by = -nitem; break;
+    case XK_End: by = nitem; break;
+    case XK_BackSpace: go_up(); break;
+    case XK_F2:
+        if (kind == DIR_WINDOW && selected() == 1) name_it(false);
+        break;
+    case XK_Delete:
+        if (job || !selected()) break;
+        if (kind == DIR_WINDOW) throw_away();
+        if (kind == TRASH_WINDOW) erase(false);
+        break;
+    case XK_Return: case XK_KP_Enter:
+        for (int i = 0; i < nitem; i++)
+            if (item[i].sel) open_item(i);
+        break;
+    }
+    if (by && nitem) {
+        int to = cursor < 0 ? 0 : cursor + by;
+        select_only(to < 0 ? 0 : to >= nitem ? nitem - 1 : to);
+        show_cursor();
+    }
+    redraw();
+}
+
+static int run(const char *name, const char *caption)
+{
+    win = app_window(name, caption, cw, ch, APP_NORMAL);
+    app_resizable(win, 260, 150);
+    load();
+    XMapWindow(dpy, win);
+    Time pressed = 0;
+    int last = -1;
+    long long next = now_ms() + 1000;
+    for (;;) {
+        XEvent e;
+        int wait = scroll_wait(&bar);
+        long long rest = next - now_ms();
+        if (rest < 0) rest = 0;
+        bool got = app_event(&e, wait >= 0 && wait < rest ? wait : rest);
+        if (scroll_repeat(&bar)) redraw();
+        if (now_ms() >= next) {  /* ほかで変わっていないかを調べる */
+            next = now_ms() + (job ? 200 : 1000);
+            reap();
+            if (!job && changed()) {
+                load();
+                redraw();
+            }
+        }
+        if (!got || app_clipboard(&e)) continue;
+        if (app_closed(&e)) break;
+        if (scroll_event(&bar, &e)) {
+            redraw();
+            continue;
+        }
+        if (e.type == Expose && !e.xexpose.count) redraw();
+        if (e.type == ConfigureNotify || e.type == ClientMessage) {  /* ダイアログの間に変わった大きさも見る */
+            XWindowAttributes a;
+            XGetWindowAttributes(dpy, win, &a);
+            if (a.width / scale != cw || a.height / scale != ch) {
+                cw = a.width / scale;
+                ch = a.height / scale;
+                layout();
+                redraw();
+            }
+        }
+        if (e.type == KeyPress) {
+            if (XLookupKeysym(&e.xkey, 0) == XK_Escape) break;
+            key(&e);
+            next = now_ms() + 100;
+        }
+        if (e.type == ButtonRelease && e.xbutton.button == Button1 && back_down) {
+            back_down = false;
+            if (app_in(&back, e.xbutton.x, e.xbutton.y)) go_up();
+            redraw();
+        }
+        if (e.type != ButtonPress) continue;
+        int i = at(e.xbutton.x, e.xbutton.y);
+        if (e.xbutton.button == Button1) {
+            if (kind == DIR_WINDOW && app_in(&back, e.xbutton.x, e.xbutton.y)) back_down = true;
+            else if (i >= 0 && e.xbutton.state & ControlMask) item[i].sel = !item[i].sel, cursor = i;
+            else if (i >= 0 && i == last && item[i].sel && (uint32_t)(e.xbutton.time - pressed) < DOUBLE_MS) {
+                open_item(i);
+                i = -1;
+            } else select_only(i);
+            last = i;
+            pressed = e.xbutton.time;
+            redraw();
+        }
+        if (e.xbutton.button == Button3) {
+            if (i < 0 || !item[i].sel) select_only(i);
+            redraw();
+            menu(&e);
+            next = now_ms() + 100;
+            last = -1;
+        }
+    }
+    XCloseDisplay(dpy);
+    return 0;
+}
+
+int files_main(const char *path)
+{
+    const char *home = getenv("HOME");
+    char *p = realpath(path ? path : home ? home : "/", NULL);
+    if (!p || strlen(p) >= sizeof here) {
+        fprintf(stderr, "s-x-window: %s を開けない: %s\n", path ? path : "ホーム", strerror(errno));
+        return 1;
+    }
+    strcpy(here, p);
+    free(p);
+    kind = DIR_WINDOW;
+    return run("files", title());
+}
+
+int trash_main(void)
+{
+    kind = TRASH_WINDOW;
+    if (!trash_dir(here, sizeof here, "files", false)) return 1;
+    return run("trash", "ごみ箱");
+}
+
+int drives_main(void)
+{
+    kind = DRIVE_WINDOW;
+    return run("drives", "ドライブトレイ");
+}

@@ -1,6 +1,9 @@
 /* 付属アプリの部品。ボタン、スイッチ、スクロールバー、文章 */
 #include "sxw.h"
 #include <X11/Xutil.h>
+#include <X11/keysym.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* 文字の付いたボタン。右と下の 1 ドットは影 */
@@ -224,11 +227,164 @@ void app_line(Canvas *v, int x, int y, const char *s, const char *end, enum colo
     }
 }
 
-/* 押されたキー。s には入力された文字が入り、その長さを返す */
+/* ---- 文字の入力 ---- */
+
+static XIM im;
+static XIC ic;
+static Window ic_window;
+
+/* w で日本語入力を使えるようにする。w が入力を受け取るウィンドウになる */
+void app_input(Window w)
+{
+    if (!im) {
+        XSetLocaleModifiers("");
+        im = XOpenIM(dpy, NULL, NULL, NULL);
+        if (!im) return;
+    }
+    if (ic) XDestroyIC(ic);
+    ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, w, XNFocusWindow, w, NULL);
+    ic_window = w;
+    if (!ic) return;
+    long mask = 0;
+    XWindowAttributes a;
+    XGetICValues(ic, XNFilterEvents, &mask, NULL);
+    XGetWindowAttributes(dpy, w, &a);
+    XSelectInput(dpy, w, a.your_event_mask | mask);
+    XSetICFocus(ic);
+}
+
+/* 押されたキー。s には入力された文字 (UTF-8) が入り、その長さを返す */
 int app_key(const XEvent *e, char *s, int n, KeySym *k)
 {
     XKeyEvent x = e->xkey;
-    int len = XLookupString(&x, s, n - 1, k, NULL);
+    int len;
+    *k = NoSymbol;
+    if (ic && x.window == ic_window) {
+        Status st;
+        len = Xutf8LookupString(ic, &x, s, n - 1, k, &st);
+        if (st == XBufferOverflow || st == XLookupNone || st == XLookupKeySym) len = 0;
+    } else {
+        len = XLookupString(&x, s, n - 1, k, NULL);
+        if (len == 1 && (unsigned char)*s >= 0x80) len = 0;
+    }
     s[len] = 0;
     return len;
+}
+
+static size_t prev(const char *s, size_t i)
+{
+    do i--;
+    while (i && (s[i] & 0xc0) == 0x80);
+    return i;
+}
+
+static size_t next(const char *s, size_t i)
+{
+    do i++;
+    while ((s[i] & 0xc0) == 0x80);
+    return i;
+}
+
+void field_set(Field *f, const char *s)
+{
+    snprintf(f->s, sizeof f->s, "%s", s);
+    size_t n = strlen(f->s);  /* 途中で切れた文字は捨てる */
+    if (strlen(s) != n) {
+        n = prev(f->s, n);
+        f->s[n] = 0;
+    }
+    f->at = n;
+    f->all = false;
+}
+
+void field_insert(Field *f, const char *s)
+{
+    char clean[sizeof f->s];
+    size_t n = 0;
+    for (; *s && n + 1 < sizeof clean; s++)
+        if ((unsigned char)*s >= 0x20 && *s != 0x7f) clean[n++] = *s;
+    if (f->all) *f->s = 0, f->at = 0;
+    f->all = false;
+    size_t len = strlen(f->s);
+    if (len + n >= sizeof f->s) return;
+    memmove(f->s + f->at + n, f->s + f->at, len - f->at + 1);
+    memcpy(f->s + f->at, clean, n);
+    f->at += n;
+}
+
+/* キーを受け取る。使ったら true */
+bool field_key(Field *f, Window w, const XEvent *e)
+{
+    char s[128];
+    KeySym k;
+    int n = app_key(e, s, sizeof s, &k);
+    if (e->xkey.state & ControlMask) {
+        k = XLookupKeysym((XKeyEvent *)&e->xkey, 0);
+        if (k == XK_a) f->all = *f->s;
+        else if (k == XK_c) app_copy(w, f->s, e->xkey.time);
+        else if (k == XK_v) {
+            char *p = app_paste(w, e->xkey.time);
+            if (p) field_insert(f, p);
+            free(p);
+        } else return false;
+        return true;
+    }
+    size_t len = strlen(f->s);
+    bool all = f->all;
+    f->all = false;
+    switch (k) {
+    case XK_Left: f->at = all ? 0 : f->at ? prev(f->s, f->at) : 0; return true;
+    case XK_Right: f->at = all ? len : f->s[f->at] ? next(f->s, f->at) : f->at; return true;
+    case XK_Home: f->at = 0; return true;
+    case XK_End: f->at = len; return true;
+    case XK_BackSpace: case XK_Delete:
+        if (all) field_set(f, "");
+        else {
+            size_t a = f->at, b = f->at;
+            if (k == XK_BackSpace && a) a = prev(f->s, a);
+            if (k == XK_Delete && f->s[b]) b = next(f->s, b);
+            memmove(f->s + a, f->s + b, len - b + 1);
+            f->at = a;
+        }
+        return true;
+    }
+    f->all = all;
+    if (n < 1 || (unsigned char)*s < 0x20 || *s == 0x7f || e->xkey.state & Mod1Mask) return false;
+    field_insert(f, s);
+    return true;
+}
+
+/* 1 行の入力欄。r は囲みを含む。高さは 18 */
+void field_draw(Canvas *v, const Rect *r, const Field *f, bool focus)
+{
+    int x1 = r->x + r->w - 1, y1 = r->y + r->h - 1, room = r->w - 8;
+    fill(v, r->x, r->y, x1, y1, W);
+    fill(v, r->x, r->y, x1 - 1, y1 - 1, K);
+    fill(v, r->x + 1, r->y + 1, x1 - 1, y1 - 1, W);
+    char left[sizeof f->s];
+    memcpy(left, f->s, f->at);
+    left[f->at] = 0;
+    const char *from = f->s;
+    int skip = 0, at = text_width(left);
+    while (at - skip > room - 4 && *from) skip += text_next(&from);  /* カーソルが見えるように送る */
+    int y = r->y + (r->h - 12) / 2;
+    if (f->all && focus) fill(v, r->x + 4, y, r->x + 3 + (text_width(from) < room ? text_width(from) : room), y + 11, K);
+    text(v, r->x + 4, y, room, from, f->all && focus ? W : K);
+    if (focus && !f->all) fill(v, r->x + 4 + at - skip, y, r->x + 5 + at - skip, y + 11, K);
+}
+
+/* 押した位置にカーソルを置く */
+void field_press(Field *f, const Rect *r, int px)
+{
+    int x = px / scale - r->x - 4;
+    const char *p = f->s;
+    f->all = false;
+    while (*p) {
+        const char *q = p;
+        int w = text_next(&q);
+        if (x < w / 2) break;
+        x -= w;
+        p = q;
+    }
+    f->at = p - f->s;
 }

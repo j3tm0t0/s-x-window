@@ -107,17 +107,24 @@ static void quote(FILE *f, const char *s)
     fputc('\'', f);
 }
 
+/* pid のプロセスの引数を arg に読む。大きさを返す。読めないか、改行が入っていれば 0 */
+static size_t arguments(long pid, char *arg, size_t size)
+{
+    char p[64];
+    snprintf(p, sizeof p, "/proc/%ld/cmdline", pid);
+    FILE *f = fopen(p, "re");
+    size_t n = f ? fread(arg, 1, size - 1, f) : 0;
+    if (f) fclose(f);
+    arg[n] = 0;
+    return n < size - 1 && !memchr(arg, '\n', n) ? n : 0;
+}
+
 /* pid のプロセスのコマンドを書く */
 static bool command_of(FILE *out, long pid)
 {
-    char p[64], arg[65536];
-    snprintf(p, sizeof p, "/proc/%ld/cmdline", pid);
-    FILE *f = fopen(p, "re");
-    size_t n = f ? fread(arg, 1, sizeof arg - 1, f) : 0;
-    if (f) fclose(f);
-    if (!n || n == sizeof arg - 1) return false;
-    arg[n] = 0;
-    if (memchr(arg, '\n', n)) return false;
+    char arg[65536];
+    size_t n = arguments(pid, arg, sizeof arg);
+    if (!n) return false;
     /* gnome-terminal のウィンドウは、D-Bus から起動されるサーバーが開いている */
     const char *base = strrchr(arg, '/');
     if (!strcmp(base ? base + 1 : arg, "gnome-terminal-server")) {
@@ -126,6 +133,22 @@ static bool command_of(FILE *out, long pid)
     }
     fputs("exec", out);
     for (char *a = arg; a < arg + n; a += strlen(a) + 1) {
+        fputc(' ', out);
+        quote(out, a);
+    }
+    return true;
+}
+
+/* 付属アプリのコマンド。-app から後ろだけを使う */
+static bool own_command(FILE *out, long pid)
+{
+    char arg[65536];
+    size_t n = arguments(pid, arg, sizeof arg);
+    char *a = arg;
+    while (a < arg + n && strcmp(a, "-app") && strcmp(a, "--app")) a += strlen(a) + 1;
+    if (a >= arg + n) return false;
+    fputs("exec \"$SXW_SELF\"", out);
+    for (; a < arg + n; a += strlen(a) + 1) {
         fputc(' ', out);
         quote(out, a);
     }
@@ -158,8 +181,7 @@ static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, i
     for (int i = 0; pid && i < *npids; i++)
         if (pids[i] == pid) return true;
     if (!strcmp(ch->res_class, "S-x-window")) {  /* 付属アプリ。倍率や置き場所が変わっていてもよいように書く */
-        if (strspn(ch->res_name, "abcdefghijklmnopqrstuvwxyz") != strlen(ch->res_name)) return false;
-        fprintf(f, "exec \"$SXW_SELF\" -app %s", ch->res_name);
+        if (pid <= 0 || !own_command(f, pid)) return false;
     } else {
         char **argv = NULL;
         int argc = 0;
