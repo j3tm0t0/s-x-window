@@ -730,13 +730,14 @@ static int visit_lease(const char *path, const struct stat *st, int type, struct
     const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 1;
     const bool free = !fcntl(fd, F_SETLEASE, F_RDLCK);
+    const bool usable = free || errno == EAGAIN || errno == EACCES;  /* リースのないファイルシステムでは EINVAL など */
     if (free) fcntl(fd, F_SETLEASE, F_UNLCK);
     struct statfs fs;
     const unsigned long kind = free || fstatfs(fd, &fs) ? 0 : (unsigned long)fs.f_type & 0xffffffff;
     close(fd);
     if (free) return 0;
     /* ネットワークの向こうにあるファイル (NFS、SMB) では、書き込まれていなくても取れない */
-    if (kind != 0x6969 && kind != 0x517b && kind != 0xff534d42 && kind != 0xfe534d42) return 1;
+    if (usable && kind != 0x6969 && kind != 0x517b && kind != 0xff534d42 && kind != 0xfe534d42) return 1;
     unsure = true;
     return 0;
 }
