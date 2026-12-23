@@ -248,7 +248,10 @@ FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
     *f = (Fetched){.data = s, .len = n, .type = UTF8_STRING};
     if (!s) return FETCH_REFUSED;
     s[n] = 0;
-    return FETCH_OK;
+    if (n <= max) return FETCH_OK;
+    free(s);
+    f->data = NULL;
+    return FETCH_BIG;
 }
 
 /* クリップボードの文字列。使い終わったら free する。受け取れなければ NULL */
