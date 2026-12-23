@@ -276,6 +276,7 @@ void volume_expose(Window w);
 void volume_tini(void);
 
 /* session.c */
+#define SESSION_FROM "SXW_FROM_STARTUP"    /* startup から起動したプロセスの環境変数 */
 #define SESSION_SIGNAL SIGRTMIN            /* ダイアログが送ると、いまの画面を登録する */
 #define SESSION_SAVED "_SXW_SCREEN_SAVED"  /* 登録したかどうかを、ダイアログに返す */
 void session_settings(bool *always, bool *at_exit);

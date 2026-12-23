@@ -234,14 +234,20 @@ static bool interpreter(const char *name)
    ウィンドウごとのコマンドが要ると分かるように、環境変数にプロセスの番号を入れておく。番号が違えば、そのアプリが
    実行したほかのアプリが、引き継いだだけ */
 #define EACH "SXW_EACH"
-static bool opened_each(long pid)
+static bool has_env(long pid, const char *want)
 {
-    char env[131072], want[64];
+    char env[131072];
     const size_t n = contents(pid, "environ", env, sizeof env);
-    snprintf(want, sizeof want, EACH "=%ld", pid);
     for (const char *e = env; e < env + n; e += strlen(e) + 1)
         if (!strcmp(e, want)) return true;
     return false;
+}
+
+static bool opened_each(long pid)
+{
+    char want[64];
+    snprintf(want, sizeof want, EACH "=%ld", pid);
+    return has_env(pid, want);
 }
 
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
@@ -511,7 +517,12 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
-    if (ok && !group && *cmd && named_in_startup(cmd)) ok = false;
+    /* setsid などでセッションを分けたものは、環境変数で見分ける。startup の端末から自分で開いたものにも引き継がれるので、
+       名前も確かめる */
+    if (ok && *cmd && (!group || has_env(group, SESSION_FROM "=1")) && named_in_startup(cmd)) {
+        ok = false;
+        if (group) --*npids;  /* 同じプロセスの次のウィンドウでも、もう一度調べる */
+    }
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
@@ -709,7 +720,7 @@ static bool take(Window w, Place *p)
     if (f) fclose(f);
     /* D-Bus から起動されるアプリなどは、実行したプロセスとは別のプロセスがウィンドウを開くので、コマンドで照らし
        合わせる。設定ファイルの startup やメニューから開いたものは、同じコマンドでも別のもの */
-    if (spawned(leader)) known = false;
+    if (spawned(leader) || has_env(pid, SESSION_FROM "=1")) known = false;
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
