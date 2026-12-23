@@ -234,14 +234,20 @@ static bool interpreter(const char *name)
    ウィンドウごとのコマンドが要ると分かるように、環境変数にプロセスの番号を入れておく。番号が違えば、そのアプリが
    実行したほかのアプリが、引き継いだだけ */
 #define EACH "SXW_EACH"
-static bool opened_each(long pid)
+static bool has_env(long pid, const char *want)
 {
-    char env[131072], want[64];
+    char env[131072];
     const size_t n = contents(pid, "environ", env, sizeof env);
-    snprintf(want, sizeof want, EACH "=%ld", pid);
     for (const char *e = env; e < env + n; e += strlen(e) + 1)
         if (!strcmp(e, want)) return true;
     return false;
+}
+
+static bool opened_each(long pid)
+{
+    char want[64];
+    snprintf(want, sizeof want, EACH "=%ld", pid);
+    return has_env(pid, want);
 }
 
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
@@ -372,6 +378,19 @@ static long pid_of(Window w)
     return base && (!strcmp(base, "/ssh") || !strcmp(base, "/dbclient")) ? 0 : pid;
 }
 
+/* pid が s-x-window の付属アプリか。動いている間に s-x-window が更新されていても見分ける */
+static bool bundled(long pid)
+{
+    static const char gone[] = " (deleted)";
+    char exe[2][4096];
+    for (int i = 0; i < 2; i++) {
+        if (!link_of(i ? getpid() : pid, "exe", exe[i], sizeof exe[i])) return false;
+        const size_t n = strlen(exe[i]), l = sizeof gone - 1;
+        if (n > l && !strcmp(exe[i] + n - l, gone)) exe[i][n - l] = 0;
+    }
+    return !strcmp(exe[0], exe[1]);
+}
+
 /* ウィンドウを開いたコマンド。同じプロセスの 2 つ目からのウィンドウには書かない。分からなければ false。
    group には、同じプロセスのウィンドウに共通の番号を入れる */
 static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, int *npids, int *group)
@@ -381,7 +400,7 @@ static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, i
     *group = pid;
     for (int i = 0; i < *npids; i++)
         if (pids[i] == pid) return true;
-    if (!strcmp(ch->res_class, "S-x-window")) {  /* 付属アプリ。倍率や置き場所が変わっていてもよいように書く */
+    if (!strcmp(ch->res_class, "S-x-window") && bundled(pid)) {  /* 付属アプリ。倍率や置き場所が変わっていてもよいように書く */
         if (!own_command(f, pid)) return false;
     } else {
         bool each = false;
@@ -492,7 +511,7 @@ static bool named_in_startup(const char *cmd)
                     "exec", "env", "nohup", "setsid", "nice", "ionice", "timeout", "systemd-run", "dbus-launch", "dbus-run-session",
                     "sh", "bash", "dash", "command", "time", "if", "then", "else", "do", "while", "until", "!", "{"};
                 const char *base = strrchr(w, '/');
-                bool runner = false;
+                bool runner = interpreter(w);
                 for (size_t k = 0; k < sizeof pass / sizeof *pass; k++)
                     if (!strcmp(base ? base + 1 : w, pass[k])) runner = true;
                 after |= runner;
@@ -522,7 +541,12 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
-    if (ok && !group && *cmd && named_in_startup(cmd)) ok = false;
+    /* setsid などでセッションを分けたものは、環境変数で見分ける。startup の端末から自分で開いたものにも引き継がれるので、
+       名前も確かめる */
+    if (ok && *cmd && (!group || has_env(group, SESSION_FROM "=1")) && named_in_startup(cmd)) {
+        ok = false;
+        if (group) --*npids;  /* 同じプロセスの次のウィンドウでも、もう一度調べる */
+    }
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
@@ -720,7 +744,7 @@ static bool take(Window w, Place *p)
     if (f) fclose(f);
     /* D-Bus から起動されるアプリなどは、実行したプロセスとは別のプロセスがウィンドウを開くので、コマンドで照らし
        合わせる。設定ファイルの startup やメニューから開いたものは、同じコマンドでも別のもの */
-    if (spawned(leader)) known = false;
+    if (spawned(leader) || has_env(pid, SESSION_FROM "=1")) known = false;
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;

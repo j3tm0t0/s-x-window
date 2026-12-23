@@ -137,16 +137,18 @@ static bool check(Window w, bool force)
     } else if (f.data && mode == LIST && f.type == XA_ATOM) {
         FILE *m = open_memstream(&d, &n);
         const int count = r == FETCH_BIG ? 0 : f.len / sizeof(Atom);
-        char **name = calloc(count + 1, sizeof *name);
-        trap_errors();
-        if (name && count) XGetAtomNames(dpy, (Atom *)f.data, count, name);  /* 1 つずつだと、多いときに待たせる */
-        untrap_errors();
-        for (int i = 0; name && i < count; i++) {
-            if (m && name[i] && r != FETCH_BIG) fprintf(m, "%s\n", name[i]);
-            if (name[i]) XFree(name[i]);
-            if (m && ftell(m) > LIMIT) r = FETCH_BIG;  /* 長い名前が続くと、受け取った大きさよりずっと大きくなる */
+        for (int at = 0; m && at < count && r != FETCH_BIG; at += 64) {  /* まとめて聞く。1 つずつだと、多いときに待たせる */
+            char *name[64] = {0};
+            const int k = count - at < 64 ? count - at : 64;
+            trap_errors();
+            XGetAtomNames(dpy, (Atom *)f.data + at, k, name);
+            untrap_errors();
+            for (int i = 0; i < k; i++) {
+                if (name[i]) fprintf(m, "%s\n", name[i]);
+                if (name[i]) XFree(name[i]);
+            }
+            if (ftell(m) > LIMIT) r = FETCH_BIG;  /* 長い名前が続くと、受け取った大きさよりずっと大きくなる */
         }
-        free(name);
         if (m) fclose(m);
         if (r == FETCH_BIG) {
             free(d);
