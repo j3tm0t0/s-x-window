@@ -5168,6 +5168,18 @@ def files_paste(t):
         eq(os.listdir(to), ["a.txt"])
         os.remove(to + "/a.txt")
         time.sleep(1.3)
+        with open(src + "/moved", "w") as f:            # ほかのアプリで切り取ったものは、確かめてから動かす
+            f.write("m")
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncut\nfile://{src}/moved\n".encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 0)                             # 取消
+        eq(os.listdir(to), [])
+        t.key("Control_L", "v")
+        dialog_button(t, 1)
+        wait(lambda: os.listdir(to) == ["moved"], "動かさない")
+        t.settle(0.5)
+        os.remove(to + "/moved")
+        time.sleep(1.3)
         long = "あ" * 85                                 # 255 バイト
         open(to + "/" + long, "w").close()
         time.sleep(1.3)
@@ -5190,6 +5202,16 @@ def files_paste(t):
         t.key("Delete")
         t.settle(0.5)
         eq(sorted(os.listdir(tmp + "/data/Trash")), ["files", "info"])
+        t.key("Escape")
+        os.rename(tmp + "/data/Trash/files", tmp + "/data/Trash/old")
+        os.symlink(src, tmp + "/data/Trash/files")      # ほかの場所へのリンクなら、中を見せない
+        t.settle(0.3)
+        before = sorted(os.listdir(src))
+        trash = open_app(t, "trash")
+        file_menu(t, item_at(t, trash, 0), 3)
+        t.settle(0.3)
+        assert not app_window(t, "dialog"), "リンク先を消そうとした"
+        eq(sorted(os.listdir(src)), before)
 
 
 @test()

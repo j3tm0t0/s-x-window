@@ -202,6 +202,10 @@ static bool trash_dir(char *s, size_t n, const char *sub, bool make)
     int len = data && *data == '/' ? snprintf(s, n, "%s/Trash/%s", data, sub)
               : home && *home == '/' ? snprintf(s, n, "%s/.local/share/Trash/%s", home, sub) : -1;
     if (len < 0 || (size_t)len >= n) return false;
+    /* リンクだと、空にするときに、ごみ箱ではないところのものを消してしまう */
+    struct stat st;
+    if (!lstat(s, &st) && !S_ISDIR(st.st_mode)) return errno = ENOTDIR, false;
+    errno = 0;
     if (!make) return true;
     for (char *p = strchr(s + 1, '/');; p = strchr(p + 1, '/')) {
         if (p) *p = 0;
@@ -241,13 +245,15 @@ static void list_drives(void)
     char *line = NULL;
     size_t cap = 0;
     while (f && getline(&line, &cap, f) > 0) {
+        unsigned mount, major, minor;
         char at[4096], dev[4096], *dash = strstr(line, " - ");
-        if (!dash || sscanf(line, "%*s %*s %*s %*s %4095s", at) != 1 || sscanf(dash + 3, "%*s %4095s", dev) != 1) continue;
+        if (!dash || sscanf(line, "%u %*s %u:%u %*s %4095s", &mount, &major, &minor, at) != 4 || sscanf(dash + 3, "%*s %4095s", dev) != 1) continue;
         unescape(at);
         unescape(dev);
         bool removable = under(at, "/media") || under(at, "/run/media");
         if (!removable && !under(at, "/mnt")) continue;
         add(strrchr(at, '/') + 1, at, removable && under(dev, "/dev") ? dev : NULL, DRIVE);
+        if (nitem) item[nitem - 1].id = (Id){(unsigned long long)major << 32 | minor, mount, 0, 0};
     }
     free(line);
     if (f) fclose(f);
@@ -255,8 +261,13 @@ static void list_drives(void)
 
 static void list_dir(void)
 {
-    DIR *d = opendir(here);
+    char s[4096];
     trouble = NULL;
+    if (kind == TRASH_WINDOW && !trash_dir(s, sizeof s, "files", false)) {
+        trouble = strerror(errno);
+        return;
+    }
+    DIR *d = opendir(here);
     if (!d) {
         if (kind != TRASH_WINDOW || errno != ENOENT) trouble = strerror(errno);
         return;
@@ -285,6 +296,12 @@ static void layout(void)
     scroll_to(&bar, bar.pos);
 }
 
+/* どちらも NULL か、同じ文字列 */
+static bool alike(const char *a, const char *b)
+{
+    return a && b ? !strcmp(a, b) : a == b;
+}
+
 /* 読み直す。選んであったものを選び直す */
 static void load(void)
 {
@@ -303,7 +320,8 @@ static void load(void)
         /* フォルダの一覧はどちらも同じ順に並んでいるので、前から順に比べる。総当たりだと、数が多いときに待たせる */
         while (kind != DRIVE_WINDOW && from < nold && by_name(&old[from], &item[i]) < 0) from++;
         for (int j = from; j < (kind == DRIVE_WINDOW || from == nold ? nold : from + 1); j++)
-            if (old[j].sel && !strcmp(old[j].name, item[i].name) && same_id(&old[j].id, &item[i].id)) item[i].sel = true;
+            if (old[j].sel && !strcmp(old[j].name, item[i].name) && same_id(&old[j].id, &item[i].id) &&
+                alike(old[j].path, item[i].path) && alike(old[j].device, item[i].device)) item[i].sel = true;
         if (at && !strcmp(at, item[i].name)) cursor = i;
     }
     free(at);
@@ -318,12 +336,6 @@ static void load(void)
     layout();
 }
 
-/* どちらも NULL か、同じ文字列 */
-static bool alike(const char *a, const char *b)
-{
-    return a && b ? !strcmp(a, b) : a == b;
-}
-
 static bool changed(void)
 {
     if (kind == DRIVE_WINDOW) {  /* つないだり外したりしたとき。一覧を作り直して比べる */
@@ -334,7 +346,8 @@ static bool changed(void)
         list_drives();
         bool same = nitem == nold;
         for (int i = 0; same && i < nitem; i++) 
-            same = alike(item[i].name, old[i].name) && alike(item[i].path, old[i].path) && alike(item[i].device, old[i].device);
+            same = alike(item[i].name, old[i].name) && alike(item[i].path, old[i].path) && alike(item[i].device, old[i].device) &&
+                   same_id(&item[i].id, &old[i].id);
         clear();
         free(item);
         item = old;
@@ -545,8 +558,14 @@ static void start(const char *op, const char *name)
         }
         _exit(bad);
     }
-    if (job < 0) job = 0;
+    const bool failed = job < 0;
+    if (failed) {
+        job = 0;
+        for (int i = 0; i < ntodo; i++)
+            if (todo[i].undo) unlink(todo[i].undo);
+    }
     forget();
+    if (failed) tell("ファイル窓", "%sできない。プログラムを実行できない", name);
 }
 
 /* 一緒に貼り付けるものの行き先になっているか */
@@ -676,6 +695,15 @@ static void paste(Time t)
                   : fresh(to, sizeof to, here, name + 1) ? plan(from, to, NULL) : NULL;
         if (!m) bad = true;
         else if (known && (k + 1) * sizeof(Id) <= nids) memcpy(&m->was, ids + k * sizeof(Id), sizeof(Id));
+    }
+    /* どのファイルを切り取ったのかが分からない。文章に同じ書き方があっただけかもしれないので、確かめる */
+    if (cut && ntodo && (!known || nids / sizeof(Id) != at)) {
+        char q[128];
+        snprintf(q, sizeof q, "ほかのアプリで切り取った %d 個を、ここに移動する。", ntodo);
+        if (app_ask(win, "ファイル窓", q, NULL, (const char *const[]){"移動", "取消", NULL}, redraw)) {
+            forget();
+            bad = false;
+        }
     }
     if (ids) XFree(ids);
     free(s);
@@ -861,7 +889,10 @@ static void eject(void)
                 execlp("udisksctl", "udisksctl", "unmount", "--no-user-interaction", "-b", item[i].device, (char *)NULL);
                 _exit(127);
             }
-            if (job < 0) job = 0;
+            if (job < 0) {
+                job = 0;
+                tell("ドライブ", "%s", "取り出しできない。プログラムを実行できない");
+            }
             return;
         }
 }
@@ -1078,7 +1109,7 @@ int files_main(const char *path)
 int trash_main(void)
 {
     kind = TRASH_WINDOW;
-    if (!trash_dir(here, sizeof here, "files", false)) return 1;
+    if (!trash_dir(here, sizeof here, "files", false) && errno != ENOTDIR) return 1;  /* リンクなら、そのことを出す */
     return run("trash", "ごみ箱");
 }
 
