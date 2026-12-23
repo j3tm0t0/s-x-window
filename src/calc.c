@@ -177,6 +177,12 @@ static void take(void)
     neg = false;
 }
 
+/* 足し算と引き算の、打ち消し合って残った誤差を 0 にする。0.1 + 0.2 - 0.3 は、中では 0 にならない */
+static Num near(Num v, Num a, Num b)
+{
+    return fabsf128(v) < (fabsf128(a) + fabsf128(b)) * (Num)1e-30 ? 0 : v;
+}
+
 static void calc(void)
 {
     Num b = entered();
@@ -189,8 +195,8 @@ static void calc(void)
         return;
     }
     switch (op) {
-    case '+': val = acc + b; break;
-    case '-': val = acc - b; break;
+    case '+': val = near(acc + b, acc, b); break;
+    case '-': val = near(acc - b, acc, b); break;
     case '*': val = acc * b; break;
     case '/':
         if (b == 0) error = true;

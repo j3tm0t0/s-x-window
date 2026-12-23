@@ -151,9 +151,9 @@ void app_copy(Window w, const char *s, Time t)
 static bool await(Window w, int type, XEvent *e, long long until)
 {
     for (;;) {
-        if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
         long long left = until - app_now();
-        if (left <= 0) return false;
+        if (left <= 0) return false;  /* 先に確かめないと、届き続ける間は終わらない */
+        if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
         XFlush(dpy);
         struct pollfd p = {.fd = ConnectionNumber(dpy), .events = POLLIN};
         poll(&p, 1, left);
@@ -174,7 +174,7 @@ static long receive(Window w, Atom prop, char **s, size_t *len)
     long got = -1;
     char *q;
     if (type == XInternAtom(dpy, "INCR", False)) got = -2;
-    else if (p && fmt == 8 && type == UTF8_STRING && (q = realloc(*s, *len + n + 1))) {
+    else if (p && fmt == 8 && type == UTF8_STRING && !rest && (q = realloc(*s, *len + n + 1))) {
         memcpy(q + *len, p, n);
         q[*len += n] = 0;
         *s = q;
