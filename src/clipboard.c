@@ -111,7 +111,7 @@ static bool check(Window w, bool force)
     long at = 0;
     Fetched f = {0};
     FetchStatus r = now == None ? FETCH_REFUSED : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
-    if (r == FETCH_OK && f.type == XA_INTEGER && f.len == sizeof at) memcpy(&at, f.data, sizeof at);
+    if (r == FETCH_OK && f.type == XA_INTEGER && f.format == 32 && f.len == sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
     rest = 0;
     if (!force && !failed && now == owner && at == stamp && (at || now == None)) return false;
@@ -138,7 +138,7 @@ static bool check(Window w, bool force)
         d = f.data;
         n = f.len;
         f.data = NULL;
-    } else if (f.data && mode == LIST && f.type == XA_ATOM) {
+    } else if (f.data && mode == LIST && f.type == XA_ATOM && f.format == 32) {
         FILE *m = open_memstream(&d, &n);
         const int count = r == FETCH_BIG ? 0 : f.len / sizeof(Atom);
         for (int at = 0; m && at < count && r != FETCH_BIG; at += 64) {  /* まとめて聞く。1 つずつだと、多いときに待たせる */

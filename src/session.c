@@ -282,6 +282,7 @@ static char subject[256];  /* 最後に command_of で調べたプログラム�
 static bool command_of(FILE *out, long pid, bool *each)
 {
     char arg[65536], cwd[4096];
+    *subject = 0;
     if (packaged(out, pid)) return ftell(out) > 0;
     size_t n = contents(pid, "cmdline", arg, sizeof arg);
     if (!n || memchr(arg, '\n', n)) return false;
@@ -295,7 +296,12 @@ static bool command_of(FILE *out, long pid, bool *each)
     }
     /* 引数に相対パスがあってもよいように、同じディレクトリで実行する。分からないか、なくなっていれば、別のファイルを
        使わないように、実行しない */
-    if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
+    struct stat own, st;
+    char link[64];
+    snprintf(link, sizeof link, "/proc/%ld/cwd", pid);
+    if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n') || stat(link, &own) || stat(cwd, &st) ||
+        st.st_dev != own.st_dev || st.st_ino != own.st_ino)  /* 消えたものは「名前 (deleted)」になる */
+        return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
     char *second = arg + strlen(arg) + 1;
@@ -310,8 +316,7 @@ static bool command_of(FILE *out, long pid, bool *each)
     if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
-    if (strlen(subj) >= sizeof subject) return false;  /* ファイルの名前は 255 バイトまで */
-    strcpy(subject, subj);
+    if (strlen(subj) < sizeof subject) strcpy(subject, subj);  /* 長いものは、ファイルの名前ではなくプログラムの文 */
     /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
        「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
     const char *last = body + strlen(body) + 1;
