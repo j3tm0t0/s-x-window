@@ -12,7 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -209,10 +208,9 @@ static bool program(long pid, const char *name, const char *cwd, char *path, siz
             struct stat first;
             const bool fits = snprintf(path, size, "%.*s/%s", (int)l, p, name) < (int)size;
             p += l;
-            if (!l || !fits || access(path, X_OK) || stat(path, &first) || !S_ISREG(first.st_mode)) continue;
-            if (!SAME(path)) break;
-            memcpy(path, name, len);  /* PATH のとおりに探せば、同じものになる */
-            return true;
+            if (!l || !fits || *path != '/' || access(path, X_OK) || stat(path, &first) || !S_ISREG(first.st_mode)) continue;
+            if (SAME(path)) return true;  /* 見つけた場所で書く。次に始めるときの PATH やフォルダでは、違うものになりうる */
+            break;
         }
     }
     return link_of(pid, "exe", path, size) && !strchr(path, '\n') && SAME(path);
@@ -276,6 +274,19 @@ static bool command_of(FILE *out, long pid, bool *each)
     return true;
 }
 
+/* w のプロセスとして X サーバーが答える番号。分からなければ 0 */
+static long reported_pid(Window w)
+{
+    XResClientIdSpec spec = {.client = w, .mask = XRES_CLIENT_ID_PID_MASK};
+    XResClientIdValue *v = NULL;
+    long n = 0, pid = 0;
+    if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
+    for (long i = 0; i < n; i++)
+        if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
+    XResClientIdsDestroy(n, v);
+    return pid;
+}
+
 /* 付属アプリのコマンド。-app から後ろだけを使う */
 static bool own_command(FILE *out, long pid)
 {
@@ -302,27 +313,25 @@ static bool own_command(FILE *out, long pid)
 }
 
 /* X-Resource 拡張で、ウィンドウのプロセスを調べられるか。X サーバーがほかのコンピュータやコンテナで動いていると、
-   番号は、ここの別のプロセスのものになってしまう */
+   番号は、ここの別のプロセスのものになってしまう。自分のウィンドウを尋ねて、自分の番号が返るかで見分ける */
 static bool knows_pids(void)
 {
-    struct ucred peer = {0};
-    struct sockaddr_storage at = {0};
-    socklen_t n = sizeof at, m = sizeof peer;
-    const int fd = ConnectionNumber(dpy);
-    if (getpeername(fd, (struct sockaddr *)&at, &n) || at.ss_family != AF_UNIX ||
-        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &m) || peer.pid <= 0)
-        return false;
+    static int known = -1;
     int major, minor;
-    return XResQueryVersion(dpy, &major, &minor) && (major > 1 || minor >= 2);
+    if (known >= 0) return known;
+    known = XResQueryVersion(dpy, &major, &minor) && (major > 1 || minor >= 2);
+    if (known) {
+        Window w = XCreateSimpleWindow(dpy, root, -10, -10, 1, 1, 0, 0, 0);
+        known = reported_pid(w) == getpid();
+        XDestroyWindow(dpy, w);
+    }
+    return known;
 }
 
 /* ウィンドウを開いた、本人のプロセス。このマシンで動いていなければ 0。WM_COMMAND や _NET_WM_PID はアプリが何とでも
    書けるので使わず、X サーバーに聞く */
 static long pid_of(Window w)
 {
-    XResClientIdSpec spec = {.client = w, .mask = XRES_CLIENT_ID_PID_MASK};
-    XResClientIdValue *v = NULL;
-    long n = 0, pid = 0;
     if (!knows_pids()) return 0;
     /* ssh -X で開いたものは、X サーバーからは手元の ssh に見える */
     char here[256] = "";
@@ -336,10 +345,7 @@ static long pid_of(Window w)
         XFree(t.value);
         if (far) return 0;
     }
-    if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
-    for (long i = 0; i < n; i++)
-        if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
-    XResClientIdsDestroy(n, v);
+    const long pid = reported_pid(w);
     char p[64];
     struct stat st;
     snprintf(p, sizeof p, "/proc/%ld", pid);
@@ -439,10 +445,10 @@ static bool resolve(const char *name, char *real)
    startup のどれかに書いてあれば true */
 static bool named_in_startup(const char *cmd)
 {
-    const char *p = strstr(cmd, "exec ");
+    const char *p = strstr(cmd, "&& exec ");  /* フォルダの名前に「exec 」があっても間違えない */
     char word[256];
+    p = p ? p + 8 : !strncmp(cmd, "exec ", 5) ? cmd + 5 : NULL;
     if (!p) return false;
-    p += 5;
     if (!strncmp(p, "'/usr/bin/python", 16) && strchr(p, ' ')) p = strchr(p, ' ') + 1;
     p += strspn(p, "'");
     size_t l = strcspn(p, "' ");
@@ -452,23 +458,28 @@ static bool named_in_startup(const char *cmd)
     memcpy(word, p, l);
     word[l] = 0;
     for (int i = 0; i < conf.startup.n; i++) {
-        bool program = true;  /* 次の語が、引数ではなくプログラム */
+        bool program = true, after = false;  /* 次の語が、引数ではなくプログラム。ほかのプログラムを実行するものの後ろ */
         for (const char *s = conf.startup.item[i].cmd; *s;) {
             char w[1024], real[PATH_MAX];
             const size_t n = strcspn(s, " \t'\";&|()");
             if (program && n && n < sizeof w) {
                 memcpy(w, s, n);
                 w[n] = 0;
-                if (same_name(w, word, l) || (resolve(w, real) && same_name(real, word, l))) return true;
-                /* 後ろに書いたプログラムを実行するもの、そのオプション、変数の代入 */
-                static const char *const pass[] = {"exec", "env", "nohup", "setsid", "nice", "sh", "bash", "dash"};
-                program = *w == '-' || strchr(w, '=');
+                const bool found = resolve(w, real);
+                if (same_name(w, word, l) || (found && same_name(real, word, l))) return true;
+                /* 後ろに書いたプログラムを実行するものなら、その後ろも見る。間にはオプションとその値がある */
+                static const char *const pass[] = {
+                    "exec", "env", "nohup", "setsid", "nice", "ionice", "timeout", "systemd-run", "dbus-launch", "dbus-run-session",
+                    "sh", "bash", "dash", "command", "time", "if", "then", "else", "do", "while", "until", "!", "{"};
                 const char *base = strrchr(w, '/');
+                bool runner = false;
                 for (size_t k = 0; k < sizeof pass / sizeof *pass; k++)
-                    if (!strcmp(base ? base + 1 : w, pass[k])) program = true;
+                    if (!strcmp(base ? base + 1 : w, pass[k])) runner = true;
+                after |= runner;
+                program = runner || *w == '-' || strchr(w, '=') || (after && !found);
             }
             s += n;
-            if (*s && strchr(";&|(", *s)) program = true;
+            if (*s && strchr(";&|(", *s)) program = true, after = false;
             if (*s) s++;
         }
     }
@@ -503,7 +514,9 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 bool session_save(void)
 {
     if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
-        fputs("s-x-window: X サーバーに X-Resource 拡張がないので、画面を登録できない\n", stderr);
+        static bool told;
+        if (!told) fputs("s-x-window: X サーバーからウィンドウのプロセスを調べられないので、画面を登録できない\n", stderr);
+        told = true;
         return false;
     }
     int n = 0, npids = 0;
@@ -703,6 +716,7 @@ void session_restore(void)
     char p[4096], *line = NULL;
     size_t cap = 0;
     ssize_t n;
+    if (!knows_pids()) return;  /* どれがもう開いているかも、開いたものがどれかも分からない */
     FILE *f = path(p, sizeof p, "screen", false) ? fopen(p, "re") : NULL;
     if (!f) return;
     while ((n = getline(&line, &cap, f)) > 0) {

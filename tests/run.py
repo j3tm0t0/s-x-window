@@ -4229,42 +4229,48 @@ def clipboard_app(t):
         t.grab()
         return [i for i in range(7) if any(t.px(x + a * s, y + (37 + 14 * i + b) * s) == K
                                            for a in range(4, 230) for b in range(12))]
-    eq(lines(), [])                                     # 空のときの文は、薄い色で描く
+
+    def shows(want):
+        """返事が 1 秒より遅れると、次に尋ねるのは 5 秒後になるので、違っていれば見直す"""
+        for _ in range(6):
+            if lines() == want: return
+        eq(lines(), want)
+    shows([])                                           # 空のときの文は、薄い色で描く
     t.check(x, y, [(K, 22, 20, 52, 20), (D, 24, 22, 51, 26), (K, 98, 20, 101, 21), (W, 0, 31, 255, 31),
                    (K, 0, 32, 255, 32), (W, 238, 34, 253, 34), (K, 254, 36, 255, 142)])
     own_clipboard(t, "一\n\n三".encode())
-    eq(lines(), [0, 2])
+    shows([0, 2])
     own_clipboard(t, b"x" * 38 + b"yy")                 # 1 行に入るのは 37 文字
-    eq(lines(), [0, 1])
+    shows([0, 1])
     t.click(x + 180 * s, y + 24 * s)                    # 16 進表示。40 バイトは 5 行
-    eq(lines(), [0, 1, 2, 3, 4])
+    shows([0, 1, 2, 3, 4])
     t.click(x + 36 * s, y + 24 * s)                     # リスト表示。TARGETS と UTF8_STRING
-    eq(lines(), [0, 1])
+    shows([0, 1])
     t.key("Tab")                                        # 内容表示
     own_clipboard(t, b"\x89PNG", "image/png")
-    eq(lines(), [])
+    shows([])
     own_clipboard(t, b"caf\xe9", "STRING")               # UTF8_STRING を渡せない持ち主
-    eq(lines(), [0])
+    shows([0])
     p = own_clipboard(t, b"abc")
-    eq(lines(), [0])
+    shows([0])
     p.send_signal(signal.SIGSTOP)                       # 持ち主が返事をしなければ、そのことを出す
     t.key("Tab")
     time.sleep(1.2)
-    eq(lines(), [])
+    shows([])
     t.key("Tab")
     p.send_signal(signal.SIGCONT)
     t.key("Tab")
     own_clipboard(t, b"\n" * 30 + b"z")
-    eq(lines(), [])
+    shows([])
     t.key("End")
-    eq(lines(), [6])
+    shows([6])
     win.configure(width=400 * s, height=250 * s)        # 大きくすると、入る分だけ戻る
     t.settle(0.4)
     x, y, w, h = t.frame(win)
     eq((w, h), (402 * s, (250 + 41) * s))
     x, y = x + s, y + 22 * s
     t.check(x, y, [(W, 382, 34, 397, 34), (K, 398, 36, 399, 249)])
-    eq(lines(), [])
+    shows([])
     win.configure(width=10, height=10)                  # 小さくしすぎない
     t.settle(0.4)
     eq(t.frame(win)[2:], (252 * s, (110 + 41) * s))
@@ -4431,7 +4437,7 @@ def session_real_command(t):
         eq(gone, ["1 2 30 40 0 -7", "gone", "Gone", "true"])     # 待っている間は残す
         eq(forged[1:3], ["forged", "Forged"])
         with open("/proc/self/cmdline") as f:
-            eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", *f.read().split("\0")[:-1]])
+            eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", shutil.which("python3"), *f.read().split("\0")[1:-1]])
 
 
 @test()
@@ -4457,8 +4463,8 @@ def session_same_class(t):
         t.wm.kill()                                     # 異常終了。ウィンドウは残る
         t.wm.wait()
         t.settle(0.3)
-        rows(("50 60 100 100 0 0", "xclock", "XClock", cd + "exec 'xclock' '-geometry' '60x60'"),
-             ("300 200 120 120 0 0", "xclock", "XClock", cd + "exec 'xclock'"),
+        rows(("50 60 100 100 0 0", "xclock", "XClock", cd + "exec '/usr/bin/xclock' '-geometry' '60x60'"),
+             ("300 200 120 120 0 0", "xclock", "XClock", cd + "exec '/usr/bin/xclock'"),
              ("400 50 145 149 0 0", "calc", "S-x-window", 'exec "$SXW_SELF" -app calc'))
         t.start_wm()
         wait(lambda: len(client_list(t)) == 3, "開かない")
@@ -4644,7 +4650,7 @@ time.sleep(100 if count else 0)
         stop_wm(t)
         t.wm_args = ["-config", tmp + "/config"]        # startup に書いてあれば登録しない
         with open(tmp + "/config", "w") as f:
-            f.write(f"startup {tmp}/alias\n")
+            f.write(f"startup sleep 0; env -u NOTHING nice -n 1 {tmp}/alias\n")
         os.symlink(tmp + "/svc2/svc", tmp + "/alias")   # 別名でも見分ける
         os.mkdir(tmp + "/svc2")
         shutil.copy("/bin/true", tmp + "/svc2/svc")
@@ -4663,11 +4669,40 @@ time.sleep(100 if count else 0)
         stop_wm(t)
         eq(saved_screen(tmp), [])
         with open(tmp + "/config", "w") as f:           # 引数に名前があるだけなら登録する
-            f.write("startup true svc\n")
+            f.write("startup true svc\nstartup env X=1 true svc\n")
         t.start_wm()
         wait(lambda: len(client_list(t)) == 2, "開かない")
         stop_wm(t)
         eq(len(saved_screen(tmp)), 2)
+
+
+@test()
+def session_unknown_pids(t):
+    """ウィンドウのプロセスが分からない X サーバーでは、開き直さず、登録したものを残す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        row = f"300 200 120 120 0 0\txclock\tXClock\ttouch '{tmp}/ran'; exec 'xclock'\n"
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(row)
+        for server, ran in ((("-extension", "X-Resource"), False), ((), True)):
+            u = Session(start=False, server=server)
+            try:
+                u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+                u.start_wm()
+                time.sleep(1)
+                eq(os.path.exists(tmp + "/ran"), ran)
+                stop_wm(u)
+                if not ran:
+                    u.log.seek(0)
+                    assert "プロセスを調べられない" in u.log.read()
+                    u.log.truncate(0)
+            finally:
+                u.close()
+            if not ran:
+                with open(tmp + "/s-x-window/screen") as f:
+                    eq(f.read(), row)
 
 
 @test()
