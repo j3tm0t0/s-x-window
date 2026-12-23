@@ -1,6 +1,8 @@
 /* 電卓。枠のないウィンドウに自分で枠を描く。寸法は docs/spec.md の「電卓」による */
+#define _GNU_SOURCE  /* strtof128 など */
 #include "sxw.h"
 #include <X11/keysym.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,33 +95,38 @@ static void art(Canvas *v, int x, int y, const unsigned char *row, int h, enum c
 }
 
 static bool typed;         /* 演算子の後で、数を入れた */
-static double acc, val;    /* 演算子の左の値と、表示している値 */
+/* 14 桁どうしの差を 14 桁で出すには、double では足りない */
+typedef _Float128 Num;
+static Num acc, val;       /* 演算子の左の値と、表示している値 */
 static char op;            /* 押してある演算子。なければ 0 */
 static char in[DIGITS + 4]; /* 入力中の数字。空なら val を表示する */
 static bool neg, hex, error;
 
 /* 桁数に収まる値にする。16 進では、値をいつも符号なしの 32 ビットで持つ */
-static double fit(double v)
+static Num fit(Num v)
 {
-    if (isnan(v) || fabs(v) >= 1e14 - .5 || (hex && (v < -2147483648.0 || v > 4294967295.0))) {
+    if (hex) v = truncf128(v);
+    if (isnan(v) || fabsf128(v) >= (Num)1e14 - .5 || (hex && (v < -2147483648.0 || v > 4294967295.0))) {
         error = true;
         return 0;
     }
-    return hex ? (double)(uint32_t)(long long)v : v;
+    return hex ? (Num)(uint32_t)(long long)v : v;
 }
 
 /* 表示しているとおりの桁に丸める。0.3 ÷ 0.1 は、中では 2.9999999999999996 になっている */
-static double rounded(double v)
+static Num rounded(Num v)
 {
     char s[40];
-    snprintf(s, sizeof s, "%.*e", DIGITS - 1, v);
-    return atof(s);
+    char f[8];
+    snprintf(f, sizeof f, "%%.%de", DIGITS - 1);
+    strfromf128(s, sizeof s, f, v);
+    return strtof128(s, NULL);
 }
 
-static double entered(void)
+static Num entered(void)
 {
     if (!*in) return val;
-    double v = hex ? (double)strtoul(in, NULL, 16) : atof(in);
+    Num v = hex ? (Num)strtoul(in, NULL, 16) : strtof128(in, NULL);
     return neg ? -v : v;
 }
 
@@ -131,10 +138,12 @@ static void shown(char *s, size_t n)
     else if (*in) snprintf(s, n, "%s%s%s", neg ? "-" : "", in, strchr(in, '.') ? "" : ".");
     else {
         /* 小数点を除いて DIGITS 桁に収める。1 より小さい値の先頭の 0 も桁に数える */
-        double a = fabs(val);
+        Num a = fabsf128(val);
         int whole = 1;
-        for (double t = a; t >= 10; t /= 10) whole++;
-        snprintf(s, n, "%.*f", DIGITS > whole ? DIGITS - whole : 0, val);
+        for (Num t = a; t >= 10; t /= 10) whole++;
+        char f[8];
+        snprintf(f, sizeof f, "%%.%df", DIGITS > whole ? DIGITS - whole : 0);
+        strfromf128(s, n, f, val);
         if (strchr(s, '.')) {
             char *e = s + strlen(s);
             while (e[-1] == '0') *--e = 0;
@@ -170,7 +179,7 @@ static void take(void)
 
 static void calc(void)
 {
-    double b = entered();
+    Num b = entered();
     take();
     if (hex && op) {  /* 32 ビットを超えた分は捨てる */
         uint32_t x = acc, y = b;
@@ -207,7 +216,8 @@ static void paste(const char *s)
     while (*s == ' ' || *s == '\n' || *s == '\t') s++;
     bool minus = hex && *s == '-';  /* 符号なしの変換は、負の数を大きな数にしてしまう */
     s += minus;
-    double v = hex ? (double)strtoull(s, &end, 16) : strtod(s, &end);
+    if (hex && !isxdigit((unsigned char)*s)) return;
+    Num v = hex ? (Num)strtoull(s, &end, 16) : strtof128(s, &end);
     if (end == s || !isfinite(v)) return;  /* inf や nan も、数として読まれる */
     if (end[strspn(end, " \t\r\n")]) return;  /* 1,234 のように、読めない文字が続くものは貼らない */
     *in = 0;
@@ -244,10 +254,10 @@ static bool press(char k)
     if (error) return true;
     switch (k) {
     case K_SIGN:
-        if (*in && !hex) neg = !neg && atof(in) != 0;
+        if (*in && !hex) neg = !neg && strtof128(in, NULL) != 0;
         else {
             take();
-            val = hex ? (double)-(uint32_t)val : fit(-val);
+            val = hex ? (Num)-(uint32_t)val : fit(-val);
         }
         typed = true;
         break;
