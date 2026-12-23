@@ -197,7 +197,8 @@ static void offer(bool file)
     ev.xclient.data.l[1] = sel;
     ev.xclient.data.l[2] = owner;
     XSendEvent(dpy, root, False, StructureNotifyMask, &ev);
-    setenv("SXW_ANNOUNCED", "1", 1);
+    if (tell > 1) setenv("SXW_ANNOUNCED", "1", 1);
+    else unsetenv("SXW_ANNOUNCED");  /* 1 倍だと一度知らせれば、次の再起動からは要らない */
 }
 
 void xsettings_init(void)

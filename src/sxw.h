@@ -63,6 +63,8 @@ struct Client {
     bool shaped;           /* 四角でない形を持つ (SHAPE) */
     bool grabbed;          /* 枠でボタンをグラブしている */
     int sdx, sdy;          /* 最大化する前の dx、dy */
+    Rect home;             /* 広げた先のモニター */
+    bool homed;            /* 次に広げるとき、home にあるモニターを使う */
     bool filled;           /* 最大化した位置から動かしていない */
     bool normal_filled;    /* 全画面表示にする前の filled */
     bool rehinted;         /* 最大化している間に WM_NORMAL_HINTS が変わった */

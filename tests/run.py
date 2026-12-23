@@ -3245,6 +3245,21 @@ def scale_floor_on_primary(t):
         u.close()
 
 
+@test()
+def announce_off(t):
+    """倍率を知らせない設定に変えて再起動すると、1 倍だと 1 回だけ知らせる"""
+    def body(u, tmp):
+        eq(xsettings(u)["Gdk/WindowScalingFactor"], 2)
+        with open(tmp + "/config", "w") as f:
+            f.write("announce-scale no\n")
+        for want in ({"Gdk/UnscaledDPI": 96 * 1024, "Gdk/WindowScalingFactor": 1, "Xft/DPI": 96 * 1024}, None):
+            u.press_menu(22, 15, LOGO["再起動"])
+            time.sleep(0.7)
+            u.settle()
+            eq(xsettings(u), want)
+    with_config("", body, scale=2)
+
+
 @test(2)
 def dpi_after_merge(t):
     """xrdb -merge で目印の行が消えても、書き足した Xft.dpi を取り除く"""
@@ -5917,6 +5932,39 @@ def frame_off_while_maximized(t):
     t.settle()
     g = win.get_geometry()
     eq((g.width, g.height), (400, 300))
+
+
+@test()
+def filled_stays_on_monitor(t):
+    """広げたウィンドウは、再起動や、モニターの幅の変更の後も、同じモニターに広げる。画面より大きくても移らない"""
+    def monitors(left):
+        os.kill(t.wm.pid, signal.SIGSTOP)               # 途中の、モニターが 1 つだけの状態を見せない
+        for m in ("L", "R"):
+            subprocess.run(["xrandr", "--delmonitor", m], env=t.env(), stderr=subprocess.DEVNULL)
+        for name, x, w, out in (("L", 0, left, "screen"), ("R", left, 768 - left, "none")):
+            subprocess.run(["xrandr", "--setmonitor", name, f"{w}/100x512/130+{x}+0", out], env=t.env(), check=True,
+                           stdout=subprocess.DEVNULL)
+        os.kill(t.wm.pid, signal.SIGCONT)
+        t.settle(0.5)
+    for names in (("FULLSCREEN",), MAX, (*MAX, "FULLSCREEN")):
+        monitors(384)
+        win = t.window(200, 100, "w", pos=(450, 200))
+        change_state(t, win, 1, *names)
+        eq((names, t.frame(win)), (names, (384, 0, 384, 512)))
+        t.press_menu(22, 15, LOGO["再起動"])
+        time.sleep(0.7)
+        eq((names, t.frame(win)), (names, (384, 0, 384, 512)))
+        monitors(500)
+        eq((names, t.frame(win)), (names, (500, 0, 268, 512)))
+        win.destroy()
+        t.settle()
+    monitors(384)
+    win = t.window(200, 100, "w", pos=(100, 200))
+    change_state(t, win, 1, *MAX)
+    win.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=900, min_height=50)
+    t.settle()
+    monitors(380)
+    eq(t.frame(win)[0], 0)
 
 
 @test()
