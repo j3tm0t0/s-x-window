@@ -4453,15 +4453,15 @@ def session_same_class(t):
 
 @test()
 def session_two_windows_each(t):
-    """2 つのウィンドウを開くプロセスが 2 つあり、登録と違う順で開いても、位置を取り違えない"""
+    """2 つのウィンドウを開くプロセスが 2 つあり、登録と違う順で開いても、位置を取り違えない。プロセスの中の順も問わない"""
     code = """
 import sys, time
 from Xlib import X, display
 d = display.Display()
 time.sleep(float(sys.argv[1]))
-for i in range(2):
+for i in (1, 0):
     w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
-    w.set_wm_class("two", "Two")
+    w.set_wm_class("two" + str(i), "Two")
     w.set_wm_name(sys.argv[2] + str(i))
     w.map()
     d.sync()
@@ -4476,12 +4476,22 @@ time.sleep(100)
             for n, (name, delay) in enumerate((("a", 1.5), ("b", 0))):
                 for i in range(2):
                     cmd = f"cd {tmp}; exec {sys.executable} two.py {delay} {name}" if not i else ""
-                    f.write(f"{100 + 200 * i} {100 + 150 * n} 80 50 0 {n + 1}\ttwo\tTwo\t{cmd}\n")
+                    f.write(f"{100 + 200 * i} {100 + 150 * n} 80 50 0 {n + 1}\ttwo{i}\tTwo\t{cmd}\n")
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 4, "開かない")
         t.settle(0.5)
         eq({w.get_wm_name(): t.frame(w)[:2] for w in client_windows(t)},
            {"a0": (100, 100), "a1": (300, 100), "b0": (100, 250), "b1": (300, 250)})
+        t.wm.kill()                                     # もう開いているウィンドウは、開き直さない
+        t.wm.wait()
+        t.settle(0.3)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for i in range(2):
+                cmd = f"cd '{tmp}' 2>/dev/null; exec '{sys.executable}' 'two.py' '1.5' 'a'" if not i else ""
+                f.write(f"100 100 80 50 0 1\ttwo{i}\tTwo\t{cmd}\n")
+        t.start_wm()
+        t.settle(2.5)
+        eq(len(client_list(t)), 4)
 
 
 @test()

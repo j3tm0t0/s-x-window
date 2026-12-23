@@ -19,10 +19,11 @@
 typedef struct {
     Place place;
     char *name, *class;    /* WM_CLASS */
-    char *cmd;
-    pid_t pid;             /* cmd を実行したプロセス */
+    char *cmd;             /* 同じプロセスの 2 つ目からは空 */
+    char *opener;          /* このウィンドウを開くコマンド。2 つ目からも、1 つ目の cmd と同じ */
+    pid_t pid;             /* opener を実行したプロセス */
     int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0 */
-    pid_t owner;           /* 同じ group の 1 つ目を開いたプロセス */
+    pid_t owner;           /* 同じ group のどれかをもう開いたプロセス */
 } Saved;
 
 static Saved *waiting;     /* 開くのを待っているウィンドウ */
@@ -34,6 +35,7 @@ static void forget(int i)
     free(waiting[i].name);
     free(waiting[i].class);
     free(waiting[i].cmd);
+    free(waiting[i].opener);
     memmove(waiting + i, waiting + i + 1, (--nwaiting - i) * sizeof *waiting);
 }
 
@@ -232,9 +234,9 @@ void session_save(void)
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
-            /* 1 つ目がもう開いていれば、同じ番号にする。まだなら、いまのプロセスの番号と重ならないように負にする */
+            /* 同じプロセスのほかのウィンドウがもう開いていれば、コマンドはそちらに書く。まだなら、いまのプロセスの番号と重ならないように負にする */
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, s->cmd);
+                    s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, s->owner ? "" : s->cmd);
         }
     }
     if (f && !fclose(f) && list && pids && !write_file("screen", data, len)) perror("s-x-window: 画面を登録できない");
@@ -301,7 +303,7 @@ void session_exit(void)
 /* ---- 開き直す ---- */
 
 /* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
-   1 つ目を開いたのと同じプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
+   同じ group のほかのウィンドウを開いたプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
 static bool take(Window w, Place *p)
 {
     XClassHint ch = {0};
@@ -317,8 +319,8 @@ static bool take(Window w, Place *p)
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
-        int fit = s->owner == pid ? 3 : !*s->cmd || s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
-                  : known && cmd && !strcmp(s->cmd, cmd);
+        int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
+                  : known && cmd && !strcmp(s->opener, cmd);
         if (fit > best) best = fit, found = i;
     }
     if (found >= 0) {
@@ -360,6 +362,10 @@ void session_restore(void)
         s.name = strdup(name);
         s.class = strdup(class);
         s.cmd = strdup(rest);
+        const char *opener = rest;
+        for (int i = 0; !*rest && s.group && i < nwaiting; i++)
+            if (waiting[i].group == s.group) opener = waiting[i].opener;
+        s.opener = strdup(opener);
         waiting[nwaiting++] = s;
     }
     free(line);
@@ -367,8 +373,12 @@ void session_restore(void)
     /* s-x-window だけが異常終了したときなど、もう開いているものは開かない */
     Place unused;
     for (Client *c = clients; c; c = c->next) take(c->win, &unused);
-    for (int i = 0; i < nwaiting; i++)
-        if (*waiting[i].cmd) waiting[i].pid = spawn(waiting[i].cmd);
+    for (int i = 0; i < nwaiting; i++) {
+        if (!*waiting[i].cmd || waiting[i].owner) continue;
+        pid_t pid = waiting[i].pid = spawn(waiting[i].cmd);
+        for (int j = 0; j < nwaiting; j++)
+            if (waiting[i].group && waiting[j].group == waiting[i].group) waiting[j].pid = pid;
+    }
     give_up = now_ms() + WAIT_FOR;
 }
 
