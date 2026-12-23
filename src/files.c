@@ -51,6 +51,7 @@ static Scroll bar;
 static bool back_down;
 static const Rect back = {4, 2, 18, 16};
 static struct timespec stamp;
+static Id place;              /* 表示しているフォルダの番号。ドライブが外れると、同じ場所に別のフォルダが見える */
 static pid_t job;             /* コピーなどをしている子プロセス */
 static const char *job_name = "";
 static const char *trouble;   /* 読めない理由 */
@@ -399,6 +400,8 @@ static void load(void)
     struct stat st = {0};
     stat(here, &st);
     stamp = st.st_mtim;
+    place = (Id){0};
+    if (kind != DRIVE_WINDOW) identify(AT_FDCWD, here, &place);
     if (kind == DRIVE_WINDOW) list_drives();
     else list_dir();
     for (int i = 0, from = 0; i < nitem; i++) {
@@ -441,7 +444,9 @@ static bool changed(void)
     }
     struct stat st = {0};
     stat(here, &st);
-    return st.st_mtim.tv_sec != stamp.tv_sec || st.st_mtim.tv_nsec != stamp.tv_nsec;
+    Id now = {0};
+    identify(AT_FDCWD, here, &now);
+    return !same_id(&now, &place) || st.st_mtim.tv_sec != stamp.tv_sec || st.st_mtim.tv_nsec != stamp.tv_nsec;
 }
 
 /* ---- 表示 ---- */
@@ -803,6 +808,7 @@ static int visit_lease(const char *path, const struct stat *st, int type, struct
 {
     (void)ftw;
     if (type != FTW_F || !S_ISREG(st->st_mode)) return 0;
+    if (geteuid() && st->st_uid != geteuid()) return 1;  /* リースのないファイルシステムで、/proc を見ても分からない */
     const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 1;
     const bool free = !fcntl(fd, F_SETLEASE, F_RDLCK);
@@ -883,7 +889,8 @@ static void start(const char *op, const char *name)
         /* 1 つを消すと、それとハードリンクになっているものの ctime も変わるので、先にすべて確かめる */
         for (int i = 0; *op == 'r' && i < ntodo; i++) todo[i].same = unchanged(todo[i].from, &todo[i].seen);
         for (int i = 0; i < ntodo; i++) {
-            if (todo[i].to && exists(todo[i].to)) {  /* 名前を決めた後でできた。上書きしない */
+            /* 名前を決めた後でできたものには、上書きしない。貼り付ける先のドライブが外れていれば、その下の別のフォルダには入れない */
+            if (todo[i].to && (exists(todo[i].to) || (under(todo[i].to, here) && !still(here, &place)))) {
                 if (todo[i].undo) drop_record(todo[i].undo, &todo[i].record);
                 bad = 1;
                 continue;
@@ -1222,6 +1229,7 @@ static void name_it(bool make)
         /* FAT では、大文字と小文字だけを変えると、自分が見つかる */
         Id a, b;
         const bool self = !make && !strcasecmp(old, f.s) && identify(AT_FDCWD, from, &a) && identify(AT_FDCWD, to, &b) && same_id(&a, &b);
+        if (!why && !still(here, &place)) why = "フォルダがなくなったか、別のものに替わった";
         if (!why && !make && !still(from, &id)) why = "選んだものがなくなった";
         if (!why && !self && exists(to)) why = "同じ名前のものがある";
         if (!why && (make ? mkdir(to, 0777) : self ? rename(from, to) : rename_new(from, to))) why = strerror(errno);
@@ -1263,6 +1271,14 @@ static void eject(void)
 
 static const char *title(void) { return here[1] ? strrchr(here, '/') + 1 : "/"; }
 
+static void show_cursor(void)
+{
+    int r = cursor / columns();
+    if (cursor < 0) return;
+    if (r < bar.pos) scroll_to(&bar, r);
+    if (r >= bar.pos + bar.page) scroll_to(&bar, r - bar.page + 1);
+}
+
 static void go_up(void)
 {
     char *p = strrchr(here, '/');
@@ -1277,15 +1293,8 @@ static void go_up(void)
     load();
     for (int i = 0; i < nitem; i++)
         if (!strcmp(item[i].name, from)) select_only(i);
+    show_cursor();
     app_title(win, title());
-}
-
-static void show_cursor(void)
-{
-    int r = cursor / columns();
-    if (cursor < 0) return;
-    if (r < bar.pos) scroll_to(&bar, r);
-    if (r >= bar.pos + bar.page) scroll_to(&bar, r - bar.page + 1);
 }
 
 static void menu(const XEvent *e)

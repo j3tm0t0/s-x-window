@@ -4978,6 +4978,7 @@ time.sleep(100)
             os.chmod(at + "/run", 0o755)
         os.symlink(shared + "/app.py", tmp + "/link.py")
         os.symlink(shared + "/gone", tmp + "/dangling")
+        os.mkdir(shared + "/pack")
         open(shared + "/a b.txt", "w").close()              # 実行しない文書
         os.symlink(tmp + "/app.py", shared + "/middle")     # リンクの途中だけが、書き換えられるところにある
         os.symlink(shared + "/middle", tmp + "/twice.py")
@@ -4998,12 +4999,14 @@ time.sleep(100)
                           ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp),
                           ((tmp + "/app.py", "i", "-e", tmp + "/dangling"), tmp),
                           ((tmp + "/twice.py", "j"), tmp), ((tmp + "/app.py", "k", "sh", "gone"), shared),
+                          ((tmp + "/app.py", "n", "python3", "-m", "pack"), shared),
+                          ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
                           ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
                           ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 18, "開かない")
+        wait(lambda: len(client_list(t)) == 20, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
@@ -5651,6 +5654,50 @@ def files_paste(t):
             t.key("Escape")
             t.key("Escape")
             wait(lambda: not app_window(t, "trash"), "閉じない")
+
+
+@test()
+def files_replaced_folder(t):
+    """開いているフォルダが別のものに替わったら (ドライブが外れたときなど)、そこへは移さない。上へ移ると、元のフォルダが見える"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        to, src = tmp + "/many/z", tmp + "/src"
+        os.makedirs(to)
+        os.mkdir(src)
+        for i in range(60):
+            os.mkdir(f"{tmp}/many/a{i:02}")
+        open(src + "/a.txt", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", to)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        win = app_window(t, "files")
+
+        def swap():
+            os.rename(to, tmp + "/gone")
+            os.mkdir(to)
+
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncut\nfile://{src}/a.txt\n".encode())
+        t.key("Control_L", "v")
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        swap()
+        dialog_button(t, 1)
+        dialog_button(t, 0)                             # 「できないものがあった」
+        eq((os.listdir(src), os.listdir(to), os.listdir(tmp + "/gone")), (["a.txt"], [], []))
+        time.sleep(1.3)
+        t.key("Control_L", "v")                         # 読み直した後は、いまのフォルダに入れる
+        dialog_button(t, 1)
+        wait(lambda: os.listdir(to) == ["a.txt"], "動かさない")
+        t.settle(0.5)
+        t.key("BackSpace")
+        t.settle(0.4)
+        t.move(0, 0)
+        t.settle(0.1)
+        t.grab()
+        x, y, w, h = t.frame(win)
+
+        def label(a, b):                                # 選んだ名前の左端。13 画素の黒い縦の線
+            return [t.px(x + a, y + b + k) == K for k in range(-1, 14)] == [False] + [True] * 13 + [False]
+        assert any(label(a, b) for a in range(8, w - 40) for b in range(56, h - 20)), "選んだものが見えない"
 
 
 @test()
