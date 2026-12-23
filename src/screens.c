@@ -67,9 +67,12 @@ static int dialog(const char *name, const char *title, const char *what, bool st
             draw(w, what, on, nbuttons, held = down = -1);
         }
         if (act < 0) continue;
-        if (act == 0 && !session_set(start ? always : on, start ? on : at_exit)) {
-            perror("s-x-window: 設定を保存できない");
-            continue;
+        if (act == 0) {
+            session_settings(&always, &at_exit);  /* もう一方のダイアログで変えた設定を戻さないように、読み直す */
+            if (!session_set(start ? always : on, start ? on : at_exit)) {
+                perror("s-x-window: 設定を保存できない");
+                continue;
+            }
         }
         if (act == 2) save_now();
         break;

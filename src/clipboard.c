@@ -103,6 +103,7 @@ static bool check(Window w, bool force)
 {
     static Window owner = 1;
     static long stamp;
+    static bool failed;  /* 前に返事がなかった。戻ったときに読み直す */
     static long long rest;  /* 返事をしない持ち主には、間を空けて尋ねる */
     Window now = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False));
     if (!force && now == owner && now_ms() < rest) return false;
@@ -112,7 +113,7 @@ static bool check(Window w, bool force)
     if (r == FETCH_OK && f.len >= sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
     if (r == FETCH_TIMEOUT) rest = now_ms() + 5000;
-    if (!force && now == owner && at == stamp && (at || now == None)) return false;
+    if (!force && !failed && now == owner && at == stamp && (at || now == None)) return false;
     owner = now;
     stamp = at;
 
@@ -122,26 +123,34 @@ static bool check(Window w, bool force)
     f = (Fetched){0};
     if (now == None) why = "何も入っていない";
     else if (r != FETCH_TIMEOUT)
-        r = app_fetch(w, mode == LIST ? XInternAtom(dpy, "TARGETS", False) : UTF8_STRING, LIMIT, CurrentTime, &f);
-    if (r == FETCH_TIMEOUT) {
+        r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 4096 * sizeof(Atom), CurrentTime, &f)
+                         : app_fetch_text(w, LIMIT, CurrentTime, &f);
+    failed = r == FETCH_TIMEOUT;
+    if (failed) {
         why = "返事がない";
         rest = now_ms() + 5000;
     }
-    if (r == FETCH_BIG) why = "大きすぎて表示できない";
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
         d = f.data;
         n = f.len;
         f.data = NULL;
     } else if (f.data && mode == LIST && f.type == XA_ATOM) {
         FILE *m = open_memstream(&d, &n);
-        for (size_t i = 0; m && i < f.len / sizeof(Atom); i++) {
+        for (size_t i = 0; m && i < f.len / sizeof(Atom) && r != FETCH_BIG; i++) {
             trap_errors();
             char *name = XGetAtomName(dpy, ((Atom *)f.data)[i]);
             if (!untrap_errors() && name) fprintf(m, "%s\n", name);
             if (name) XFree(name);
+            if (ftell(m) > LIMIT) r = FETCH_BIG;  /* 長い名前が続くと、受け取った大きさよりずっと大きくなる */
         }
         if (m) fclose(m);
+        if (r == FETCH_BIG) {
+            free(d);
+            d = NULL;
+            n = 0;
+        }
     }
+    if (r == FETCH_BIG) why = "大きすぎて表示できない";
     free(f.data);
     if (!force && !d == !data && n == len && (d ? !memcmp(d, data, n) : why == note)) {
         free(d);
@@ -159,7 +168,7 @@ static bool check(Window w, bool force)
 int clipboard_main(void)
 {
     Window w = app_window("clipboard", "クリップボード", cw, ch, APP_NORMAL);
-    app_resizable(w, 210, 110);
+    app_resizable(w, 250, 110);
     XMapWindow(dpy, w);
     layout();
     long long next = 0;  /* 次に中身を調べる時刻 */

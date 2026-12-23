@@ -356,10 +356,10 @@ void desktop_window_menu(Client *c, int rx, int ry, bool keys)
     else menu_open(&menu_window, rx, ry);
 }
 
-void spawn(const char *cmd)
+pid_t spawn(const char *cmd)
 {
     pid_t p = fork();
-    if (p) return;
+    if (p) return p;
     sigset_t none;
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, NULL);

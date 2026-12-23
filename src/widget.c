@@ -125,7 +125,7 @@ void scroll_to(Scroll *s, int pos)
 
 static void step(Scroll *s)
 {
-    int page = s->page > 1 ? s->page - 1 : 1;
+    int page = s->page > 1 ? s->page : 1;
     switch (s->held) {
     case SCROLL_UP: scroll_to(s, s->pos - 1); break;
     case SCROLL_DOWN: scroll_to(s, s->pos + 1); break;
