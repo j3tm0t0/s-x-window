@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
+import atexit
 import fcntl
 import os
 import pty
+import pwd
 import select
 import shlex
 import shutil
@@ -22,6 +24,10 @@ WM = os.path.abspath(sys.argv[1])
 K, D, L, W, G = (3, 3, 3), (0x75, 0x7C, 0x7C), (0xAA, 0xB9, 0xB9), (0xDE, 0xEE, 0xEE), (3, 0xEE, 3)
 NAMES = {K: "K", D: "D", L: "L", W: "W", G: "G"}
 
+
+# /tmp にあるアプリは、画面の登録に書かれない。ほかの利用者が書き換えられないところに置く
+tempfile.tempdir = tempfile.mkdtemp(prefix=".sxw-test-", dir=pwd.getpwuid(os.getuid()).pw_dir)
+atexit.register(shutil.rmtree, tempfile.tempdir, True)
 
 ORIGINAL_CONF = os.path.join(tempfile.mkdtemp(), "config")
 with open(ORIGINAL_CONF, "w") as f:
@@ -4804,10 +4810,14 @@ def session_real_command(t):
         with open(tmp + "/s-x-window/screen", "w") as f:    # 開かないままのアプリ
             f.write("1 2 30 40 0 7\tgone\tGone\ttrue\n5 6 30 40 0 -7\tother\tGone\ttrue\n1 2 30 40 0 7\tgone\tGone\t\n")
         state_home(t, tmp)
-        win = t.window(100, 60, "forged")
-        win.set_wm_class("forged", "Forged")
-        win.change_property(t.d.intern_atom("WM_COMMAND"), Xatom.STRING, 8, b"evil\0")
-        win.change_property(t.d.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [t.wm.pid])
+        code = ("import sys, time; from Xlib import X, Xatom, display; d = display.Display(); "
+                "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); w.set_wm_class('forged', 'Forged'); "
+                "w.change_property(d.intern_atom('WM_COMMAND'), Xatom.STRING, 8, b'evil\\0'); "
+                "w.change_property(d.intern_atom('_NET_WM_PID'), Xatom.CARDINAL, 32, [int(sys.argv[1])]); "
+                "w.map(); d.sync(); time.sleep(100)")
+        args = ["python3", "-c", code, str(t.wm.pid)]
+        t.procs.append(subprocess.Popen(args, env=t.env()))
+        wait(lambda: len(client_list(t)) == 1, "開かない")
         far = t.window(100, 60, "far")
         far.set_wm_class("far", "Far")
         far.change_property(t.d.intern_atom("WM_CLIENT_MACHINE"), Xatom.STRING, 8, b"another-host")    # ssh -X で開いたもの
@@ -4818,8 +4828,7 @@ def session_real_command(t):
         a, b, c = (int(r[0].split()[5]) for r in gone)
         assert a == c and a < 0 and b < 0 and a != b, (a, b, c)
         eq(forged[1:3], ["forged", "Forged"])
-        with open("/proc/self/cmdline") as f:
-            eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", shutil.which("python3"), *f.read().split("\0")[1:-1]])
+        eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", shutil.which("python3"), *args[1:]])
 
 
 @test()
@@ -5310,6 +5319,44 @@ time.sleep(100)
 
 
 @test()
+def session_shared_place(t):
+    """ほかの利用者が書き換えられるところにあるものを実行するアプリは、登録しない"""
+    code = """import sys, time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class(sys.argv[1], "A")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    python = shutil.which("python3")
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/tmp") as shared:
+        os.mkdir(tmp + "/s-x-window")
+        state_home(t, tmp)
+        for at in (tmp, shared):
+            with open(at + "/app.py", "w") as f:
+                f.write(code)
+            with open(at + "/run", "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(at + "/run", 0o755)
+        os.symlink(shared + "/app.py", tmp + "/link.py")
+        os.mkdir(tmp + "/open")
+        shutil.copy(tmp + "/app.py", tmp + "/open")
+        os.chmod(tmp + "/open", 0o777)
+        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
+                          ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
+                          ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
+                          ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
+            t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
+        wait(lambda: len(client_list(t)) == 8, "開かない")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        stop_wm(t)
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2"])
+
+
+@test()
 def session_closed_while_opening(t):
     """ウィンドウの 1 つだけを開いて終わったアプリは、残りを待っている間に登録しても、登録に残らない"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -5597,8 +5644,10 @@ def session_always(t):
         app_window(t, "calc").kill_client()             # アプリが先に終わっていく
         t.d.sync()
         t.settle(2.5)
-        stop_wm(t)
         eq(len(saved_screen(tmp)), 1)
+        t.press_menu(22, 15, LOGO["シェル情報"])   # 電源が切れずに使い続けたら、また登録する
+        wait(lambda: saved_screen(tmp) == [], "書かない")
+        stop_wm(t)
 
 
 @test()
@@ -6859,6 +6908,9 @@ def screenshot(t):
 
 def main():
     want = sys.argv[2:]
+    here = os.getcwd()
+    os.chdir(tempfile.tempdir)  # 画面の登録は、作業ディレクトリと PWD も調べる
+    os.environ["PWD"] = tempfile.tempdir
     failed = 0
     part, parts = map(int, os.environ.get("SHARD", "0/1").split("/"))  # 分けて並行に実行するとき
     for name, f, s in TESTS[part::parts]:
@@ -6875,7 +6927,7 @@ def main():
             print("FAIL", name)
             traceback.print_exc()
             if t:
-                for f in (lambda: t.save(f"build/fail-{name}.png"), t.close):
+                for f in (lambda: t.save(f"{here}/build/fail-{name}.png"), t.close):
                     try:
                         f()
                     except Exception as e:

@@ -296,7 +296,10 @@ const MenuItem *keys_press(XKeyEvent *e)
     case KEY_DESKTOP_MENU: desktop_menu_keys(2); return NULL;
     case KEY_RAISE_LAST: client_raise_last(); return NULL;
     case KEY_LOWER_FIRST: client_lower_first(); return NULL;
-    case KEY_EXEC: spawn(b->cmd); return NULL;
+    case KEY_EXEC:
+        session_goes_on();
+        spawn(b->cmd);
+        return NULL;
     default: break;
     }
     if (!active) return NULL;
