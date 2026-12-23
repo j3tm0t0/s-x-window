@@ -108,6 +108,14 @@ static double fit(double v)
     return hex ? (double)(uint32_t)(long long)v : v;
 }
 
+/* 表示しているとおりの桁に丸める。0.3 ÷ 0.1 は、中では 2.9999999999999996 になっている */
+static double rounded(double v)
+{
+    char s[40];
+    snprintf(s, sizeof s, "%.*e", DIGITS - 1, v);
+    return atof(s);
+}
+
 static double entered(void)
 {
     if (!*in) return val;
@@ -200,7 +208,8 @@ static void paste(const char *s)
     bool minus = hex && *s == '-';  /* 符号なしの変換は、負の数を大きな数にしてしまう */
     s += minus;
     double v = hex ? (double)strtoull(s, &end, 16) : strtod(s, &end);
-    if (end == s || !isfinite(v)) return;  /* inf や nan で始まる文も、数として読まれる */
+    if (end == s || !isfinite(v)) return;  /* inf や nan も、数として読まれる */
+    if (end[strspn(end, " \t\r\n")]) return;  /* 1,234 のように、読めない文字が続くものは貼らない */
     *in = 0;
     neg = false;
     val = fit(minus ? -v : v);
@@ -228,14 +237,14 @@ static bool press(char k)
         if (error) return true;
         take();
         hex = !hex;
-        val = fit(val);
-        if (op) acc = fit(acc);
+        val = fit(rounded(val));
+        if (op) acc = fit(rounded(acc));
         return true;
     }
     if (error) return true;
     switch (k) {
     case K_SIGN:
-        if (*in && !hex) neg = !neg;
+        if (*in && !hex) neg = !neg && atof(in) != 0;
         else {
             take();
             val = hex ? (double)-(uint32_t)val : fit(-val);
@@ -373,12 +382,6 @@ int calc_main(void)
             held = down = NULL;
             draw(w, NULL);
         }
-        if (e.type == SelectionNotify) {
-            char *s = app_pasted(&e);
-            if (s) paste(s);
-            free(s);
-            draw(w, down);
-        }
         if (!act) continue;
         if (act == K_COPY) {
             char s[64];
@@ -386,8 +389,11 @@ int calc_main(void)
             size_t n = strlen(s);
             if (n && s[n - 1] == '.') s[n - 1] = 0;
             if (!error) app_copy(w, s, app_time(&e));
-        } else if (act == K_PASTE) app_paste(w, app_time(&e));
-        else if (!press(act)) break;
+        } else if (act == K_PASTE) {
+            char *s = app_paste(w, app_time(&e));
+            if (s) paste(s);
+            free(s);
+        } else if (!press(act)) break;
         draw(w, down);
     }
     XCloseDisplay(dpy);

@@ -98,44 +98,62 @@ static void draw(Window w)
     canvas_free(&v);
 }
 
-/* 届いたものを d と n に入れる。文字列でなければ、why に理由を入れる */
-static void receive(const XEvent *e, char **d, size_t *n, const char **why)
+/* 中身を調べ、変わっていれば読み直す。読み直したら true */
+static bool check(Window w, bool force)
 {
-    *d = NULL;
-    *n = 0;
-    *why = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == None ? "何も入っていない" : "文字列ではない";
-    if (e->xselection.property == None) return;
-    Atom type;
-    int fmt;
-    unsigned long count, rest;
-    unsigned char *p = NULL;
-    if (XGetWindowProperty(dpy, e->xselection.requestor, e->xselection.property, 0, LIMIT / 4, True, AnyPropertyType, &type,
-                           &fmt, &count, &rest, &p) != Success || !p)
-        return;
-    if (rest || type == XInternAtom(dpy, "INCR", False)) *why = "大きすぎて表示できない";
-    else if (fmt == 8 && type == UTF8_STRING && e->xselection.target == UTF8_STRING) {
-        if ((*d = malloc(count + 1))) {
-            memcpy(*d, p, *n = count);
-            (*d)[count] = 0;
-        }
-    } else if (fmt == 32 && type == XA_ATOM) {
-        size_t size = 0;
-        FILE *f = open_memstream(d, &size);
-        for (unsigned long i = 0; f && i < count; i++) {
+    static Window owner = 1;
+    static long stamp;
+    static long long rest;  /* 返事をしない持ち主には、間を空けて尋ねる */
+    Window now = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False));
+    if (!force && now == owner && app_now() < rest) return false;
+    long at = 0;
+    Fetched f = {0};
+    FetchStatus r = now == None ? FETCH_REFUSED : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
+    if (r == FETCH_OK && f.len >= sizeof at) memcpy(&at, f.data, sizeof at);
+    free(f.data);
+    if (r == FETCH_TIMEOUT) rest = app_now() + 5000;
+    if (!force && now == owner && at == stamp && (at || now == None)) return false;
+    owner = now;
+    stamp = at;
+
+    char *d = NULL;
+    size_t n = 0;
+    const char *why = "文字列ではない";
+    f = (Fetched){0};
+    if (now == None) why = "何も入っていない";
+    else if (r != FETCH_TIMEOUT)
+        r = app_fetch(w, mode == LIST ? XInternAtom(dpy, "TARGETS", False) : UTF8_STRING, LIMIT, CurrentTime, &f);
+    if (r == FETCH_TIMEOUT) {
+        why = "返事がない";
+        rest = app_now() + 5000;
+    }
+    if (r == FETCH_BIG) why = "大きすぎて表示できない";
+    if (f.data && mode != LIST && f.type == UTF8_STRING) {
+        d = f.data;
+        n = f.len;
+        f.data = NULL;
+    } else if (f.data && mode == LIST && f.type == XA_ATOM) {
+        FILE *m = open_memstream(&d, &n);
+        for (size_t i = 0; m && i < f.len / sizeof(Atom); i++) {
             trap_errors();
-            char *name = XGetAtomName(dpy, ((Atom *)p)[i]);
-            if (!untrap_errors() && name) fprintf(f, "%s\n", name);
+            char *name = XGetAtomName(dpy, ((Atom *)f.data)[i]);
+            if (!untrap_errors() && name) fprintf(m, "%s\n", name);
             if (name) XFree(name);
         }
-        if (f) fclose(f);
-        *n = size;
+        if (m) fclose(m);
     }
-    XFree(p);
-}
-
-static void request(Window w)
-{
-    app_request(w, mode == LIST ? XInternAtom(dpy, "TARGETS", False) : UTF8_STRING, CurrentTime);
+    free(f.data);
+    if (!force && !d == !data && n == len && (d ? !memcmp(d, data, n) : why == note)) {
+        free(d);
+        return false;
+    }
+    free(data);
+    data = d;
+    len = n;
+    note = why;
+    bar.pos = 0;
+    layout();
+    return true;
 }
 
 int clipboard_main(void)
@@ -150,7 +168,7 @@ int clipboard_main(void)
         int wait = scroll_wait(&bar);
         long long rest = next - app_now();
         if (rest <= 0) {  /* 中身が変わったかどうかを、1 秒ごとに調べる */
-            request(w);
+            if (check(w, false)) draw(w);
             next = app_now() + 1000;
             rest = 1000;
         }
@@ -168,22 +186,6 @@ int clipboard_main(void)
             ch = e.xconfigure.height / scale;
             layout();
             draw(w);
-        }
-        if (e.type == SelectionNotify && (e.xselection.target == UTF8_STRING) == (mode != LIST)) {
-            char *d;
-            size_t n;
-            const char *why;
-            receive(&e, &d, &n, &why);
-            if (!d == !data && n == len && (d ? !memcmp(d, data, n) : !strcmp(why, note))) free(d);
-            else {
-                free(data);
-                data = d;
-                len = n;
-                note = why;
-                bar.pos = 0;
-                layout();
-                draw(w);
-            }
         }
         int to = mode;
         if (e.type == KeyPress) {
@@ -206,13 +208,7 @@ int clipboard_main(void)
             bool other = (to == LIST) != (mode == LIST);
             mode = to;
             bar.pos = 0;
-            if (other) {  /* 種類の一覧と中身は別に求める */
-                free(data);
-                data = NULL;
-                len = 0;
-                note = "";
-                request(w);
-            }
+            if (other) check(w, true);  /* 種類の一覧と中身は別に求める */
             layout();
             draw(w);
         }

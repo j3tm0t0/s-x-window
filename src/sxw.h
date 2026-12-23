@@ -273,16 +273,21 @@ int app_main(const char *name);  /* その名前のアプリがなければ -1 *
 Window app_window(const char *name, const char *title, int w, int h, AppFrame frame);
 void app_resizable(Window win, int w, int h);
 void app_shape(Window w, const Rect *r, int n);
-long long app_now(void);
+long long app_now(void);  /* ミリ秒 */
 bool app_event(XEvent *e, int ms);
 bool app_closed(const XEvent *e);
 void app_move(const XButtonEvent *e);
 bool app_in(const Rect *r, int px, int py);  /* px と py は画素、r は論理ドット */
 Time app_time(const XEvent *e);
 void app_copy(Window w, const char *s, Time t);
-void app_request(Window w, Atom target, Time t);
-void app_paste(Window w, Time t);
-char *app_pasted(const XEvent *e);
+typedef enum { FETCH_OK, FETCH_REFUSED, FETCH_TIMEOUT, FETCH_BIG } FetchStatus;
+typedef struct {
+    char *data;            /* 32 ビットのものは long の並び。末尾に 0 を足してある */
+    size_t len;
+    Atom type;
+} Fetched;
+FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f);
+char *app_paste(Window w, Time t);
 bool app_clipboard(const XEvent *e);
 
 /* widget.c */
