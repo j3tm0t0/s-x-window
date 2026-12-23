@@ -185,6 +185,38 @@ static bool packaged(FILE *out, long pid)
     return true;
 }
 
+/* 実行するファイルを path に入れる。name は 1 つ目の引数で、アプリの作業ディレクトリや PATH がこちらと違うと、
+   同じ名前の別のファイルになる。/proc/PID/exe と同じファイルかを確かめる */
+static bool program(long pid, const char *name, const char *cwd, char *path, size_t size)
+{
+    char exe[64];
+    struct stat own, st;
+    snprintf(exe, sizeof exe, "/proc/%ld/exe", pid);
+    const size_t len = strlen(name) + 1;
+    if (stat(exe, &own) || len > size) return false;
+#define SAME(p) (!stat(p, &st) && st.st_dev == own.st_dev && st.st_ino == own.st_ino)
+    if (*name == '/') {
+        memcpy(path, name, len);
+        if (SAME(path)) return true;
+    } else if (strchr(name, '/')) {
+        return snprintf(path, size, "%s/%s", cwd, name) < (int)size && SAME(path);
+    } else if (*name) {
+        const char *dirs = getenv("PATH");
+        for (const char *p = dirs ? dirs : ""; *p; p += *p == ':') {
+            const size_t l = strcspn(p, ":");
+            struct stat first;
+            const bool fits = snprintf(path, size, "%.*s/%s", (int)l, p, name) < (int)size;
+            p += l;
+            if (!l || !fits || access(path, X_OK) || stat(path, &first) || !S_ISREG(first.st_mode)) continue;
+            if (!SAME(path)) break;
+            memcpy(path, name, len);  /* PATH のとおりに探せば、同じものになる */
+            return true;
+        }
+    }
+    return link_of(pid, "exe", path, size) && !strchr(path, '\n') && SAME(path);
+#undef SAME
+}
+
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
 static bool command_of(FILE *out, long pid, bool *each)
 {
@@ -202,15 +234,13 @@ static bool command_of(FILE *out, long pid, bool *each)
     /* 引数に相対パスがあってもよいように、同じディレクトリで実行する。分からないか、なくなっていれば、別のファイルを
        使わないように、実行しない */
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
-    /* ./app のように書いて起動したアプリが、後でディレクトリを変えていると、同じ名前の別のファイルになる */
-    const bool relative = *arg != '/' && strchr(arg, '/');
-    char path[sizeof cwd + 256], exe[64];
-    struct stat a_st, b_st;
-    if (relative) {
-        snprintf(exe, sizeof exe, "/proc/%ld/exe", pid);
-        if (snprintf(path, sizeof path, "%s/%s", cwd, arg) >= (int)sizeof path || stat(path, &a_st) || stat(exe, &b_st) ||
-            a_st.st_dev != b_st.st_dev || a_st.st_ino != b_st.st_ino)
-            return false;
+    char path[4096];
+    if (!program(pid, arg, cwd, path, sizeof path)) return false;
+    /* スクリプトは、2 つ目の引数に入る。相対パスで見つからなければ、後でディレクトリを変えている */
+    const char *script = arg + strlen(arg) + 1;
+    if (script < arg + n && *script != '/' && *script != '-' && strchr(script, '/') && !strstr(script, "://")) {
+        char at[sizeof cwd + 1024];
+        if (snprintf(at, sizeof at, "%s/%s", cwd, script) >= (int)sizeof at || access(at, F_OK)) return false;
     }
     fputs("cd ", out);
     quote(out, cwd);
@@ -225,7 +255,7 @@ static bool command_of(FILE *out, long pid, bool *each)
             continue;
         }
         fputc(' ', out);
-        quote(out, relative && a == arg ? path : a);
+        quote(out, a == arg ? path : a);
     }
     return true;
 }
@@ -334,6 +364,29 @@ static bool from_startup(Window w)
     return false;
 }
 
+/* D-Bus から起動されるアプリは、startup のプロセスとは別のプロセスがウィンドウを開く。cmd のプログラムが、
+   startup のどれかに書いてあれば true */
+static bool named_in_startup(const char *cmd)
+{
+    const char *p = strstr(cmd, "exec ");
+    char word[256];
+    if (!p) return false;
+    p += 5;
+    if (!strncmp(p, "'/usr/bin/python", 16) && strchr(p, ' ')) p = strchr(p, ' ') + 1;
+    p += strspn(p, "'");
+    size_t l = strcspn(p, "' ");
+    for (const char *q = p; q < p + l; q++)
+        if (*q == '/') l -= q + 1 - p, p = q + 1, q = p - 1;
+    if (!l || l >= sizeof word) return false;
+    memcpy(word, p, l);
+    word[l] = 0;
+    for (int i = 0; i < conf.startup.n; i++)
+        for (const char *s = conf.startup.item[i].cmd, *at; (at = strstr(s, word)); s = at + 1)
+            if ((at == conf.startup.item[i].cmd || strchr(" \t/'\";&|(", at[-1])) && (!at[l] || strchr(" \t'\";&|)", at[l])))
+                return true;
+    return false;
+}
+
 /* 1 つのウィンドウを 1 行で書く。x y 幅 高さ 最大化 プロセスの番号、名前、クラス、コマンド */
 static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 {
@@ -350,6 +403,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
+    if (ok && !group && *cmd && named_in_startup(cmd)) ok = false;
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);

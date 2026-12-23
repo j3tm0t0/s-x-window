@@ -4576,6 +4576,18 @@ time.sleep(100)
         stop_wm(t)
         rows = saved_screen(tmp)
         eq([(r[1], shlex.split(r[3])[5]) for r in rows], [("stayed", tmp + "/./python")])
+        for p in t.procs:
+            p.kill()
+        t.settle(0.3)
+        os.remove(tmp + "/s-x-window/screen")
+        t.start_wm()                                    # PATH の違うところで実行したアプリは、実際のファイルで登録する
+        os.rename(tmp + "/python", tmp + "/xclock")
+        t.procs.append(subprocess.Popen(["xclock", tmp + "/app.py", "path"], cwd="/",
+                                        env=dict(t.env(), PYTHONHOME=sys.base_prefix, PATH=tmp + ":/usr/bin:/bin"),
+                                        executable=tmp + "/xclock"))
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        stop_wm(t)
+        eq([(r[1], shlex.split(r[3])[5]) for r in saved_screen(tmp)], [("path", tmp + "/xclock")])
 
 
 @test()
@@ -4629,6 +4641,24 @@ time.sleep(100 if count else 0)
         wait(lambda: len(client_list(t)) == 2, "開かない")
         t.settle(0.5)
         eq({t.frame(w)[:2] for w in client_windows(t)}, at)
+        stop_wm(t)
+        t.wm_args = ["-config", tmp + "/config"]        # startup に書いてあれば登録しない
+        with open(tmp + "/config", "w") as f:
+            f.write(f"startup true {tmp}/svc\n")
+        os.remove(tmp + "/s-x-window/screen")
+        for w in t.root.query_tree().children:
+            try:
+                if w.get_wm_class() == ("svc", "Svc"):
+                    w.kill_client()
+                    t.d.sync()
+            except error.BadWindow:                     # 1 つ目と一緒に消えた
+                pass
+        t.settle(0.3)
+        t.start_wm()
+        t.run(tmp + "/svc", "--gapplication-service")
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq(saved_screen(tmp), [])
 
 
 @test()
