@@ -4130,40 +4130,6 @@ def chars_app(t):
     wait(lambda: not app_window(t, "chars"), "Esc で閉じない")
 
 
-def own_clipboard(t, data, kind="UTF8_STRING"):
-    """クリップボードに data を置く。別のプロセスで動かす"""
-    code = f"""
-import sys
-from Xlib import X, display, Xatom
-from Xlib.protocol import event
-d = display.Display()
-w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
-a = d.intern_atom
-w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
-d.sync()
-print("ok", flush=True)
-while True:
-    e = d.next_event()
-    if e.type == X.SelectionClear:
-        break
-    if e.type != X.SelectionRequest:
-        continue
-    prop = e.property
-    if e.target == a("TARGETS"):
-        e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r})])
-    elif e.target == a({kind!r}):
-        e.requestor.change_property(prop, a({kind!r}), 8, {data!r})
-    else:
-        prop = X.NONE
-    e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
-                                                 target=e.target, property=prop))
-    d.flush()
-"""
-    p = subprocess.Popen([sys.executable, "-c", code], env=t.env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    t.procs.append(p)
-    eq(p.stdout.readline(), b"ok\n")
-
-
 @test(1, 2)
 def clipboard_app(t):
     s = t.s
