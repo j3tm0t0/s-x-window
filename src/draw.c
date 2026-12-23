@@ -193,6 +193,13 @@ static const struct glyph *glyph(uint32_t u)
     return glyph(0x3013);  /* 〓 */
 }
 
+/* 1 文字進めて、その幅を返す */
+int text_next(const char **s)
+{
+    const struct glyph *g = glyph(next_char(s));
+    return g ? g->w : 0;
+}
+
 int text_width(const char *s)
 {
     int w = 0;

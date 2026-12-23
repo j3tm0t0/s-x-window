@@ -119,6 +119,7 @@ void canvas_free(Canvas *c);
 void fill(Canvas *c, int x0, int y0, int x1, int y1, enum color col);  /* 両端を含む */
 void dot(Canvas *c, int x, int y, enum color col);
 int text_width(const char *utf8);
+int text_next(const char **utf8);
 void text(Canvas *c, int x, int y, int max_w, const char *utf8, enum color col);
 void blit(const Canvas *c, Drawable d, int px, int py, int pad);
 
@@ -270,22 +271,47 @@ void volume_tini(void);
 typedef enum { APP_NORMAL, APP_DIALOG, APP_BARE } AppFrame;  /* ふつうの枠、ダイアログの枠、枠なし */
 int app_main(const char *name);  /* その名前のアプリがなければ -1 */
 Window app_window(const char *name, const char *title, int w, int h, AppFrame frame);
+void app_resizable(Window win, int w, int h);
 void app_shape(Window w, const Rect *r, int n);
 bool app_event(XEvent *e, int ms);
 bool app_closed(const XEvent *e);
 void app_move(const XButtonEvent *e);
 bool app_in(const Rect *r, int px, int py);  /* px と py は画素、r は論理ドット */
-void app_button(Canvas *v, const Rect *r, const char *label, bool down);
-void app_text(Canvas *v, int x, int y, const char *s);
 Time app_time(const XEvent *e);
 void app_copy(Window w, const char *s, Time t);
+void app_request(Window w, Atom target, Time t);
 void app_paste(Window w, Time t);
 char *app_pasted(const XEvent *e);
 bool app_clipboard(const XEvent *e);
 
+/* widget.c */
+typedef struct {
+    Rect r;                /* 幅は 16。右と下に 2 ドットの影が付く */
+    int total, page, pos;  /* 全体の行数、見えている行数、先頭の行 */
+    enum { SCROLL_IDLE, SCROLL_UP, SCROLL_DOWN, SCROLL_PAGE_UP, SCROLL_PAGE_DOWN, SCROLL_DRAG } held;
+    int grab, y;           /* つまみを押した位置 (つまみの上端から)、いまの位置 */
+    int pressed_y;
+    long long next;        /* 押し続けたときに、次に動かす時刻 */
+} Scroll;
+#define SCROLL_W 16
+void scroll_draw(Canvas *v, const Scroll *s);
+void scroll_to(Scroll *s, int pos);
+bool scroll_event(Scroll *s, const XEvent *e);  /* このイベントを使ったら true */
+int scroll_wait(const Scroll *s);
+bool scroll_repeat(Scroll *s);
+void app_button(Canvas *v, const Rect *r, const char *label, bool down);
+void app_switch(Canvas *v, int x, int y, bool on);  /* 32×9 */
+void app_text(Canvas *v, int x, int y, const char *s);
+void app_groove(Canvas *v, int x0, int y0, int x1, int y1);
+const char *app_wrap(const char *s, const char *end, int w);
+void app_line(Canvas *v, int x, int y, const char *s, const char *end, enum color c);
+int app_key(const XEvent *e, char *s, int n, KeySym *k);
+
 /* 付属アプリ */
 int about_main(void);
 int calc_main(void);
+int chars_main(void);
+int clipboard_main(void);
 int clock_main(void);
 int meminfo_main(void);
 

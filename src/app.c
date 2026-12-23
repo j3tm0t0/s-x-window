@@ -10,7 +10,8 @@
 int app_main(const char *name)
 {
     static const struct { const char *name; int (*run)(void); } app[] = {
-        {"about", about_main}, {"calc", calc_main}, {"clock", clock_main}, {"meminfo", meminfo_main},
+        {"about", about_main}, {"calc", calc_main}, {"chars", chars_main}, {"clipboard", clipboard_main},
+        {"clock", clock_main}, {"meminfo", meminfo_main},
     };
     for (size_t i = 0; i < sizeof app / sizeof *app; i++)
         if (!strcmp(name, app[i].name)) {
@@ -45,6 +46,16 @@ Window app_window(const char *name, const char *title, int w, int h, AppFrame fr
     XDefineCursor(dpy, win, cursor_arrow);
     XSelectInput(dpy, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | ButtonMotionMask | KeyPressMask);
     return win;
+}
+
+/* 大きさを変えられるようにする。w と h は、いちばん小さい大きさ */
+void app_resizable(Window win, int w, int h)
+{
+    XSizeHints z = {.flags = PMinSize | PResizeInc | PBaseSize, .min_width = w * scale, .min_height = h * scale,
+                    .width_inc = scale, .height_inc = scale};
+    XSetWMNormalHints(dpy, win, &z);
+    XSelectInput(dpy, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | ButtonMotionMask | KeyPressMask |
+                           StructureNotifyMask);
 }
 
 /* 四角でないウィンドウの形。r は論理ドット */
@@ -94,25 +105,6 @@ bool app_in(const Rect *r, int px, int py)
     return x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
 }
 
-/* 文字の付いたボタン */
-void app_button(Canvas *v, const Rect *r, const char *label, bool down)
-{
-    int x1 = r->x + r->w - 1, y1 = r->y + r->h - 1;
-    fill(v, r->x, r->y, x1, y1, down ? D : K);
-    fill(v, r->x, r->y, x1 - 1, y1 - 1, down ? K : W);
-    fill(v, r->x + 1, r->y + 1, x1 - 1, y1 - 1, D);
-    int tw = text_width(label);
-    text(v, r->x + (r->w - tw) / 2, r->y + (r->h - 11) / 2, tw, label, W);
-}
-
-/* 右下に明るい影の付いた文字 */
-void app_text(Canvas *v, int x, int y, const char *s)
-{
-    int w = text_width(s);
-    text(v, x + 1, y + 1, w, s, W);
-    text(v, x, y, w, s, K);
-}
-
 /* 操作のイベントの時刻。選択範囲の持ち主になるときと、受け取るときに使う */
 Time app_time(const XEvent *e)
 {
@@ -133,10 +125,16 @@ void app_copy(Window w, const char *s, Time t)
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), w, t);
 }
 
-/* クリップボードの中身を求める。届くと SelectionNotify になるので、app_pasted で受け取る */
+/* クリップボードの中身を target の種類で求める。届くと SelectionNotify になる */
+void app_request(Window w, Atom target, Time t)
+{
+    XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), target, XInternAtom(dpy, "_SXW_PASTE", False), w, t);
+}
+
+/* クリップボードの文字列を求める。届いたら app_pasted で受け取る */
 void app_paste(Window w, Time t)
 {
-    XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), UTF8_STRING, XInternAtom(dpy, "_SXW_PASTE", False), w, t);
+    app_request(w, UTF8_STRING, t);
 }
 
 /* 届いた文字列。使い終わったら free する。文字列でなければ NULL */
