@@ -1455,7 +1455,8 @@ static Rect fill_size(Client *c, Rect home, int *w, int *h)
 static void fill_screen(Client *c, Rect home)
 {
     c->home = home;
-    c->home_name = monitor_name(home);
+    Rect named;  /* ミラー表示では、同じところに 2 つある。前と同じほうの名前を残す */
+    if (!monitor_named(c->home_name, &named) || memcmp(&named, &home, sizeof home)) c->home_name = monitor_name(home);
     if (c->fullscreen) {
         client_place(c, home.x, home.y, home.w, home.h);
         return;

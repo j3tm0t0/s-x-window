@@ -79,7 +79,8 @@ static bool strip(char *s)
     if (p) {
         char *v = p + strlen(nl ? MARK_NL : MARK);
         long dpi = strncmp(v, key, sizeof key - 1) ? 0 : strtol(v + sizeof key - 1, &end, 10);
-        if (dpi <= 0 || dpi % 96 || *end != '\n') return false;  /* 書き換えられていれば、利用者の指定とみなす */
+        const long mine = wrote();
+        if (dpi <= 0 || dpi % 96 || (mine > 0 && dpi != mine) || *end != '\n') return false;  /* 書き換えられていれば、利用者の指定とみなす */
         memmove(p, end + 1, strlen(end));
         if (nl && !*p && p > s) p[-1] = 0;  /* 補った改行も取り除く */
         return true;

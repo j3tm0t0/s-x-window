@@ -3311,6 +3311,13 @@ def dpi_after_merge(t):
     eq(t.wm.wait(10), 0)
     t.settle()
     eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), b"XTerm*foo:\t1\n")
+    t.start_wm()
+    now = bytes(t.root.get_full_property(rm, Xatom.STRING).value)
+    assert b"Xft.dpi:\t192\n" in now, now
+    t.root.change_property(rm, Xatom.STRING, 8, now.replace(b"192", b"288"))    # 利用者が値を変えたら残す
+    t.settle()
+    stop_wm(t)
+    assert b"Xft.dpi:\t288\n" in bytes(t.root.get_full_property(rm, Xatom.STRING).value)
 
 
 @test()
@@ -6336,6 +6343,28 @@ def frame_off_while_maximized(t):
     t.settle()
     g = win.get_geometry()
     eq((g.width, g.height), (400, 300))
+
+
+@test()
+def filled_after_mirror(t):
+    """ミラー表示を経ても、広げたウィンドウは元のモニターに戻る"""
+    def monitors(*places):
+        os.kill(t.wm.pid, signal.SIGSTOP)
+        for m in ("L", "R"):
+            subprocess.run(["xrandr", "--delmonitor", m], env=t.env(), stderr=subprocess.DEVNULL)
+        for name, x, out in zip("LR", places, ("screen", "none")):
+            subprocess.run(["xrandr", "--setmonitor", name, f"384/100x512/130+{x}+0", out], env=t.env(), check=True,
+                           stdout=subprocess.DEVNULL)
+        os.kill(t.wm.pid, signal.SIGCONT)
+        t.settle(0.5)
+    monitors(0, 384)
+    win = t.window(200, 100, "w", pos=(450, 200))
+    change_state(t, win, 1, *MAX)
+    eq(t.frame(win)[0], 384)
+    monitors(0, 0)
+    eq(t.frame(win)[0], 0)
+    monitors(0, 384)
+    eq(t.frame(win)[0], 384)
 
 
 @test()
