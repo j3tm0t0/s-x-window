@@ -7,13 +7,16 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #define SAVE_AFTER 2000    /* 最後に変わってから書くまでのミリ秒 */
@@ -304,6 +307,29 @@ static const char *script_in(const char *arg, const char *end, const char *cwd)
     return found;
 }
 
+/* gid が、自分か root だけのグループか。Ubuntu では利用者ごとにグループがあり、ホームのファイルにそのグループの
+   書き込み権限が付いていることがある */
+static bool private_group(gid_t gid)
+{
+    static gid_t known = -1;
+    static bool alone;
+    if (gid == known) return alone;
+    known = gid;
+    const struct passwd *me = getpwuid(getuid());
+    char name[256] = "";
+    if (me) snprintf(name, sizeof name, "%s", me->pw_name);
+    const struct group *g = getgrgid(gid);
+    /* 利用者の一覧に出ない人がいることもある (SSSD など) ので、自分と同じ名前のグループだけを信用する */
+    alone = g && (!gid || (*name && !strcmp(g->gr_name, name)));
+    for (char **m = g ? g->gr_mem : NULL; m && *m; m++)
+        if (strcmp(*m, name) && strcmp(*m, "root")) alone = false;
+    setpwent();
+    for (const struct passwd *p; alone && (p = getpwent());)
+        if (p->pw_gid == gid && p->pw_uid && p->pw_uid != getuid()) alone = false;
+    endpwent();
+    return alone;
+}
+
 /* path とその上のフォルダを、自分と root のほかは書き換えられないか */
 static bool only_ours(const char *path)
 {
@@ -313,7 +339,8 @@ static bool only_ours(const char *path)
     strcpy(at, path);
     for (;;) {
         if (stat(at, &st) || (st.st_uid && st.st_uid != getuid()) || st.st_mode & S_IWOTH ||
-            (st.st_mode & S_IWGRP && st.st_gid && st.st_gid != getgid()))
+            /* ACL があると、グループの書き込み権限は、ほかの利用者に許したものかもしれない */
+            (st.st_mode & S_IWGRP && (!private_group(st.st_gid) || getxattr(at, "system.posix_acl_access", NULL, 0) > 0)))
             return false;
         char *slash = strrchr(at, '/');
         if (!at[1]) return true;
@@ -338,6 +365,31 @@ static bool runnable(const char *cwd, const char *path, bool script)
     struct stat st;
     return *path && snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < (int)sizeof at &&
            !stat(at, &st) && S_ISREG(st.st_mode) && (script || !access(at, X_OK));
+}
+
+/* 指している先のないシンボリックリンクか */
+static bool dangling(const char *cwd, const char *path)
+{
+    char at[PATH_MAX];
+    struct stat st;
+    return *path && snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < (int)sizeof at &&
+           stat(at, &st) && !lstat(at, &st);
+}
+
+/* path がまだないか、もうないときに、ほかの利用者がそこに作れないか。指している先のないリンクは、どこに作られるか
+   分からないので偽 */
+static bool only_we_can_make(const char *cwd, const char *path)
+{
+    char at[PATH_MAX];
+    struct stat st;
+    /* 長いものは切れるが、調べるのは手前のフォルダなので構わない */
+    if (snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < 0) return false;
+    while (at[1] && stat(at, &st)) {
+        if (!lstat(at, &st)) return false;
+        char *slash = strrchr(at, '/');
+        slash[slash == at] = 0;
+    }
+    return safe_to_run(cwd, at);
 }
 
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
@@ -389,6 +441,8 @@ static bool command_of(FILE *out, long pid, bool *each)
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
         const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
         if (runnable(cwd, v, script) && !safe_to_run(cwd, v)) return false;
+        if (dangling(cwd, v)) return false;
+        if (strchr(v, '/') && !strstr(v, "://") && !found_at(cwd, v) && !only_we_can_make(cwd, v)) return false;
         script |= interpreter(v);
     }
     const char *subj = body, *slash = strrchr(subj, '/');

@@ -4977,19 +4977,30 @@ time.sleep(100)
                 f.write("#!/bin/sh\n")
             os.chmod(at + "/run", 0o755)
         os.symlink(shared + "/app.py", tmp + "/link.py")
+        os.symlink(shared + "/gone", tmp + "/dangling")
         os.mkdir(tmp + "/open")
         shutil.copy(tmp + "/app.py", tmp + "/open")
         os.chmod(tmp + "/open", 0o777)
-        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
+        shutil.copytree(tmp + "/open", tmp + "/team")
+        os.chmod(tmp + "/team", 0o775)
+        shutil.copytree(tmp + "/open", tmp + "/mine")
+        os.chmod(tmp + "/mine", 0o775)
+        if not os.getuid():
+            os.chown(tmp + "/team", 0, 100)             # 利用者のいるグループ (users)
+            subprocess.run(["useradd", "-M", "-g", "100", "sxw-other"], check=False, capture_output=True)
+        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
+                          ((tmp + "/team/app.py", "g" if not os.getuid() else "ok4"), tmp),
+                          ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp),
+                          ((tmp + "/app.py", "i", "-e", tmp + "/dangling"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
                           ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 8, "開かない")
+        wait(lambda: len(client_list(t)) == 12, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3"] + ["ok4"] * bool(os.getuid()))
 
 
 @test()
@@ -5680,6 +5691,14 @@ def files_from_other_drive(t):
         t.key("Escape")
         wait(lambda: not app_window(t, "trash"), "閉じない")
         os.remove(tmp + "/mounts")
+        os.symlink("../nowhere", far + "/broken")       # リンクは、指している先に関係なく、それ自体を移す
+        os.symlink("a.txt", far + "/link")
+        time.sleep(2)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        wait(lambda: not os.listdir(far), "リンクを移さない")
+        t.settle(0.4)
+        eq([os.readlink(f"{trash}/files/{n}") for n in ("broken", "link")], ["../nowhere", "a.txt"])
         with open(far + "/b", "w") as f:
             f.write("b")
         time.sleep(2)
