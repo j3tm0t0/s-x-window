@@ -330,66 +330,76 @@ static bool private_group(gid_t gid)
     return alone;
 }
 
-/* path とその上のフォルダを、自分と root のほかは書き換えられないか */
-static bool only_ours(const char *path)
+/* at を、自分と root のほかは書き換えられないか */
+static bool only_ours(const char *at, const struct stat *st)
 {
-    char at[PATH_MAX];
-    struct stat st;
-    if (*path != '/' || strlen(path) >= sizeof at) return false;
-    strcpy(at, path);
-    for (;;) {
-        if (stat(at, &st) || (st.st_uid && st.st_uid != getuid()) || st.st_mode & S_IWOTH ||
-            /* ACL があると、グループの書き込み権限は、ほかの利用者に許したものかもしれない */
-            (st.st_mode & S_IWGRP && (!private_group(st.st_gid) || getxattr(at, "system.posix_acl_access", NULL, 0) > 0)))
-            return false;
-        char *slash = strrchr(at, '/');
-        if (!at[1]) return true;
-        slash[slash == at] = 0;
-    }
+    if (st->st_uid && st->st_uid != getuid()) return false;
+    if (S_ISLNK(st->st_mode)) return true;  /* リンクは書き換えられない。替えられるかは、フォルダで決まる */
+    /* ACL があると、グループの書き込み権限は、ほかの利用者に許したものかもしれない */
+    return !(st->st_mode & S_IWOTH) &&
+           !(st->st_mode & S_IWGRP && (!private_group(st->st_gid) || getxattr(at, "system.posix_acl_access", NULL, 0) > 0));
 }
 
-/* cwd から見た path を、開き直すときに実行してよいか。/tmp などにあるものは、消えた後でほかの利用者が同じ名前で作れる。
-   シンボリックリンクは、リンクとその先の両方を調べる */
+/* cwd から見た path にあるものを、ほかの利用者が入れ替えられないか。/tmp などにあるものは、消えた後で同じ名前で作れる。
+   上から 1 段ずつたどり、途中のシンボリックリンクと、それが指す先のフォルダもすべて調べる。途中からなくなっていれば、
+   なくなったところにほかの利用者が作れないかを調べる */
 static bool safe_to_run(const char *cwd, const char *path)
 {
-    char at[PATH_MAX], real[PATH_MAX];
-    if (snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) >= (int)sizeof at)
-        return false;
-    return only_ours(at) && realpath(at, real) && only_ours(real);
-}
-
-/* path が、実行できるファイルか。script が真なら、実行ビットのないスクリプトかもしれないので、ふつうのファイルならよい */
-static bool runnable(const char *cwd, const char *path, bool script)
-{
-    char at[PATH_MAX];
+    char at[PATH_MAX] = "/", rest[PATH_MAX], next[PATH_MAX], name[PATH_MAX];
     struct stat st;
-    return *path && snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < (int)sizeof at &&
-           !stat(at, &st) && S_ISREG(st.st_mode) && (script || !access(at, X_OK));
-}
-
-/* 指している先のないシンボリックリンクか */
-static bool dangling(const char *cwd, const char *path)
-{
-    char at[PATH_MAX];
-    struct stat st;
-    return *path && snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < (int)sizeof at &&
-           stat(at, &st) && !lstat(at, &st);
-}
-
-/* path がまだないか、もうないときに、ほかの利用者がそこに作れないか。指している先のないリンクは、どこに作られるか
-   分からないので偽 */
-static bool only_we_can_make(const char *cwd, const char *path)
-{
-    char at[PATH_MAX];
-    struct stat st;
-    /* 長いものは切れるが、調べるのは手前のフォルダなので構わない */
-    if (snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < 0) return false;
-    while (at[1] && stat(at, &st)) {
-        if (!lstat(at, &st)) return false;
-        char *slash = strrchr(at, '/');
-        slash[slash == at] = 0;
+    if (snprintf(rest, sizeof rest, "%s/%s", *path == '/' ? "" : cwd, path) >= (int)sizeof rest) return false;
+    if (stat("/", &st) || !only_ours("/", &st)) return false;
+    for (int links = 0;;) {
+        char *p = rest + strspn(rest, "/");
+        const size_t n = strcspn(p, "/");
+        if (!n) return true;
+        snprintf(name, sizeof name, "%.*s", (int)n, p);
+        memmove(rest, p + n, strlen(p + n) + 1);
+        if (!strcmp(name, ".")) continue;
+        if (!strcmp(name, "..")) {
+            char *slash = strrchr(at, '/');
+            slash[slash == at] = 0;
+            continue;
+        }
+        if (snprintf(next, sizeof next, "%s/%s", at[1] ? at : "", name) >= (int)sizeof next) return false;
+        if (lstat(next, &st)) return errno == ENOENT || errno == ENAMETOOLONG;
+        if (!only_ours(next, &st)) return false;
+        if (!S_ISLNK(st.st_mode)) {
+            strcpy(at, next);
+            continue;
+        }
+        const ssize_t l = ++links > 40 ? -1 : readlink(next, name, sizeof name - 1);
+        if (l <= 0) return false;
+        name[l] = 0;
+        if (snprintf(next, sizeof next, "%s/%s", name, rest) >= (int)sizeof next) return false;
+        strcpy(rest, next);
+        if (*name == '/') strcpy(at, "/");
     }
-    return safe_to_run(cwd, at);
+}
+
+/* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。script は、ここより前にインタープリタがある
+   (xterm -e sh script など)。文書などの、実行しないファイルの場所は問わない */
+static bool safe_argument(const char *cwd, const char *v, bool script)
+{
+    static const char gap[] = " \t'\"`;|&<>()=,";
+    if (strchr(v, '/') && v[strcspn(v, gap)]) {  /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文など */
+        for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
+            char word[PATH_MAX];
+            const int n = snprintf(word, sizeof word, "%.*s", (int)strcspn(p, gap), p);
+            if (strchr(p, '/') && (n >= (int)sizeof word || (strchr(word, '/') && !strstr(word, "://") && !safe_to_run(cwd, word))))
+                return false;
+        }
+    }
+    const char *eq = *v == '-' ? strchr(v, '=') : NULL;
+    if (eq) v = eq + 1;
+    else if (*v == '-') return true;
+    if (!*v || strstr(v, "://")) return true;
+    char at[PATH_MAX];
+    struct stat st;
+    if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
+    const bool there = !stat(at, &st), link = !there && !lstat(at, &st);
+    const bool runs = there ? S_ISREG(st.st_mode) && (script || !access(at, X_OK)) : script || link || strchr(v, '/');
+    return !runs || safe_to_run(cwd, v);
 }
 
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
@@ -435,15 +445,12 @@ static bool command_of(FILE *out, long pid, bool *each)
     }
     if (here && !never_moved(pid, &own)) return false;
     /* プログラム、スクリプト、引数にある実行ファイル (xterm -e ./script など) */
-    if (!safe_to_run(cwd, path) || (runs_script && here && !only_ours(cwd))) return false;
+    if (!safe_to_run(cwd, path) || (runs_script && here && !safe_to_run(cwd, "."))) return false;
     if (body != arg && found_at(cwd, body) && !safe_to_run(cwd, body)) return false;
-    bool script = false;  /* xterm -e sh script など、ここより前にインタープリタがある */
+    bool script = false;
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
-        const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
-        if (runnable(cwd, v, script) && !safe_to_run(cwd, v)) return false;
-        if (dangling(cwd, v)) return false;
-        if (strchr(v, '/') && !strstr(v, "://") && !found_at(cwd, v) && !only_we_can_make(cwd, v)) return false;
-        script |= interpreter(v);
+        if (!safe_argument(cwd, a, script)) return false;
+        script |= interpreter(a);
     }
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;

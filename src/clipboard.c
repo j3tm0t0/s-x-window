@@ -123,7 +123,8 @@ static bool check(Window w, bool force)
     if (now != owner) timeless = false;
     FetchStatus r = now == None || timeless ? FETCH_REFUSED
                     : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
-    if (r == FETCH_TIMEOUT) timeless = true;
+    const bool late = r == FETCH_TIMEOUT;  /* 待ちを重ねないように、中身は次に調べるときに求める */
+    if (late) timeless = true;
     if (r == FETCH_OK && f.type == XA_INTEGER && f.format == 32 && f.len == sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
     if (!force && !failed[k] && now == owner && at == stamp && (at || now == None)) return false;
@@ -137,13 +138,13 @@ static bool check(Window w, bool force)
     f = (Fetched){0};
     if (now == None) why = "何も入っていない";
     else if (now_ms() < big[mode == LIST]) r = FETCH_BIG;
-    else
+    else if (!late)
         r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 65536 * sizeof(Atom), CurrentTime, &f)
                          : app_fetch_text(w, LIMIT, CurrentTime, &f);
     failed[k] = r == FETCH_TIMEOUT;
     if (failed[k]) {
         why = "返事がない";
-        rest[k] = now_ms() + 5000;
+        rest[k] = late ? 0 : now_ms() + 5000;
     }
     if (r == FETCH_BIG && now_ms() >= big[mode == LIST]) big[mode == LIST] = now_ms() + 5000;
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
