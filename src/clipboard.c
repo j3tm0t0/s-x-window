@@ -105,13 +105,13 @@ static bool check(Window w, bool force)
     static long stamp;
     static long long rest;  /* 返事をしない持ち主には、間を空けて尋ねる */
     Window now = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False));
-    if (!force && now == owner && app_now() < rest) return false;
+    if (!force && now == owner && now_ms() < rest) return false;
     long at = 0;
     Fetched f = {0};
     FetchStatus r = now == None ? FETCH_REFUSED : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
     if (r == FETCH_OK && f.len >= sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
-    if (r == FETCH_TIMEOUT) rest = app_now() + 5000;
+    if (r == FETCH_TIMEOUT) rest = now_ms() + 5000;
     if (!force && now == owner && at == stamp && (at || now == None)) return false;
     owner = now;
     stamp = at;
@@ -125,7 +125,7 @@ static bool check(Window w, bool force)
         r = app_fetch(w, mode == LIST ? XInternAtom(dpy, "TARGETS", False) : UTF8_STRING, LIMIT, CurrentTime, &f);
     if (r == FETCH_TIMEOUT) {
         why = "返事がない";
-        rest = app_now() + 5000;
+        rest = now_ms() + 5000;
     }
     if (r == FETCH_BIG) why = "大きすぎて表示できない";
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
@@ -166,10 +166,10 @@ int clipboard_main(void)
     for (;;) {
         XEvent e;
         int wait = scroll_wait(&bar);
-        long long rest = next - app_now();
+        long long rest = next - now_ms();
         if (rest <= 0) {  /* 中身が変わったかどうかを、1 秒ごとに調べる */
             if (check(w, false)) draw(w);
-            next = app_now() + 1000;
+            next = now_ms() + 1000;
             rest = 1000;
         }
         bool got = app_event(&e, wait >= 0 && wait < rest ? wait : rest);

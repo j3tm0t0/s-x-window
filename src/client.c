@@ -369,6 +369,7 @@ void client_place(Client *c, int x, int y, int w, int h)
     XMoveResizeWindow(dpy, c->win, e.l, e.t, w, h);
     frame_shape(c);
     client_send_configure(c);
+    session_changed();
     frame_draw(c);
     drag_refresh(c);
 }
@@ -1084,6 +1085,8 @@ static void manage(Window w, bool existing)
     read_type(c);
     c->type = choose_type(c);
     Extents e = frame_extents(c);
+    Place place;
+    bool back = false;  /* 登録してある位置に戻す */
     int ox = 0, oy = 0;
     if (existing) {
         c->x = a.x + a.border_width - e.l;  /* 中身の位置を変えない */
@@ -1099,6 +1102,13 @@ static void manage(Window w, bool existing)
             apply_gravity(c, a.border_width, &c->x, &c->y);
         } else {
             initial_place(c, false, &c->x, &c->y);
+        }
+        if (!c->unmanaged_type && !c->dialog && !c->transient_for && session_claim(w, &place)) {
+            back = true;
+            c->x = place.r.x;
+            c->y = place.r.y;
+            if (!c->fixed) c->w = place.r.w, c->h = place.r.h;
+            client_constrain(c, 0, &c->w, &c->h);
         }
     }
 
@@ -1129,6 +1139,7 @@ static void manage(Window w, bool existing)
     set_extents(c);
     read_strut(c);
     restore_state(c);
+    if (back && place.maximized) client_set_maximized(c, true);
     ewmh_state(c);
     ewmh_actions(c);
     XMapWindow(dpy, w);

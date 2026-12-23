@@ -150,7 +150,7 @@ bool scroll_event(Scroll *s, const XEvent *e)
         s->held = y < t ? SCROLL_PAGE_UP : y >= t + thumb(s) ? SCROLL_PAGE_DOWN
                   : y < t + thumb(s) / 2 ? SCROLL_UP : SCROLL_DOWN;
         step(s);
-        s->next = app_now() + 400;
+        s->next = now_ms() + 400;
         return true;
     }
     if (s->held == SCROLL_IDLE) return false;
@@ -173,7 +173,7 @@ bool scroll_event(Scroll *s, const XEvent *e)
 int scroll_wait(const Scroll *s)
 {
     if (s->held == SCROLL_IDLE || s->held == SCROLL_DRAG) return -1;
-    long long left = s->next - app_now();
+    long long left = s->next - now_ms();
     return left > 0 ? left : 0;
 }
 
@@ -182,7 +182,7 @@ bool scroll_repeat(Scroll *s)
 {
     if (scroll_wait(s) != 0) return false;
     step(s);
-    s->next = app_now() + 50;
+    s->next = now_ms() + 50;
     return true;
 }
 

@@ -7,12 +7,13 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+#include <unistd.h>
 
 int app_main(const char *name)
 {
     static const struct { const char *name; int (*run)(void); } app[] = {
-        {"about", about_main}, {"calc", calc_main}, {"chars", chars_main}, {"clipboard", clipboard_main},
+        {"about", about_main}, {"startscreen", startscreen_main}, {"screenstate", screenstate_main},
+        {"calc", calc_main}, {"chars", chars_main}, {"clipboard", clipboard_main},
         {"clock", clock_main}, {"meminfo", meminfo_main},
     };
     for (size_t i = 0; i < sizeof app / sizeof *app; i++)
@@ -45,6 +46,9 @@ Window app_window(const char *name, const char *title, int w, int h, AppFrame fr
     XSetWMHints(dpy, win, &wm);
     XClassHint ch = {(char *)name, "S-x-window"};
     XSetClassHint(dpy, win, &ch);
+    long pid = getpid();
+    XChangeProperty(dpy, win, XInternAtom(dpy, "_NET_WM_PID", False), XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&pid, 1);
     XSetWMProtocols(dpy, win, &WM_DELETE_WINDOW, 1);
     XDefineCursor(dpy, win, cursor_arrow);
     XSelectInput(dpy, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | ButtonMotionMask | KeyPressMask |
@@ -69,14 +73,6 @@ void app_shape(Window w, const Rect *r, int n)
     if (n > 8) n = 8;
     for (int i = 0; i < n; i++) x[i] = (XRectangle){r[i].x * scale, r[i].y * scale, r[i].w * scale, r[i].h * scale};
     XShapeCombineRectangles(dpy, w, ShapeBounding, 0, 0, x, n, ShapeSet, Unsorted);
-}
-
-/* 単調に増える時刻 (ミリ秒) */
-long long app_now(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
 /* イベントを 1 つ取る。ms ミリ秒 (負ならいつまでも) 待っても届かなければ false */
@@ -139,12 +135,12 @@ void app_copy(Window w, const char *s, Time t)
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), w, t);
 }
 
-/* type のイベントを、until (app_now の時刻) まで待つ */
+/* type のイベントを、until (now_ms の時刻) まで待つ */
 static bool await(Window w, int type, XEvent *e, long long until)
 {
     for (;;) {
         if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
-        long long left = until - app_now();
+        long long left = until - now_ms();
         if (left <= 0) return false;
         XFlush(dpy);
         struct pollfd p = {.fd = ConnectionNumber(dpy), .events = POLLIN};
@@ -186,14 +182,14 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     while (XCheckTypedWindowEvent(dpy, w, SelectionNotify, &e)) {}  /* 前に間に合わなかった返事 */
     XDeleteProperty(dpy, w, prop);
     XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), target, prop, w, t);
-    if (!await(w, SelectionNotify, &e, app_now() + 1000)) return FETCH_TIMEOUT;
+    if (!await(w, SelectionNotify, &e, now_ms() + 1000)) return FETCH_TIMEOUT;
     if (e.xselection.property == None) return FETCH_REFUSED;
     while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
     long got = receive(w, prop, f);
     if (got >= 0 && f->len <= max) return FETCH_OK;
     if (got == -1) return FETCH_REFUSED;
     FetchStatus r = got >= 0 ? FETCH_BIG : FETCH_TIMEOUT;
-    long long until = app_now() + 1000;
+    long long until = now_ms() + 1000, limit = now_ms() + 5000;  /* 少しずつ送り続けられても、5 秒でやめる */
     while (got < 0 && await(w, PropertyNotify, &e, until)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
         long n = receive(w, prop, f);
@@ -202,7 +198,7 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
             r = n < 0 ? FETCH_REFUSED : FETCH_BIG;
             break;
         }
-        until = app_now() + 1000;
+        until = now_ms() + 1000 < limit ? now_ms() + 1000 : limit;
     }
     free(f->data);
     f->data = NULL;
@@ -216,7 +212,9 @@ char *app_paste(Window w, Time t)
     Fetched f;
     /* 自分に求めると、答えられずに待つ */
     if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == w) return strdup(copied);
-    if (app_fetch(w, UTF8_STRING, PASTE_MAX, t, &f) == FETCH_OK && f.type == UTF8_STRING) return f.data;
+    if (app_fetch(w, UTF8_STRING, PASTE_MAX, t, &f) == FETCH_OK && f.type == UTF8_STRING &&
+        !memchr(f.data, 0, f.len))  /* 途中に 0 があると、続きを見落とす */
+        return f.data;
     free(f.data);
     return NULL;
 }
@@ -238,7 +236,8 @@ static bool convert(Window w, Atom target, Atom prop)
     return true;
 }
 
-/* 種類とプロパティの組が並んだプロパティを渡される。できなかったものは、プロパティを None にして返す */
+/* 種類とプロパティの組が並んだプロパティを渡される。できなかったものは None にして返す。
+   ICCCM では種類のほうを None にするが、Xt のようにプロパティを見るアプリもあるので、両方とも None にする */
 static bool convert_many(Window w, Atom prop)
 {
     unsigned long n = 0;
@@ -246,7 +245,7 @@ static bool convert_many(Window w, Atom prop)
     long *p = prop != None ? get_prop(w, prop, pair, &n) : NULL;
     if (!p) return false;
     for (unsigned long i = 0; i + 1 < n; i += 2)
-        if (!convert(w, p[i], p[i + 1])) p[i + 1] = None;
+        if (!convert(w, p[i], p[i + 1])) p[i] = p[i + 1] = None;
     XChangeProperty(dpy, w, prop, pair, 32, PropModeReplace, (unsigned char *)p, n);
     XFree(p);
     return true;

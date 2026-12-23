@@ -30,7 +30,7 @@ ATOMS(X)
 static Rect *monitors;
 static int nmonitors, rr_event, shape_event = -1000;
 static Window selection_owner;
-static bool running = true, restarting, fit_scale;  /* fit_scale: 倍率の指定がなく、画面に合わせる */
+static bool running = true, restarting, replaced, fit_scale;  /* fit_scale: 倍率の指定がなく、画面に合わせる */
 
 /* ---- X のエラー ---- */
 
@@ -329,6 +329,10 @@ static void run_item(const MenuItem *it)
     }
     switch (it->act) {
     case ACT_EXEC: spawn(it->cmd); break;
+    case ACT_END:  /* パソコンを再起動するか、電源を切る */
+        session_ending();
+        spawn(it->cmd);
+        break;
     case ACT_ABOUT: {
         char cmd[64];
         snprintf(cmd, sizeof cmd, "exec \"$SXW_SELF\" -scale %d -app about", scale);
@@ -595,7 +599,7 @@ static void handle(XEvent *e)
     case SelectionRequest: on_selection_request(&e->xselectionrequest); break;
     case SelectionClear:
         if (xsettings_lost(e->xselectionclear.window)) break;
-        if (e->xselectionclear.window == selection_owner) running = false;  /* 置き換えられた */
+        if (e->xselectionclear.window == selection_owner) running = false, replaced = true;
         break;
     }
 }
@@ -649,7 +653,8 @@ int main(int argc, char **argv)
     intern_atoms();
     keys_defaults();
     config_load(config);
-    if (!want_scale) want_scale = conf.scale;
+    if (!want_scale && app && getenv("SXW_SCALE")) want_scale = atoi(getenv("SXW_SCALE"));
+    if (want_scale < 1 || want_scale > 8) want_scale = conf.scale;
     fit_scale = !want_scale;
     scale = want_scale ? want_scale : auto_scale();
     if (app) {
@@ -666,6 +671,9 @@ int main(int argc, char **argv)
         if (gone && !gone[10]) *gone = 0;
     } else snprintf(self, sizeof self, "%s", argv[0]);
     setenv("SXW_SELF", self, 1);
+    char num[16];
+    snprintf(num, sizeof num, "%d", scale);
+    setenv("SXW_SCALE", num, 1);  /* 付属アプリが使う */
 
     sigset_t set;
     sigemptyset(&set);
@@ -707,6 +715,7 @@ int main(int argc, char **argv)
     keys_grab();
     xsettings_init();
     manage_existing();
+    if (!getenv("SXW_RESTARTED") && !clients) session_restore();
     if (!getenv("SXW_RESTARTED"))
         for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
     unsetenv("SXW_RESTARTED");
@@ -721,15 +730,17 @@ int main(int argc, char **argv)
             handle(&e);
         }
         if (!running) break;
-        int t = menu_timeout(), h = hold_timeout(), v = volume_timeout();
+        int t = menu_timeout(), h = hold_timeout(), v = volume_timeout(), s = session_timeout();
         if (t < 0 || (h >= 0 && h < t)) t = h;
         if (t < 0 || (v >= 0 && v < t)) t = v;
+        if (t < 0 || (s >= 0 && s < t)) t = s;
         fds[2].fd = power_fd();  /* 負なら poll は見ない */
         if (poll(fds, 3, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
         power_tick();
         menu_tick();
         hold_tick();
         volume_tick();
+        session_tick();
         struct signalfd_siginfo si;
         while (read(sfd, &si, sizeof si) == sizeof si) {
             if (si.ssi_signo == SIGCHLD) {
@@ -743,6 +754,7 @@ int main(int argc, char **argv)
             else running = false;
         }
     }
+    if (!restarting && !replaced) session_exit();
     menu_close();
     drag_cancel();
     volume_tini();

@@ -181,7 +181,7 @@ void client_arrange(void);                /* 重なりをずらして並べ直�
 /* menu.c */
 long long now_ms(void);
 typedef enum {
-    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE,
+    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_END, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE,
     ACT_MAXIMIZE, ACT_CLOSE, ACT_WINDOW,
 } Action;
 typedef struct { char *label; Action act; char *cmd; Window win; } MenuItem;
@@ -267,13 +267,26 @@ void volume_raise_over(Window w);  /* w が開いたとき */
 void volume_expose(Window w);
 void volume_tini(void);
 
+/* session.c */
+#define SESSION_SAVE "_SXW_SAVE_SCREEN"  /* root に送ると、いまの画面を登録する */
+void session_settings(bool *always, bool *at_exit);
+bool session_set(bool always, bool at_exit);
+void session_restore(void);
+void session_save(void);
+void session_changed(void);              /* ウィンドウを開いたり、動かしたりした */
+void session_ending(void);               /* このあと、アプリが順に終わっていく */
+void session_exit(void);
+int session_timeout(void);
+void session_tick(void);
+typedef struct { Rect r; bool maximized; } Place;
+bool session_claim(Window w, Place *p);  /* 開いたウィンドウの、登録してある位置 */
+
 /* app.c */
 typedef enum { APP_NORMAL, APP_DIALOG, APP_BARE } AppFrame;  /* ふつうの枠、ダイアログの枠、枠なし */
 int app_main(const char *name);  /* その名前のアプリがなければ -1 */
 Window app_window(const char *name, const char *title, int w, int h, AppFrame frame);
 void app_resizable(Window win, int w, int h);
 void app_shape(Window w, const Rect *r, int n);
-long long app_now(void);  /* ミリ秒 */
 bool app_event(XEvent *e, int ms);
 bool app_closed(const XEvent *e);
 void app_move(const XButtonEvent *e);
@@ -315,6 +328,8 @@ int app_key(const XEvent *e, char *s, int n, KeySym *k);
 
 /* 付属アプリ */
 int about_main(void);
+int startscreen_main(void);
+int screenstate_main(void);
 int calc_main(void);
 int chars_main(void);
 int clipboard_main(void);

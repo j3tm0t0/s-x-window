@@ -49,7 +49,7 @@ def rows(*labels):
     return {name: 16 * i + 10 for i, name in enumerate(labels)}
 
 
-LOGO = rows("シェル情報", "メモリ情報", "クリップボード", "全クローズ", "", "再起動", "終了")
+LOGO = rows("シェル情報", "メモリ情報", "画面状態の記憶", "クリップボード", "全クローズ", "", "再起動", "終了")
 MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "ブラウザ")
 
 class Session:
@@ -71,7 +71,7 @@ class Session:
             self.start_wm()
 
     def env(self):
-        return dict(os.environ, PATH=FAKE_BIN + ":" + os.environ["PATH"], DISPLAY=self.name, LC_ALL="C.UTF-8", HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent")
+        return dict(os.environ, PATH=FAKE_BIN + ":" + os.environ["PATH"], DISPLAY=self.name, LC_ALL="C.UTF-8", HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent", XDG_STATE_HOME="/nonexistent")
 
     def start_wm(self, *extra):
         self.log = tempfile.TemporaryFile("w+")
@@ -2746,9 +2746,9 @@ def menu_looks(t):
     t.grab()
     px = lambda i, j: t.px(x + i * s, y + j * s)
     eq([px(i, 1) for i in range(1, 152)], [W] * 151)
-    eq([px(1, j) for j in range(1, 114)], [W] * 113)
-    eq([px(i, 114) for i in range(1, 153)], [K] * 152)
-    eq([px(152, j) for j in range(2, 115)], [K] * 113)
+    eq([px(1, j) for j in range(1, 130)], [W] * 129)
+    eq([px(i, 130) for i in range(1, 153)], [K] * 152)
+    eq([px(152, j) for j in range(2, 131)], [K] * 129)
     eq({px(i, 18) for i in range(2, 13)}, {D})
     eq({px(i, 33) for i in range(80, 152)}, {D})
     eq({px(i, 34) for i in range(2, 152)}, {L})
@@ -2981,7 +2981,7 @@ def long_press(t):
     s = t.s
     win = t.window(200 * s, 100 * s, "w", pos=(200 * s, 100 * s), delete=True)
     n = len(t.root.query_tree().children)
-    for x, y, rows in ((300, 110, 2), (700, 400, 1), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
+    for x, y, rows in ((300, 110, 2), (700, 400, 2), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
         t.move(x * s, y * s)
         t.press()
         t.move((x + 1) * s, y * s)                      # 指は少し揺れる
@@ -4053,6 +4053,11 @@ def calc_app(t):
     t.key("Control_L", "v")
     eq(calc("+1="), "8")
     t.key("Escape")
+    own_clipboard(t, b"12\0abc")
+    t.key("7")
+    t.key("Control_L", "v")
+    eq(calc("+1="), "8")
+    t.key("Escape")
     own_clipboard(t, b"information")                    # 数でない文は貼らない
     t.key("7")
     t.key("Control_L", "v")
@@ -4066,7 +4071,7 @@ def calc_app(t):
     wait(lambda: req.get_full_property(atom("A1"), X.AnyPropertyType), "MULTIPLE に応えない")
     t.settle(0.1)
     eq(bytes(req.get_full_property(atom("A1"), X.AnyPropertyType).value), b"8")
-    eq(req.get_full_property(atom("PAIRS"), X.AnyPropertyType).value[3], X.NONE)
+    eq(list(req.get_full_property(atom("PAIRS"), X.AnyPropertyType).value)[2:], [X.NONE, X.NONE])
     for kx, ky in ((66, 71), (126, 111), (66, 71), (106, 51), (126, 131)):     # 7 + 7 ± =
         t.click(x + kx, y + ky)
     eq(calc(""), "0")
@@ -4209,6 +4214,164 @@ def clipboard_app(t):
     win.configure(width=10, height=10)                  # 小さくしすぎない
     t.settle(0.4)
     eq(t.frame(win)[2:], (212 * s, (110 + 41) * s))
+
+
+def client_list(t):
+    return root_prop(t, "_NET_CLIENT_LIST") or []
+
+
+def client_windows(t):
+    return [t.d.create_resource_object("window", w) for w in client_list(t)]
+
+
+def state_home(t, tmp):
+    """登録した画面を tmp に置くようにして、WM を起動し直す"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    t.wm_env = dict(t.env(), XDG_STATE_HOME=tmp)
+    t.start_wm()
+
+
+def stop_wm(t):
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+
+
+def saved_screen(tmp):
+    try:
+        with open(tmp + "/s-x-window/screen") as f:
+            return [line.rstrip("\n").split("\t") for line in f]
+    except FileNotFoundError:
+        return None
+
+
+@test(1, 2)
+def start_screen_dialog(t):
+    """スタート画面設定: 寸法、取消、終了時の登録、いまの画面の登録"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        state_home(t, tmp)
+        settings = tmp + "/s-x-window/settings"
+
+        def dialog():
+            t.move(700 * s, 400 * s)
+            t.press(3)
+            t.move(720 * s, (400 + 26) * s)
+            t.settle(0.1)
+            t.release(3)
+            wait(lambda: app_window(t, "startscreen"), "スタート画面設定が開かない")
+            t.settle(0.4)
+            x, y, w, h = t.frame(app_window(t, "startscreen"))
+            eq((w, h), (235 * s, 94 * s))
+            return x + 5 * s, y + 23 * s
+
+        def closed():
+            wait(lambda: not app_window(t, "startscreen"), "閉じない")
+        x, y = dialog()
+        t.move(0, 0)
+        t.check(x, y, [(K, 143, 20, 173, 20), (D, 145, 22, 172, 26), (K, 186, 20, 189, 21), (W, 145, 48, 174, 48),
+                       (K, 146, 65, 175, 65), (W, 16, 48, 114, 48)])
+        t.click(x + 158 * s, y + 24 * s)                # する
+        t.click(x + 200 * s, y + 57 * s)                # 取消
+        closed()
+        assert not os.path.exists(settings), "取消なのに保存した"
+        x, y = dialog()
+        t.click(x + 158 * s, y + 24 * s)
+        t.click(x + 160 * s, y + 57 * s)                # 設定
+        closed()
+        with open(settings) as f:
+            eq(f.read(), "always 0\nat-exit 1\n")
+        open_app(t, "clock")
+        x, y = dialog()
+        t.check(x, y, [(K, 143, 20, 146, 21), (D, 188, 22, 215, 26)])
+        t.click(x + 60 * s, y + 57 * s)                 # 現在の画面を登録。ダイアログ自身は含まない
+        closed()
+        wait(lambda: saved_screen(tmp), "登録しない")
+        eq([r[1:] for r in saved_screen(tmp)], [["clock", "S-x-window", 'exec "$SXW_SELF" -app clock']])
+
+
+@test()
+def session_restore(t):
+    """終了したときの画面を、次に起動したときに開き直す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        open_app(t, "calc")
+        open_app(t, "clipboard")
+        t.run("xterm", "-geometry", "30x5+300+200", "-T", "it's", "-e", "sleep 100")
+        t.run("xclock", "-geometry", "100x100+500+50")
+        wait(lambda: len(client_list(t)) == 4, "開かない")
+        t.settle(0.5)
+        calc, clip = app_window(t, "calc"), app_window(t, "clipboard")
+        change_state(t, clip, 1, *MAX)
+        x, y, _, _ = t.frame(calc)
+        t.drag(x + 4, y + 100, x + 4 + 333, y + 100 + 77)
+        before = {t.frame(w) for w in client_windows(t)}
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq(sorted(r[1] for r in rows), ["calc", "clipboard", "xclock", "xterm"])
+        assert "'it'\\''s'" in [r[3] for r in rows if r[1] == "xterm"][0], rows
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "calc"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 4, "開き直さない")
+        t.settle(0.8)
+        eq({t.frame(w) for w in client_windows(t)}, before)
+        clip = app_window(t, "clipboard")
+        change_state(t, clip, 0, *MAX)
+        eq(t.frame(clip)[2:], (258, 184))
+        for w in client_windows(t):
+            w.kill_client()
+        t.d.sync()
+        wait(lambda: not client_list(t), "閉じない")
+        open_app(t, "calc")                             # 後から開いたものは、ふつうの位置に開く
+        assert t.frame(app_window(t, "calc"))[:2] != (x + 333, y + 77)
+
+
+@test()
+def session_always(t):
+    """常に記憶するときは、変わってから 2 秒後に書く。電源を切る前に登録し、その後は書かない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("always 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # 壊れた行は読み飛ばす
+            f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0\ta\tb\ttouch @/bad\n60 70 145 149 0\tcalc\tS-x-window\t"
+                    'exec "$SXW_SELF" -app calc\n'.replace("@", tmp))
+        state_home(t, tmp)
+        wait(lambda: app_window(t, "calc"), "開かない")
+        t.settle(0.3)
+        eq(t.frame(app_window(t, "calc")), (60, 70, 145, 149))
+        assert not os.path.exists(tmp + "/bad")
+        open_app(t, "clock")
+        wait(lambda: len(saved_screen(tmp)) == 2, "書かない")
+        eq(os.stat(tmp + "/s-x-window/screen").st_mode & 0o777, 0o600)
+        app_window(t, "clock").kill_client()
+        t.d.sync()
+        wait(lambda: len(saved_screen(tmp)) == 1, "書かない")
+        with open(tmp + "/systemctl", "w") as f:
+            f.write(f"#!/bin/sh\necho $* > {tmp}/called\n")
+        os.chmod(tmp + "/systemctl", 0o755)
+        stop_wm(t)
+        t.wm_env["PATH"] = tmp + ":" + t.wm_env["PATH"]
+        app_window(t, "calc").kill_client()
+        t.d.sync()
+        t.start_wm()
+        wait(lambda: app_window(t, "calc"), "開かない")
+        t.settle(0.3)
+        t.press_menu(22, 15, LOGO["終了"])
+        x, y, w, h = menu_rect(t)
+        t.click(x + 30, y + 2 + 16 * 3 + 8)             # 電源を切る
+        wait(lambda: os.path.exists(tmp + "/called"), "systemctl を呼ばない")
+        app_window(t, "calc").kill_client()             # アプリが先に終わっていく
+        t.d.sync()
+        t.settle(2.5)
+        stop_wm(t)
+        eq(len(saved_screen(tmp)), 1)
 
 
 @test()

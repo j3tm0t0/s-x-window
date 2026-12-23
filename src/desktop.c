@@ -192,6 +192,7 @@ static void build_menus(void)
 {
     menu_add(&menu_logo, "シェル情報", ACT_ABOUT, NULL);
     add_own(&menu_logo, "メモリ情報", "meminfo");
+    add_own(&menu_logo, "画面状態の記憶", "screenstate");
     add_own(&menu_logo, "クリップボード", "clipboard");
     menu_add(&menu_logo, "全クローズ", ACT_CLOSE_ALL, NULL);
     menu_add(&menu_logo, "", ACT_SEPARATOR, NULL);
@@ -200,13 +201,14 @@ static void build_menus(void)
 
     menu_add(&menu_quit, "スリープ", ACT_SUSPEND, NULL);
     menu_add(&menu_quit, "ログアウト", ACT_LOGOUT, NULL);
-    menu_add(&menu_quit, "パソコンを再起動", ACT_EXEC, "exec systemctl reboot");
-    menu_add(&menu_quit, "電源を切る", ACT_EXEC, "exec systemctl poweroff");
+    menu_add(&menu_quit, "パソコンを再起動", ACT_END, "exec systemctl reboot");
+    menu_add(&menu_quit, "電源を切る", ACT_END, "exec systemctl poweroff");
 
     if (conf.apps.n) add_config(&menu_machine, &conf.apps);  /* 設定ファイルに項目があれば、それだけを並べる */
     else add_default_apps();
 
     menu_add(&menu_desktop, "デスクトップの整頓", ACT_ARRANGE, NULL);
+    add_own(&menu_desktop, "スタート画面設定", "startscreen");
     add_config(&menu_desktop, &conf.desktop);
 }
 
