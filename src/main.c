@@ -331,7 +331,7 @@ static void run_item(const MenuItem *it)
     case ACT_EXEC: spawn(it->cmd); break;
     case ACT_ABOUT: {
         char cmd[64];
-        snprintf(cmd, sizeof cmd, "exec \"$SXW_SELF\" -scale %d -about", scale);
+        snprintf(cmd, sizeof cmd, "exec \"$SXW_SELF\" -scale %d -app about", scale);
         spawn(cmd);
         break;
     }
@@ -602,13 +602,15 @@ static void handle(XEvent *e)
 
 static void usage(FILE *f)
 {
-    fputs("使い方: s-x-window [-display 名前] [-scale 倍率] [-config ファイル] [-replace] [-version]\n", f);
+    fputs("使い方: s-x-window [-display 名前] [-scale 倍率] [-config ファイル] [-replace] [-version]\n"
+          "        s-x-window [-display 名前] [-scale 倍率] -app 付属アプリの名前\n", f);
 }
 
 int main(int argc, char **argv)
 {
     const char *display = NULL;
-    bool replace = false, about = false;
+    bool replace = false;
+    const char *app = NULL;
     int want_scale = 0;
     const char *config = getenv("SXW_CONFIG");
     setlocale(LC_ALL, "");
@@ -626,7 +628,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-config") && i + 1 < argc) {
             config = argv[++i];
             setenv("SXW_CONFIG", config, 1);
-        } else if (!strcmp(a, "-about")) about = true;  /* メニューの「シェル情報」から使う */
+        } else if (!strcmp(a, "-app") && i + 1 < argc) app = argv[++i];  /* 付属アプリとして動く */
         else if (!strcmp(a, "-version")) return puts("s-x-window " VERSION), 0;
         else if (!strcmp(a, "-help")) return usage(stdout), 0;
         else return usage(stderr), 2;
@@ -649,9 +651,10 @@ int main(int argc, char **argv)
     if (!want_scale) want_scale = conf.scale;
     fit_scale = !want_scale;
     scale = want_scale ? want_scale : auto_scale();
-    if (about) {
-        draw_init();
-        return about_main();
+    if (app) {
+        int r = app_main(app);
+        if (r < 0) fprintf(stderr, "s-x-window: %s という付属アプリはない\n", app);
+        return r < 0 ? 2 : r;
     }
     fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC);
     char self[4096];

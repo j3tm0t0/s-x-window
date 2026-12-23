@@ -157,6 +157,14 @@ static void add_app(const char *label, const char *const *cmds)
     menu_add(&menu_machine, label, ACT_DISABLED, NULL);
 }
 
+/* 付属アプリを項目にする */
+static void add_own(const char *label, const char *name)
+{
+    char cmd[96];
+    snprintf(cmd, sizeof cmd, "exec \"$SXW_SELF\" -scale %d -app %s", scale, name);
+    menu_add(&menu_machine, label, ACT_EXEC, cmd);
+}
+
 #define CMDS(...) (const char *const[]){__VA_ARGS__, NULL}
 
 static void add_default_apps(void)
@@ -169,7 +177,7 @@ static void add_default_apps(void)
     add_app("コンソール", CMDS(ptyxis ? "ptyxis --standalone" : "x-terminal-emulator", "ptyxis --standalone", "gnome-terminal", "xterm"));
     add_app("文字選択", CMDS("gnome-characters", "gucharmap", "kcharselect", "xfd -fn fixed"));
     add_app("電卓", CMDS("gnome-calculator", "galculator", "kcalc", "xcalc"));
-    add_app("時計", CMDS("xclock", "gnome-clocks"));
+    add_own("時計", "clock");
     add_app("コントロールパネル",
             CMDS("XDG_CURRENT_DESKTOP=GNOME gnome-control-center", "xfce4-settings-manager", "lxqt-config"));
     add_app("ブラウザ", CMDS("x-www-browser", "firefox", "chromium", "google-chrome"));  /* SX-Window にはない */

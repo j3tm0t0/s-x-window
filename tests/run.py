@@ -3119,7 +3119,7 @@ def config_errors(t):
         f.write("nothing 1\ncolor red #112233\ncolor black #-1-1-1\nbind Alt+Foo next\nbind Alt+x fly\nscale 9\n"
                 "menu apps\nfont /nonexistent\nbind Alt+x exec\nstartup\nscale 2 3\nbind Alt+F4 none x\n\n")
         f.flush()
-        p = subprocess.run([t.wm_path, "-config", f.name, "-about"], env=dict(t.env(), DISPLAY=":none"),
+        p = subprocess.run([t.wm_path, "-config", f.name, "-app", "about"], env=dict(t.env(), DISPLAY=":none"),
                            capture_output=True, text=True)
         eq(p.returncode, 1)
         t.wm.send_signal(signal.SIGTERM)
@@ -3559,9 +3559,8 @@ def restart_without_binary(t):
 
 @test()
 def launch_app(t):
-    t.press_menu(22, 45, 16 * 4 + 10)                   # 時計 (xclock)
-    wait(lambda: any(c.get_wm_class() and c.get_wm_class()[1] == "XClock"
-                     for f in t.root.query_tree().children for c in f.query_tree().children), "xclock が開かない")
+    t.press_menu(22, 45, 16 * 4 + 10)                   # 時計
+    wait(lambda: app_window(t, "clock"), "時計が開かない")
 
 
 @test()
@@ -3830,6 +3829,71 @@ def about(t):
     t.check(x, y, dialog_rects(235, 157))
     t.click(x + (5 + 200) * s, y + (23 + 116) * s)      # 確認
     wait(lambda: not dialog(), "「確認」で閉じない")
+
+
+def app_window(t, name):
+    """開いている付属アプリのウィンドウ。なければ None"""
+    for f in t.root.query_tree().children:
+        for c in f.query_tree().children:
+            if c.get_wm_class() == (name, "S-x-window"):
+                return c
+    return None
+
+
+def open_app(t, name):
+    t.run(t.wm_path, "-scale", str(t.s), "-app", name)
+    wait(lambda: app_window(t, name), f"{name} が開かない")
+    t.settle(0.3)
+    return app_window(t, name)
+
+
+@test(1, 2)
+def clock_app(t):
+    """時計: 枠の寸法、日付との切り替え、ドラッグでの移動、閉じるボタン"""
+    s = t.s
+    win = open_app(t, "clock")
+    x, y, w, h = t.frame(win)
+    eq((w, h), (124 * s, 21 * s))
+    edge = [(W, 0, 0, 120, 0), (W, 0, 0, 0, 18), (L, 1, 1, 1, 18), (D, 2, 1, 120, 1), (K, 121, 0, 121, 19),
+            (K, 122, 2, 123, 19), (K, 0, 19, 123, 19), (K, 4, 20, 123, 20),
+            (K, 15, 2, 103, 2), (K, 15, 2, 15, 16), (D, 16, 3, 102, 3), (D, 16, 3, 16, 16), (D, 102, 3, 102, 16),
+            (D, 16, 16, 102, 16), (W, 17, 4, 101, 4), (W, 17, 15, 101, 15), (W, 103, 3, 103, 17), (W, 16, 17, 103, 17),
+            (L, 104, 2, 104, 17), (W, 109, 6, 116, 6), (K, 117, 6, 117, 14), (K, 109, 14, 117, 14)]
+    t.check(x, y, edge)
+
+    def face():
+        t.move(0, 0)
+        t.grab()
+        return {(i, j) for j in range(5, 15) for i in range(18, 101) if t.px(x + i * s, y + j * s) == K}
+    clock = face()
+    assert 30 < len(clock) < 300, "時刻が出ない"
+    eq((min(i for i, _ in clock) >= 34, max(i for i, _ in clock) <= 92), (True, True))
+    t.click(x + 8 * s, y + 10 * s)                      # 丸いボタンで日付に替わる
+    t.settle(0.2)
+    date = face()
+    assert min(i for i, _ in date) < 34, "日付に替わらない"
+    t.click(x + 8 * s, y + 10 * s)
+    t.settle(0.2)
+    assert min(i for i, _ in face()) >= 34, "時刻に戻らない"
+    t.move(x + 8 * s, y + 10 * s)                       # ボタンの外で離すと、替わらない
+    t.press()
+    t.move(x + 60 * s, y + 10 * s)
+    t.release()
+    t.settle(0.2)
+    assert min(i for i, _ in face()) >= 34, "ボタンの外で離したのに替わった"
+    t.drag(x + 60 * s, y + 10 * s, x + 160 * s, y + 110 * s)
+    t.settle(0.3)
+    eq(t.frame(win), (x + 100 * s, y + 100 * s, w, h))
+    x, y = x + 100 * s, y + 100 * s
+    t.check(x, y, edge)
+    t.click(x + 112 * s, y + 10 * s)
+    wait(lambda: not app_window(t, "clock"), "閉じるボタンで閉じない")
+
+
+@test()
+def unknown_app(t):
+    p = subprocess.run([t.wm_path, "-app", "none"], env=t.env(), capture_output=True, text=True)
+    eq((p.returncode, "none" in p.stderr), (2, True))
 
 
 @test()
