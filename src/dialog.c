@@ -96,6 +96,7 @@ int app_ask(Window parent, const char *title, const char *msg, Field *f, const c
         canvas_free(&v);
     }
     if (f) app_input(parent);
+    app_hand_over(win, parent);
     XDestroyWindow(dpy, win);
     if (shut) XPutBackEvent(dpy, &later);
     if (resized) {  /* 開いている間に親の大きさが変わった。親の処理に気づかせる */

@@ -306,6 +306,7 @@ void app_move(const XButtonEvent *e);
 bool app_in(const Rect *r, int px, int py);  /* px と py は画素、r は論理ドット */
 Time app_time(const XEvent *e);
 void app_copy(Window w, const char *s, Time t);
+void app_hand_over(Window from, Window to);
 typedef enum { FETCH_OK, FETCH_REFUSED, FETCH_TIMEOUT, FETCH_BIG } FetchStatus;
 typedef struct {
     char *data;            /* 32 ビットのものは long の並び。末尾に 0 を足してある */

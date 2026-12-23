@@ -5064,7 +5064,13 @@ def dialog_button(t, n, title=None):
 
 
 def app_windows(t, name):
-    return [w for w in client_windows(t) if w.get_wm_class()[0] == name]
+    found = []
+    for w in client_windows(t):
+        try:
+            if w.get_wm_class()[0] == name: found.append(w)
+        except (error.BadWindow, TypeError):            # 調べている間に閉じた
+            pass
+    return found
 
 
 @test(1, 2)
@@ -5202,6 +5208,15 @@ def files_operations(t):
             eq(f.read(), "new")
         os.remove(home + "/kept")
         t.key("Return")                                 # 「できないものがあった」
+        os.remove(ran)
+        os.mkdir(tmp + "/data/Trash/files/z")
+        time.sleep(1.5)
+        file_menu(t, item_at(t, trash, 0), 3)           # 確認の間に、フォルダの中に足された
+        wait(lambda: app_window(t, "dialog"), "確認しない")
+        open(tmp + "/data/Trash/files/z/more", "w").close()
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        eq((os.listdir(tmp + "/data/Trash/files/z"), len(os.listdir(tmp + "/data/Trash"))), (["more"], 2))
         time.sleep(1.3)
         file_menu(t, item_at(t, trash, 0), 3)
         dialog_button(t, 1)
@@ -5277,6 +5292,10 @@ def files_paste(t):
         eq(os.listdir(to), ["a.txt"])
         os.remove(to + "/a.txt")
         time.sleep(1.3)
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncut\nfile://{src}/old%00.txt\n".encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 0)                             # %00 で切れた名前のものを動かさない
+        eq((os.listdir(to), os.path.exists(src + "/old")), ([], True))
         with open(src + "/moved", "w") as f:            # ほかのアプリで切り取ったものは、確かめてから動かす
             f.write("m")
         own_clipboard(t, f"x-special/nautilus-clipboard\ncut\nfile://{src}/moved\n".encode())
@@ -5374,6 +5393,13 @@ def files_from_other_drive(t):
             f.write("b")
         time.sleep(2)
         t.key("Control_L", "a")
+        t.key("F2")
+        wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+        t.settle(0.3)
+        t.key("Control_L", "c")                         # 閉じた後も貼り付けられる
+        t.key("Escape")
+        wait(lambda: not app_window(t, "dialog"), "閉じない")
+        eq(clipboard(t), "b")
         t.key("F2")
         wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
         win = app_window(t, "files")

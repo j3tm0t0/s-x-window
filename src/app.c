@@ -133,6 +133,7 @@ Time app_time(const XEvent *e)
 
 static char *copied;  /* クリップボードに置いている文字列 */
 static Time copied_at;
+static Window copied_by;
 
 void app_copy(Window w, const char *s, Time t)
 {
@@ -141,7 +142,16 @@ void app_copy(Window w, const char *s, Time t)
     free(copied);
     copied = p;
     copied_at = t;
+    copied_by = w;
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), w, t);
+}
+
+/* from が閉じるので、クリップボードの持ち主を to に替える */
+void app_hand_over(Window from, Window to)
+{
+    if (!copied || copied_by != from || XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) != from) return;
+    copied_by = to;
+    XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), to, copied_at);
 }
 
 /* type のイベントを、until (now_ms の時刻) まで待つ */
@@ -327,6 +337,7 @@ static bool convert_many(Window w, Atom prop)
 bool app_clipboard(const XEvent *e)
 {
     if (e->type == SelectionClear) {
+        if (e->xselectionclear.window != copied_by) return true;  /* 自分の別のウィンドウに替えた */
         free(copied);
         copied = NULL;
         return true;

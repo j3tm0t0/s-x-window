@@ -486,6 +486,7 @@ typedef struct {
     char *info;      /* 終わったら消す、ごみ箱の記録 */
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
     Id was;          /* 選んだときのもの。確かめないなら 0 */
+    unsigned long long sum;  /* 消すと決めたときの中身 (measure) */
 } Move;
 static Move *todo;
 static int ntodo;
@@ -575,22 +576,55 @@ static void mix(const void *p, size_t n)
     for (const unsigned char *c = p; n--; c++) sum = (sum ^ *c) * 1099511628211ull;
 }
 
-static int visit(const char *path, const struct stat *st, int type, struct FTW *unused)
+static size_t root_length;
+
+static int visit(const char *path, const struct stat *st, int type, struct FTW *at)
 {
-    (void)type, (void)unused;
-    mix(path, strlen(path) + 1);
+    (void)type;
+    mix(path + root_length, strlen(path + root_length) + 1);
     mix(&st->st_ino, sizeof st->st_ino);
     mix(&st->st_size, sizeof st->st_size);
     mix(&st->st_mtim, sizeof st->st_mtim);
-    mix(&st->st_ctim, sizeof st->st_ctim);
+    if (at->level) mix(&st->st_ctim, sizeof st->st_ctim);  /* いちばん上のものは、名前を変えると変わる */
     return 0;
 }
 
 static bool measure(const char *path, unsigned long long *out)
 {
     sum = 14695981039346656037ull;
-    const bool ok = !nftw(path, visit, 32, FTW_PHYS);
+    root_length = strlen(path);
+    const bool ok = !nftw(path, visit, 32, FTW_PHYS | FTW_MOUNT);
     *out = sum;
+    return ok;
+}
+
+/* path の、up だけ上のフォルダに、隠したフォルダを作る。in は、その中に置くものの名前 */
+static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
+{
+    snprintf(dir, n, "%s", path);
+    for (int i = 0; i < up; i++) *strrchr(dir, '/') = 0;
+    if (strlen(dir) + 20 > n) return false;
+    strcat(dir, "/.sxw-XXXXXX");
+    if (!mkdtemp(dir)) return false;
+    strcpy(in, dir);
+    strcat(in, "/x");
+    return true;
+}
+
+/* expected を調べたときから中身が変わっていなければ、消す。調べている間に保存されたものを消さないように、先に隠して、
+   ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す */
+static bool dispose(const char *path, int up, unsigned long long expected, const char *from, const char *to)
+{
+    char dir[8192], in[8192];
+    unsigned long long now;
+    if (mounted_below(path) || !hide_place(path, up, dir, in, sizeof dir)) return false;
+    bool ok = !rename_new(path, in);
+    if (ok && (!measure(in, &now) || now != expected || (to && rename_new(from, to)))) {
+        rename_new(in, path);
+        ok = false;
+    }
+    if (ok) ok = perform('r', in, NULL);
+    rmdir(dir);  /* 戻せなかったときは、中に残っている */
     return ok;
 }
 
@@ -598,19 +632,14 @@ static bool measure(const char *path, unsigned long long *out)
    隠したフォルダに写してから入れる。写している間に元のものが変わっていれば、消さずにやめる */
 static bool move(const Move *m)
 {
-    char stage[8192], in[8200];
-    unsigned long long before, after;
+    char stage[8192], in[8192];
+    unsigned long long before;
     if (!rename_new(m->from, m->to)) return true;
     if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before)) return false;
-    snprintf(stage, sizeof stage, "%s", m->to);
-    for (int i = 0; i < (m->undo ? 2 : 1); i++) *strrchr(stage, '/') = 0;  /* ごみ箱へは、files ではなく Trash の中 */
-    if (strlen(stage) + 16 > sizeof stage) return false;
-    strcat(stage, "/.sxw-XXXXXX");
-    if (!mkdtemp(stage)) return false;
-    snprintf(in, sizeof in, "%s/x", stage);
-    const bool ok = perform('c', m->from, in) && measure(m->from, &after) && before == after && !rename_new(in, m->to);
+    if (!hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage)) return false;  /* ごみ箱へは、files ではなく Trash の中 */
+    const bool ok = perform('c', m->from, in) && dispose(m->from, 1, before, in, m->to);
     perform('r', stage, NULL);
-    return ok && perform('r', m->from, NULL);
+    return ok;
 }
 
 static void forget(void)
@@ -646,7 +675,9 @@ static void start(const char *op, const char *name)
                 continue;
             }
             struct stat sb;
-            const bool ok = *op == 'm' ? move(&todo[i]) : perform(*op, todo[i].from, todo[i].to);
+            const bool ok = *op == 'm' ? move(&todo[i])
+                            : *op == 'r' ? dispose(todo[i].from, 2, todo[i].sum, NULL, NULL)  /* files ではなく Trash の中で消す */
+                            : perform('c', todo[i].from, todo[i].to);
             if (ok && todo[i].info) unlink(todo[i].info);
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) unlink(todo[i].undo);
             bad |= !ok;
@@ -711,17 +742,20 @@ static void put_uri(FILE *f, const char *p)
     }
 }
 
-static void decode(char *s)
+/* 途中に %00 があれば、別の名前になってしまうので false */
+static bool decode(char *s)
 {
     char *d = s;
     for (; *s; s++) {
         unsigned int c;
         if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2]) && sscanf(s + 1, "%2x", &c) == 1) {
+            if (!c) return false;
             *d++ = c;
             s += 2;
         } else *d++ = *s;
     }
     *d = 0;
+    return true;
 }
 
 /* 切り取ったときのファイルの番号。貼り付けるまでに同じ名前の別のものに替わっていれば、動かさない。
@@ -778,7 +812,10 @@ static void paste(Time t)
         if (strncmp(line, "file:///", 8)) continue;
         const unsigned long k = at++;
         char *from = line + 7, to[8192];
-        decode(from);
+        if (!decode(from)) {
+            bad = true;
+            continue;
+        }
         size_t n = strlen(from);
         while (n > 1 && from[n - 1] == '/') from[--n] = 0;
         char *name = strrchr(from, '/');
@@ -806,7 +843,7 @@ static void paste(Time t)
     if (ids) XFree(ids);
     free(s);
     if (ntodo) start(cut ? "mv" : "cp", cut ? "移動" : "コピー");
-    if (bad) tell("ファイル窓", "%sできないものがあった。名前が長すぎるか、自分の中へ入れようとした", cut ? "移動" : "コピー");
+    if (bad) tell("ファイル窓", "%sできないものがあった。名前が正しくないか、自分の中へ入れようとした", cut ? "移動" : "コピー");
 }
 
 /* ---- ごみ箱 ---- */
@@ -887,8 +924,7 @@ static bool origin(const char *name, char *path, size_t n, char *info, size_t ni
     while (f && !ok && fgets(line, sizeof line, f))
         if (!strncmp(line, "Path=/", 6)) {
             line[strcspn(line, "\n")] = 0;
-            decode(line + 5);
-            ok = snprintf(path, n, "%s", line + 5) < (int)n;
+            ok = decode(line + 5) && snprintf(path, n, "%s", line + 5) < (int)n;
         }
     if (f) fclose(f);
     return ok;
@@ -920,7 +956,7 @@ static void erase(bool all)
         if ((!all && !item[i].sel) || !join(p, sizeof p, here, item[i].name)) continue;
         origin(item[i].name, path, sizeof path, info, sizeof info);
         Move *m = plan(p, NULL, *info ? info : NULL);
-        if (m) m->was = item[i].id, n++;
+        if (m) m->was = item[i].id, measure(p, &m->sum), n++;
     }
     if (!n) return;
     snprintf(s, sizeof s, "%d 個を消す。消したものは元に戻せない。", n);
