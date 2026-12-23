@@ -4331,6 +4331,12 @@ def start_screen_dialog(t):
         t.move(0, 0)
         t.check(x, y, [(K, 143, 20, 173, 20), (D, 145, 22, 172, 26), (K, 186, 20, 189, 21), (W, 145, 48, 174, 48),
                        (K, 146, 65, 175, 65), (W, 16, 48, 114, 48)])
+        win = app_window(t, "startscreen")              # ほかのアプリが送ったキーは受け取らない
+        for kind in (event.KeyPress, event.KeyRelease):
+            win.send_event(kind(time=X.CurrentTime, root=t.root, window=win, child=X.NONE, root_x=0, root_y=0, event_x=5,
+                                event_y=5, state=0, same_screen=1, detail=t.d.keysym_to_keycode(XK.XK_Return)))
+        t.settle(0.3)
+        assert app_window(t, "startscreen") and not os.path.exists(settings), "送られたキーで保存した"
         t.click(x + 158 * s, y + 24 * s)                # する
         t.click(x + 200 * s, y + 57 * s)                # 取消
         closed()
