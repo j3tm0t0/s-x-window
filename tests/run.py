@@ -3842,9 +3842,12 @@ def about(t):
 def app_window(t, name):
     """開いている付属アプリのウィンドウ。なければ None"""
     for f in t.root.query_tree().children:
-        for c in f.query_tree().children:
-            if c.get_wm_class() == (name, "S-x-window"):
-                return c
+        try:
+            for c in f.query_tree().children + [f]:     # WM が動いていなければ、枠がない
+                if c.get_wm_class() == (name, "S-x-window"):
+                    return c
+        except (error.BadWindow, error.BadDrawable):    # 調べている間に閉じた
+            pass
     return None
 
 
