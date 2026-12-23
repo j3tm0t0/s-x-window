@@ -130,7 +130,10 @@ static Num fit(Num v)
     if (hex) return (uint32_t)(long long)v;
     char s[64];
     decimal(s, sizeof s, v);
-    return strtof128(s, NULL);
+    v = strtof128(s, NULL);
+    if (fabsf128(v) < (Num)1e14) return v;
+    error = true;  /* 丸めて 15 桁になった */
+    return 0;
 }
 
 static Num entered(void)
