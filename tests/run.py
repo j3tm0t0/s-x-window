@@ -1625,7 +1625,7 @@ def maximized_unframed_refits(t):
     t.settle()
     eq(t.frame(win), (0, 0, 600, 400))
     t.run("xrandr", "--delmonitor", "M").wait()
-    t.run("xrandr", "--setmonitor", "N", "500/150x350/100+0+0", "none").wait()
+    t.run("xrandr", "--setmonitor", "N", "500/150x350/100+0+0", "screen").wait()
     t.settle(0.5)
     eq(t.frame(win), (0, 0, 500, 350))
 
