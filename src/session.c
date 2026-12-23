@@ -6,6 +6,7 @@
 #include <X11/extensions/XRes.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -127,7 +128,7 @@ static size_t arguments(long pid, char *arg, size_t size)
     return n < size - 1 && !memchr(arg, '\n', n) ? n : 0;
 }
 
-/* 引数に相対パスがあってもよいように、同じディレクトリで実行する。なくなっていれば、そのまま実行する */
+/* 引数に相対パスがあってもよいように、同じディレクトリで実行する。なくなっていれば、別のファイルを使わないように、実行しない */
 static void same_directory(FILE *out, long pid)
 {
     char p[64], cwd[4096];
@@ -137,7 +138,7 @@ static void same_directory(FILE *out, long pid)
     cwd[l] = 0;
     fputs("cd ", out);
     quote(out, cwd);
-    fputs(" 2>/dev/null; ", out);
+    fputs(" 2>/dev/null && ", out);
 }
 
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
@@ -246,7 +247,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     free(cmd);
 }
 
-void session_save(void)
+bool session_save(void)
 {
     int n = 0, npids = 0;
     for (Client *c = clients; c; c = c->next) n++;
@@ -272,19 +273,19 @@ void session_save(void)
                     s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, cmd);
         }
     }
-    if (f && !fclose(f) && list && pids && !write_file("screen", data, len)) perror("s-x-window: 画面を登録できない");
+    bool ok = f && !fclose(f) && list && pids && write_file("screen", data, len);
+    if (!ok) perror("s-x-window: 画面を登録できない");
     free(data);
     free(list);
     free(pids);
+    return ok;
 }
 
-/* 「現在の画面を登録」。どのアプリからも送れるので、s-x-window のダイアログが送ったものだけを受け付ける */
-void session_request(Window w)
+/* w のプロセスが、この s-x-window と同じ実行ファイルなら、その番号。違えば 0 */
+static long same_program(Window w)
 {
     char p[64], own[4096], other[4096];
-    trap_errors();
     long pid = pid_of(w);
-    if (untrap_errors()) pid = 0;
     snprintf(p, sizeof p, "/proc/%ld/exe", pid);
     ssize_t n = readlink("/proc/self/exe", own, sizeof own), m = pid ? readlink(p, other, sizeof other) : -1;
     /* 動いている間に更新されると、後ろに " (deleted)" が付く */
@@ -292,12 +293,36 @@ void session_request(Window w)
     const ssize_t l = sizeof gone - 1;
     if (n > l && !memcmp(own + n - l, gone, l)) n -= l;
     if (m > l && !memcmp(other + m - l, gone, l)) m -= l;
-    if (n <= 0 || n != m || memcmp(own, other, n)) return;
-    session_save();
+    return n > 0 && n == m && !memcmp(own, other, n) ? pid : 0;
+}
+
+/* ダイアログから、ウィンドウマネージャに登録を頼む。X のメッセージはよそのアプリも送れるので、同じ利用者の
+   プロセスだけが送れるシグナルを使う。登録できたら true */
+bool session_ask(Window w)
+{
+    char name[16];
+    snprintf(name, sizeof name, "WM_S%d", screen);
+    Window wm = XGetSelectionOwner(dpy, XInternAtom(dpy, name, False));
+    long pid = wm ? same_program(wm) : 0;
+    XEvent e;
+    if (!pid || sigqueue(pid, SESSION_SIGNAL, (union sigval){.sival_int = (int)w})) return false;
+    for (int i = 0; i < 200; i++) {
+        if (XCheckTypedWindowEvent(dpy, w, ClientMessage, &e) &&
+            e.xclient.message_type == XInternAtom(dpy, SESSION_SAVED, False))
+            return e.xclient.data.l[0];
+        usleep(10000);
+    }
+    return false;
+}
+
+/* session_ask を受けて登録し、w に結果を知らせる */
+void session_request(Window w)
+{
     XEvent e = {.xclient = {.type = ClientMessage, .window = w, .format = 32}};
-    e.xclient.message_type = XInternAtom(dpy, SESSION_SAVE, False);
+    e.xclient.message_type = XInternAtom(dpy, SESSION_SAVED, False);
+    e.xclient.data.l[0] = session_save();
     trap_errors();
-    XSendEvent(dpy, w, False, NoEventMask, &e);  /* 登録したことを知らせる */
+    XSendEvent(dpy, w, False, NoEventMask, &e);
     untrap_errors();
 }
 
