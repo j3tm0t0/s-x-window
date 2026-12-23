@@ -119,7 +119,7 @@ static bool check(Window w, bool force)
 
     char *d = NULL;
     size_t n = 0;
-    const char *why = "文字列ではない";
+    const char *why = mode == LIST ? "種類が分からない" : "文字列ではない";
     f = (Fetched){0};
     if (now == None) why = "何も入っていない";
     else if (r != FETCH_TIMEOUT)

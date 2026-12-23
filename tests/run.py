@@ -4922,7 +4922,10 @@ time.sleep(100 if count else 0)
         stop_wm(t)
         t.wm_args = ["-config", tmp + "/config"]        # startup に書いてあれば登録しない
         with open(tmp + "/config", "w") as f:
-            f.write(f"startup true {tmp}/svc\n")
+            f.write(f"startup {tmp}/alias\n")
+        os.symlink(tmp + "/svc2/svc", tmp + "/alias")   # 別名でも見分ける
+        os.mkdir(tmp + "/svc2")
+        shutil.copy("/bin/true", tmp + "/svc2/svc")
         os.remove(tmp + "/s-x-window/screen")
         for w in t.root.query_tree().children:
             try:
