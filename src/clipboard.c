@@ -168,7 +168,7 @@ static bool check(Window w, bool force)
 int clipboard_main(void)
 {
     Window w = app_window("clipboard", "クリップボード", cw, ch, APP_NORMAL);
-    app_resizable(w, 210, 110);
+    app_resizable(w, 250, 110);
     XMapWindow(dpy, w);
     layout();
     long long next = 0;  /* 次に中身を調べる時刻 */

@@ -21,6 +21,8 @@ typedef struct {
     char *name, *class;    /* WM_CLASS */
     char *cmd;
     pid_t pid;             /* cmd を実行したプロセス */
+    int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0 */
+    pid_t owner;           /* 同じ group の 1 つ目を開いたプロセス */
 } Saved;
 
 static Saved *waiting;     /* 開くのを待っているウィンドウ */
@@ -129,6 +131,16 @@ static bool command_of(FILE *out, long pid, bool *each)
         *each = true;
         return true;
     }
+    /* 引数に相対パスがあってもよいように、同じディレクトリで実行する。なくなっていれば、そのまま実行する */
+    char cwd[4096];
+    snprintf(p, sizeof p, "/proc/%ld/cwd", pid);
+    ssize_t l = readlink(p, cwd, sizeof cwd - 1);
+    if (l > 0 && l < (ssize_t)sizeof cwd - 1 && !memchr(cwd, '\n', l)) {
+        cwd[l] = 0;
+        fputs("cd ", out);
+        quote(out, cwd);
+        fputs(" 2>/dev/null; ", out);
+    }
     fputs("exec", out);
     for (char *a = arg; a < arg + n; a += strlen(a) + 1) {
         fputc(' ', out);
@@ -156,11 +168,13 @@ static long pid_of(Window w)
     return pid > 0 && !stat(p, &st) && st.st_uid == getuid() ? pid : 0;
 }
 
-/* ウィンドウを開いたコマンド。同じプロセスの 2 つ目からのウィンドウには書かない。分からなければ false */
-static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, int *npids)
+/* ウィンドウを開いたコマンド。同じプロセスの 2 つ目からのウィンドウには書かない。分からなければ false。
+   group には、同じプロセスのウィンドウに共通の番号を入れる */
+static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, int *npids, int *group)
 {
     long pid = pid_of(w);
     if (!pid) return false;
+    *group = pid;
     for (int i = 0; i < *npids; i++)
         if (pids[i] == pid) return true;
     if (!strcmp(ch->res_class, "S-x-window")) {  /* 付属アプリ。倍率や置き場所が変わっていてもよいように書く */
@@ -169,28 +183,34 @@ static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, i
     } else {
         bool each = false;
         if (!command_of(f, pid, &each)) return false;
-        if (each) return true;  /* ウィンドウごとにコマンドが要る */
+        if (each) {  /* ウィンドウごとにコマンドが要る */
+            *group = 0;
+            return true;
+        }
     }
     pids[(*npids)++] = pid;
     return true;
 }
 
-/* 1 つのウィンドウを 1 行で書く。x y 幅 高さ 最大化、名前、クラス、コマンド */
+/* 1 つのウィンドウを 1 行で書く。x y 幅 高さ 最大化 プロセスの番号、名前、クラス、コマンド */
 static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 {
     if (c->unmanaged_type || c->dialog || c->transient_for) return;
     XClassHint ch = {0};
     char *cmd = NULL;
     size_t n = 0;
+    int group = 0;
     FILE *f = open_memstream(&cmd, &n);
     if (!f) return;
     trap_errors();
     bool ok = XGetClassHint(dpy, c->win, &ch) && ch.res_name && ch.res_class &&
-              !strpbrk(ch.res_name, "\t\n") && !strpbrk(ch.res_class, "\t\n") && write_command(f, c->win, &ch, pids, npids);
+              !strpbrk(ch.res_name, "\t\n") && !strpbrk(ch.res_class, "\t\n") && 
+              write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
-    if (ok) fprintf(out, "%d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, ch.res_name, ch.res_class, cmd);
+    if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
+                    ch.res_class, cmd);
     if (ch.res_name) XFree(ch.res_name);
     if (ch.res_class) XFree(ch.res_class);
     free(cmd);
@@ -212,8 +232,9 @@ void session_save(void)
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
-            fprintf(f, "%d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized, s->name, s->class, s->cmd);
+            /* 1 つ目がもう開いていれば、同じ番号にする。まだなら、いまのプロセスの番号と重ならないように負にする */
+            fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
+                    s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, s->cmd);
         }
     }
     if (f && !fclose(f) && list && pids && !write_file("screen", data, len)) perror("s-x-window: 画面を登録できない");
@@ -279,30 +300,37 @@ void session_exit(void)
 
 /* ---- 開き直す ---- */
 
-/* w にあたる記録の番号。なければ -1。同じ種類のウィンドウが違う順で開いても、取り違えないように、実行した
-   プロセス、コマンド、同じプロセスの 2 つ目からのウィンドウの順に照らし合わせる */
-static int match(Window w)
+/* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
+   1 つ目を開いたのと同じプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
+static bool take(Window w, Place *p)
 {
     XClassHint ch = {0};
     char *cmd = NULL;
     size_t len = 0;
-    int found = -1, best = 0, npids = 0;
+    int found = -1, best = 0, npids = 0, group;
     long pids[1], pid = pid_of(w);
-    pid_t leader = pid ? getsid(pid) : -1;  /* spawn は、コマンドごとにセッションを分ける */
-    if (!XGetClassHint(dpy, w, &ch)) return -1;
+    if (!pid || !XGetClassHint(dpy, w, &ch)) return false;
+    pid_t leader = getsid(pid);  /* spawn は、コマンドごとにセッションを分ける */
     FILE *f = open_memstream(&cmd, &len);
-    bool known = f && ch.res_name && ch.res_class && write_command(f, w, &ch, pids, &npids);
+    bool known = f && ch.res_name && ch.res_class && write_command(f, w, &ch, pids, &npids, &group);
     if (f) fclose(f);
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
-        int fit = s->pid > 0 && s->pid == leader ? 3 : known && cmd && *s->cmd && !strcmp(s->cmd, cmd) ? 2 : !*s->cmd;
+        int fit = s->owner == pid ? 3 : !*s->cmd || s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
+                  : known && cmd && !strcmp(s->cmd, cmd);
         if (fit > best) best = fit, found = i;
+    }
+    if (found >= 0) {
+        *p = waiting[found].place;
+        for (int i = 0; i < nwaiting; i++)
+            if (waiting[i].group && waiting[i].group == waiting[found].group) waiting[i].owner = pid;
+        forget(found);
     }
     free(cmd);
     if (ch.res_name) XFree(ch.res_name);
     if (ch.res_class) XFree(ch.res_class);
-    return found;
+    return found >= 0;
 }
 
 void session_restore(void)
@@ -316,7 +344,8 @@ void session_restore(void)
         Saved s = {0};
         int max = 0, at = 0;
         if (line[n - 1] == '\n') line[n - 1] = 0;
-        if (sscanf(line, "%d %d %d %d %d%n", &s.place.r.x, &s.place.r.y, &s.place.r.w, &s.place.r.h, &max, &at) != 5 ||
+        if (sscanf(line, "%d %d %d %d %d %d%n", &s.place.r.x, &s.place.r.y, &s.place.r.w, &s.place.r.h, &max,
+                   &s.group, &at) != 6 ||
             line[at] != '\t')
             continue;
         s.place.maximized = max;
@@ -336,10 +365,8 @@ void session_restore(void)
     free(line);
     fclose(f);
     /* s-x-window だけが異常終了したときなど、もう開いているものは開かない */
-    for (Client *c = clients; c; c = c->next) {
-        int i = match(c->win);
-        if (i >= 0) forget(i);
-    }
+    Place unused;
+    for (Client *c = clients; c; c = c->next) take(c->win, &unused);
     for (int i = 0; i < nwaiting; i++)
         if (*waiting[i].cmd) waiting[i].pid = spawn(waiting[i].cmd);
     give_up = now_ms() + WAIT_FOR;
@@ -347,10 +374,5 @@ void session_restore(void)
 
 bool session_claim(Window w, Place *p)
 {
-    if (!still_opening()) return false;  /* 後から自分で開いたものまで動かさない */
-    int i = match(w);
-    if (i < 0) return false;
-    *p = waiting[i].place;
-    forget(i);
-    return true;
+    return still_opening() && take(w, p);  /* 後から自分で開いたものまで動かさない */
 }
