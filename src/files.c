@@ -509,8 +509,51 @@ static int rename_new(const char *from, const char *to)
 {
     if (!renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)) return 0;
     if (errno != EINVAL && errno != ENOSYS) return -1;
-    if (exists(to)) return errno = EEXIST, -1;  /* 一度に確かめられないファイルシステム */
-    return rename(from, to);
+    /* exFAT などでは使えない。空のものを先に作って名前を取り、それと置き換える */
+    struct stat st;
+    if (lstat(from, &st)) return -1;
+    const bool dir = S_ISDIR(st.st_mode);
+    int fd = -1;
+    if (dir ? mkdir(to, 0700) : (fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0) return -1;
+    if (fd >= 0) close(fd);
+    if (!rename(from, to)) return 0;
+    const int why = errno;
+    if (dir) rmdir(to);
+    else unlink(to);
+    return errno = why, -1;
+}
+
+/* op は cp、mv、rm。終わるのを待つ */
+static bool perform(char op, const char *from, const char *to)
+{
+    pid_t p = fork();
+    if (!p) {
+        if (op == 'c') execlp("cp", "cp", "-a", "-T", "--update=none-fail", "--", from, to, (char *)NULL);
+        if (op == 'm') execlp("mv", "mv", "-n", "-T", "--", from, to, (char *)NULL);
+        /* 26.04 で /usr/bin にある cp、mv、rm は GNU 版。Rust 版の rm は --one-file-system を扱わない */
+        if (op == 'r') execlp("rm", "rm", "-rf", "--one-file-system", "--", from, (char *)NULL);
+        _exit(127);
+    }
+    int st = 1;
+    while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    struct stat sb;
+    return p > 0 && !st && (op != 'm' || lstat(from, &sb));  /* mv -n は、断っても成功で終わる */
+}
+
+/* 別のドライブからごみ箱へ移す。写している途中のものが、ごみ箱に見えて消されることがないように、別のフォルダに写し
+   終えてから入れる */
+static bool discard(const Move *m)
+{
+    char stage[8192], in[8200];
+    snprintf(stage, sizeof stage, "%s", m->to);
+    for (int i = 0; i < 2; i++) *strrchr(stage, '/') = 0;  /* Trash */
+    if (strlen(stage) + 16 > sizeof stage) return false;
+    strcat(stage, "/.sxw-XXXXXX");
+    if (!mkdtemp(stage)) return false;
+    snprintf(in, sizeof in, "%s/x", stage);
+    const bool ok = perform('c', m->from, in) && still(m->from, &m->was) && !rename_new(in, m->to);
+    perform('r', stage, NULL);
+    return ok && perform('r', m->from, NULL);
 }
 
 static void forget(void)
@@ -545,18 +588,8 @@ static void start(const char *op, const char *name)
                 bad = 1;
                 continue;
             }
-            pid_t p = fork();
-            if (!p) {
-                if (*op == 'c') execlp("cp", "cp", "-a", "-T", "--update=none-fail", "--", todo[i].from, todo[i].to, (char *)NULL);
-                if (*op == 'm') execlp("mv", "mv", "-n", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
-                /* 26.04 で /usr/bin にある cp、mv、rm は GNU 版。Rust 版の rm は --one-file-system を扱わない */
-                if (*op == 'r') execlp("rm", "rm", "-rf", "--one-file-system", "--", todo[i].from, (char *)NULL);
-                _exit(127);
-            }
-            int st = 1;
-            while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) {}
             struct stat sb;
-            bool ok = p > 0 && !st && (*op == 'c' || lstat(todo[i].from, &sb));  /* mv -n は、断っても成功で終わる */
+            const bool ok = todo[i].undo ? discard(&todo[i]) : perform(*op, todo[i].from, todo[i].to);
             if (ok && todo[i].info) unlink(todo[i].info);
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) unlink(todo[i].undo);
             bad |= !ok;
@@ -950,7 +983,7 @@ static void menu(const XEvent *e)
             menu_add(&m, "", ACT_SEPARATOR, NULL);
             continue;
         }
-        bool can = a == OPEN ? n : a == UP ? here[1] : a == RENAME ? n == 1 : a == MKDIR ? !trouble
+        bool can = a == OPEN ? n : a == UP ? here[1] : a == RENAME ? !job && n == 1 : a == MKDIR ? !trouble
                    : a == PASTE ? !job && !trouble : a == EMPTY ? !job && nitem : a == EJECT ? !job && dev
                    : a == CUT || a == COPY ? n : !job && n;
         menu_add(&m, name[a], can ? ACT_WINDOW : ACT_DISABLED, NULL);
@@ -1002,7 +1035,7 @@ static void key(const XEvent *e)
     case XK_End: by = nitem; break;
     case XK_BackSpace: go_up(); break;
     case XK_F2:
-        if (kind == DIR_WINDOW && selected() == 1) name_it(false);
+        if (kind == DIR_WINDOW && !job && selected() == 1) name_it(false);
         break;
     case XK_Delete:
         if (job || !selected()) break;

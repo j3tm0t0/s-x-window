@@ -47,7 +47,8 @@ int app_ask(Window parent, const char *title, const char *msg, Field *f, const c
     XMapWindow(dpy, win);
     if (f) app_input(win);
     int held = -1, down = -1, got = -1;
-    bool resized = false;
+    bool resized = false, shut = false;
+    XEvent later;
     while (got < 0) {
         XEvent e;
         bool draw = false;
@@ -55,6 +56,11 @@ int app_ask(Window parent, const char *title, const char *msg, Field *f, const c
         if (e.xany.window != win) {
             if (e.type == Expose && !e.xexpose.count && redraw) redraw();
             if (e.type == ConfigureNotify) resized = true;
+            if (app_closed(&e)) {  /* 親も閉じる。取り消したことにして、親の処理に渡す */
+                shut = true;
+                later = e;
+                got = nb - 1;
+            }
             continue;
         }
         if (app_closed(&e)) got = nb - 1;
@@ -91,6 +97,7 @@ int app_ask(Window parent, const char *title, const char *msg, Field *f, const c
     }
     if (f) app_input(parent);
     XDestroyWindow(dpy, win);
+    if (shut) XPutBackEvent(dpy, &later);
     if (resized) {  /* 開いている間に親の大きさが変わった。親の処理に気づかせる */
         XEvent again = {.xclient = {.type = ClientMessage, .window = parent, .format = 32,
                                     .message_type = XInternAtom(dpy, "_SXW_RESIZED", False)}};

@@ -5245,6 +5245,38 @@ def files_paste(t):
 
 
 @test()
+def files_from_other_drive(t):
+    """別のドライブからごみ箱へ移す間、写している途中のものは見えない。ダイアログの間に親を閉じる求めも通る"""
+    if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
+        return
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
+        file_home(t, tmp)
+        with open(far + "/a.txt", "w") as f:
+            f.write("a")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        wait(lambda: not os.listdir(far), "移さない")
+        t.settle(0.4)
+        trash = tmp + "/data/Trash"
+        eq((os.listdir(trash + "/files"), os.listdir(trash + "/info"), sorted(os.listdir(trash))),
+           (["a.txt"], ["a.txt.trashinfo"], ["files", "info"]))
+        with open(far + "/b", "w") as f:
+            f.write("b")
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("F2")
+        wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+        win = app_window(t, "files")
+        a = t.d.intern_atom
+        win.send_event(event.ClientMessage(window=win, client_type=a("WM_PROTOCOLS"),
+                                           data=(32, [a("WM_DELETE_WINDOW"), 0, 0, 0, 0])))
+        wait(lambda: not app_windows(t, "files") and not app_window(t, "dialog"), "閉じない")
+
+
+@test()
 def drives_app(t):
     """ドライブトレイ: 差してあるものを並べ、取り出せる"""
     with tempfile.TemporaryDirectory() as tmp:
