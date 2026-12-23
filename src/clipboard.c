@@ -110,7 +110,7 @@ static bool check(Window w, bool force)
     long at = 0;
     Fetched f = {0};
     FetchStatus r = now == None ? FETCH_REFUSED : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
-    if (r == FETCH_OK && f.len >= sizeof at) memcpy(&at, f.data, sizeof at);
+    if (r == FETCH_OK && f.type == XA_INTEGER && f.len == sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
     rest = 0;
     if (!force && !failed && now == owner && at == stamp && (at || now == None)) return false;

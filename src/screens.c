@@ -36,6 +36,9 @@ static int dialog(const char *name, const char *title, const char *what, bool st
         int act = -1;
         if (!app_event(&e, -1)) continue;
         if (app_closed(&e)) break;
+        /* ほかのアプリが送ったキーやクリックでは、設定を変えたり、画面を登録したりしない */
+        if (e.xany.send_event && (e.type == KeyPress || e.type == ButtonPress || e.type == ButtonRelease || e.type == MotionNotify))
+            continue;
         if (e.type == Expose && !e.xexpose.count) draw(w, what, on, nbuttons, down);
         if (e.type == KeyPress) {
             KeySym k = XLookupKeysym(&e.xkey, 0);
