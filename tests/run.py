@@ -3322,10 +3322,17 @@ def dpi_after_merge(t):
     assert b"Xft.dpi:\t192\n" in now, now
     t.root.change_property(rm, Xatom.STRING, 8, now.replace(b"192", b"288"))    # 利用者が値を変えたら残す
     t.settle()
+    now = b"XTerm*foo:\t1\nXft.dpi:\t288\nMyApp.label:\tHello! s-x-window\nMyApp.color:\tblue\n"    # 目印と紛らわしい行
     for _ in range(2):                                  # 次に起動した後も残す
         stop_wm(t)
         eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), b"XTerm*foo:\t1\nXft.dpi:\t288\n")
         t.start_wm()
+    t.root.change_property(rm, Xatom.STRING, 8, now)
+    stop_wm(t)
+    t.start_wm()
+    stop_wm(t)
+    eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), now)
+    t.start_wm()
 
 
 @test()
@@ -3338,6 +3345,14 @@ def unmap_gravity(t):
     x, y, w, h = t.frame(win)
     t.drag(x + w - 8, y + h - 8, x + w + 22, y + h + 12)
     eq((t.frame(win)[2:], win.get_attributes().map_state), ((w + 30, h + 20), X.IsViewable))
+    field = win.create_window(10, 10, 50, 20, 0, X.CopyFromParent)      # 入力欄のフォーカスが枠に移ったままにならない
+    field.map()
+    t.d.sync()
+    field.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    win.configure(width=280, height=150)
+    t.settle()
+    assert t.focus() in (win.id, field.id), t.focus()
     os.kill(t.wm.pid, signal.SIGSTOP)                   # 終わる直前に大きさを変えても消えない
     win.configure(width=300, height=160)
     t.d.sync()

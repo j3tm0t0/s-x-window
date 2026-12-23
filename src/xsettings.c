@@ -71,11 +71,19 @@ static void set_wrote(long dpi)
     else XDeleteProperty(dpy, RootWindow(dpy, 0), wrote_atom());
 }
 
+/* 1 行まるごとの mark。ほかの行の途中にある同じ文字列とは区別する */
+static char *line_at(char *s, const char *mark)
+{
+    char *p = strstr(s, mark);
+    while (p && p > s && p[-1] != '\n') p = strstr(p + 1, mark);
+    return p;
+}
+
 /* 自分で書き足したものを取り除く。中身を変えたら true。ほかのプログラムが後から書き足したものは残す */
 static bool strip(char *s)
 {
     const char key[] = "Xft.dpi:\t";
-    char *nl = strstr(s, MARK_NL), *p = nl ? nl : strstr(s, MARK), *end = NULL;
+    char *nl = line_at(s, MARK_NL), *p = nl ? nl : line_at(s, MARK), *end = NULL;
     const bool marked = p;
     const long mine = wrote();
     if (p) {
@@ -92,8 +100,7 @@ static bool strip(char *s)
     char line[64];
     snprintf(line, sizeof line, "%s%ld\n", key, mine);
     if (mine <= 0) return marked;
-    p = strstr(s, line);
-    while (p && p > s && p[-1] != '\n') p = strstr(p + 1, line);
+    p = line_at(s, line);
     if (!p) return marked;
     memmove(p, p + strlen(line), strlen(p + strlen(line)) + 1);
     return true;

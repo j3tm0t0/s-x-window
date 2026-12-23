@@ -723,6 +723,8 @@ static void settle_focus(bool push)
     /* 持っていたウィンドウが消えると PointerRoot になり、ポインターの下のアプリに入力が届いてしまう */
     bool nowhere = w == None || w == PointerRoot || w == root || w == no_focus;
     Client *holder = nowhere ? NULL : holder_of(w);
+    /* 入力欄が隠れると、サーバーが枠に移すことがある。枠に届いたキーは、どのアプリにも届かない */
+    if (holder && w == holder->frame) nowhere = true, holder = NULL;
     bool bad = nowhere || mute() || (holder && holder != active && modal_for(holder) != holder);
     Client *c = active;
     if (c && (mute() || !accepts_input(c))) {  /* 受け取らないウィンドウでは、元のウィンドウに残す */
