@@ -4991,7 +4991,8 @@ time.sleep(100)
         if not os.getuid():
             os.chown(tmp + "/team", 0, 100)             # 利用者のいるグループ (users)
             subprocess.run(["useradd", "-M", "-g", "100", "sxw-other"], check=False, capture_output=True)
-        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sleep 1 2>/dev/null; cd /tmp"), tmp),
+        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sleep 1 2>/dev/null; cd /usr/bin"), tmp),
+                          ((tmp + "/app.py", "m", "cd " + shared + " && ./run"), tmp),
                           ((tmp + "/app.py", "ok5", "--log=" + shared + "/a b.txt", shared + "/a b.txt"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
                           ((tmp + "/team/app.py", "g" if not os.getuid() else "ok6"), tmp),
                           ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp),
@@ -5002,7 +5003,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
                           ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 17, "開かない")
+        wait(lambda: len(client_list(t)) == 18, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)

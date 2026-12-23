@@ -392,9 +392,9 @@ static bool safe_argument(const char *cwd, const char *v, bool script)
             const int n = strcspn(p, gap);
             if (!memchr(p, '/', n)) continue;
             if (snprintf(at, sizeof at, "%.*s", n, p) >= (int)sizeof at) return false;
-            /* 2>/dev/null や、フォルダの名前は、実行されない */
+            /* 2>/dev/null などのデバイスは、入れ替えられない。フォルダは、cd の後で中のものを実行するかもしれないので調べる */
             if (snprintf(full, sizeof full, "%s%s%s", *at == '/' ? "" : cwd, *at == '/' ? "" : "/", at) < (int)sizeof full &&
-                !stat(full, &st) && !S_ISREG(st.st_mode))
+                !stat(full, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
                 continue;
             if (!safe_to_run(cwd, at)) return false;
         }
