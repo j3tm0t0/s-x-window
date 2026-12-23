@@ -115,7 +115,7 @@ const MenuItem *app_menu(const Menu *m, const XEvent *e)
     while (menu_active()) {
         XEvent v;
         menu_tick();
-        if (!app_event(&v, menu_timeout())) continue;
+        if (!app_event(&v, menu_timeout()) || app_clipboard(&v)) continue;
         switch (v.type) {
         case ButtonPress:
             last_time = v.xbutton.time;

@@ -5052,6 +5052,13 @@ def files_operations(t):
         dialog_button(t, 1)                             # 確認
         eq(tree(), sorted(base + ["d"]))
         file_menu(t, item_at(t, win, 2), 4)             # b c.txt をコピー
+        t.move(*empty)                                  # メニューを開いている間も渡す
+        t.press(3)
+        t.settle(0.3)
+        assert "b%20c.txt" in clipboard(t)
+        t.move(empty[0] - 100, empty[1] - 3)
+        t.release(3)
+        t.settle(0.3)
         eq(clipboard(t), f"x-special/nautilus-clipboard\ncopy\nfile://{home}/b%20c.txt\n")
         file_menu(t, empty, 5)                          # 同じ場所に貼り付けると、別の名前になる
         wait(lambda: os.path.exists(home + "/b c (2).txt"), "コピーしない")
@@ -5209,15 +5216,23 @@ def files_paste(t):
         t.settle(0.5)
         eq(sorted(os.listdir(tmp + "/data/Trash")), ["files", "info"])
         t.key("Escape")
-        os.rename(tmp + "/data/Trash/files", tmp + "/data/Trash/old")
-        os.symlink(src, tmp + "/data/Trash/files")      # ほかの場所へのリンクなら、中を見せない
-        t.settle(0.3)
-        before = sorted(os.listdir(src))
-        trash = open_app(t, "trash")
-        file_menu(t, item_at(t, trash, 0), 3)
-        t.settle(0.3)
-        assert not app_window(t, "dialog"), "リンク先を消そうとした"
-        eq(sorted(os.listdir(src)), before)
+        os.rename(tmp + "/data/Trash", tmp + "/data/old")
+        os.mkdir(src + "/files")
+        open(src + "/files/keep", "w").close()
+        for link, target in (("Trash", src), ("Trash/files", src + "/files")):      # ほかの場所へのリンクなら、中を見せない
+            if link == "Trash/files":
+                os.remove(tmp + "/data/Trash")
+                os.mkdir(tmp + "/data/Trash")
+            os.symlink(target, tmp + "/data/" + link)
+            t.settle(0.3)
+            trash = open_app(t, "trash")
+            file_menu(t, item_at(t, trash, 0), 3)
+            t.settle(0.3)
+            assert not app_window(t, "dialog"), "リンク先を消そうとした"
+            eq(os.listdir(src + "/files"), ["keep"])
+            t.key("Escape")
+            t.key("Escape")
+            wait(lambda: not app_window(t, "trash"), "閉じない")
 
 
 @test()

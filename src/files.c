@@ -204,8 +204,13 @@ static bool trash_dir(char *s, size_t n, const char *sub, bool make)
     if (len < 0 || (size_t)len >= n) return false;
     /* リンクだと、空にするときに、ごみ箱ではないところのものを消してしまう */
     struct stat st;
-    if (!lstat(s, &st) && !S_ISDIR(st.st_mode)) return errno = ENOTDIR, false;
-    errno = 0;
+    char *last = strrchr(s, '/');
+    *last = 0;  /* Trash そのもの */
+    bool link = !lstat(s, &st) && !S_ISDIR(st.st_mode);
+    *last = '/';
+    link = link || (!lstat(s, &st) && !S_ISDIR(st.st_mode));
+    errno = link ? ENOTDIR : 0;
+    if (link) return false;
     if (!make) return true;
     for (char *p = strchr(s + 1, '/');; p = strchr(p + 1, '/')) {
         if (p) *p = 0;
@@ -676,7 +681,7 @@ static void paste(Time t)
     if (from_win) XGetWindowProperty(dpy, from_win, XInternAtom(dpy, IDS, False), 0, 1 << 22, False, XA_CARDINAL, &type, &fmt,
                                      &nids, &left, &ids);
     untrap_errors();
-    const bool known = ids && fmt == 8;
+    bool known = ids && fmt == 8;
     unsigned long at = 0;
     if (!cut && (!what || strcmp(what, "copy"))) rest = NULL;
     while ((line = strsep(&rest, "\r\n"))) {
@@ -695,6 +700,7 @@ static void paste(Time t)
                   : fresh(to, sizeof to, here, name + 1) ? plan(from, to, NULL) : NULL;
         if (!m) bad = true;
         else if (known && (k + 1) * sizeof(Id) <= nids) memcpy(&m->was, ids + k * sizeof(Id), sizeof(Id));
+        if (m && !m->was.ino) known = false;  /* ファイル窓が書いたものではない */
     }
     /* どのファイルを切り取ったのかが分からない。文章に同じ書き方があっただけかもしれないので、確かめる */
     if (cut && ntodo && (!known || nids / sizeof(Id) != at)) {
