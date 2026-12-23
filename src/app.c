@@ -182,6 +182,7 @@ static long receive(Window w, Atom prop, size_t max, Fetched *f)
     if (rest) XDeleteProperty(dpy, w, prop);  /* 残りがあると、サーバーは消さない */
     size_t size = n * (fmt == 32 ? sizeof(long) : (size_t)fmt / 8);
     char *q;
+    f->format = fmt;
     if (f->type == XInternAtom(dpy, "INCR", False)) got = -2;
     else if (rest || f->len + size > max) got = -3;
     else if (p && fmt && (q = realloc(f->data, f->len + size + 1))) {
@@ -263,11 +264,11 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
 FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
 {
     FetchStatus r = app_fetch(w, UTF8_STRING, max, t, f);
-    if (r != FETCH_REFUSED && (r != FETCH_OK || f->type == UTF8_STRING)) return r;
+    if (r != FETCH_REFUSED && (r != FETCH_OK || (f->type == UTF8_STRING && f->format == 8))) return r;
     free(f->data);
     r = app_fetch(w, XA_STRING, max, t, f);
     if (r != FETCH_OK) return r;
-    char *s = f->type == XA_STRING ? malloc(f->len * 2 + 1) : NULL;
+    char *s = f->type == XA_STRING && f->format == 8 ? malloc(f->len * 2 + 1) : NULL;
     size_t n = 0;
     for (size_t i = 0; s && i < f->len; i++) {
         unsigned char c = f->data[i];
@@ -275,7 +276,7 @@ FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
         s[n++] = c < 0x80 ? c : 0x80 | (c & 0x3f);
     }
     free(f->data);
-    *f = (Fetched){.data = s, .len = n, .type = UTF8_STRING};
+    *f = (Fetched){.data = s, .len = n, .type = UTF8_STRING, .format = 8};
     if (!s) return FETCH_REFUSED;
     s[n] = 0;
     if (n <= max) return FETCH_OK;

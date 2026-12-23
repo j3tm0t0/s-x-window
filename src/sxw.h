@@ -313,6 +313,7 @@ typedef struct {
     char *data;            /* 32 ビットのものは long の並び。末尾に 0 を足してある */
     size_t len;
     Atom type;
+    int format;
 } Fetched;
 FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f);
 FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f);
