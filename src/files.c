@@ -240,28 +240,58 @@ static bool under(const char *path, const char *dir)
     return !strncmp(path, dir, n) && path[n] == '/';
 }
 
+static FILE *mounts(void)
+{
+    const char *from = getenv("SXW_MOUNTINFO");  /* 試験用 */
+    return fopen(from ? from : "/proc/self/mountinfo", "re");
+}
+
+/* mountinfo の次の行を読む。終われば false */
+static bool next_mount(FILE *f, char *at, char *dev, Id *id)
+{
+    char *line = NULL;
+    size_t cap = 0;
+    bool got = false;
+    while (f && !got && getline(&line, &cap, f) > 0) {
+        unsigned mount, major, minor;
+        char *dash = strstr(line, " - ");
+        if (!dash || sscanf(line, "%u %*s %u:%u %*s %4095s", &mount, &major, &minor, at) != 4 || sscanf(dash + 3, "%*s %4095s", dev) != 1) continue;
+        unescape(at);
+        unescape(dev);
+        *id = (Id){(unsigned long long)major << 32 | minor, mount, 0, 0};
+        got = true;
+    }
+    free(line);
+    return got;
+}
+
+/* 一覧に出したときと同じドライブが、同じところにあるか */
+static bool still_mounted(const Item *d)
+{
+    char at[4096], dev[4096];
+    Id id;
+    bool found = false;
+    FILE *f = mounts();
+    while (!found && next_mount(f, at, dev, &id)) found = same_id(&id, &d->id) && !strcmp(at, d->path) && !strcmp(dev, d->device);
+    if (f) fclose(f);
+    return found;
+}
+
 static void list_drives(void)
 {
     const char *home = getenv("HOME");
     add("ごみ箱", NULL, NULL, TRASH);
     if (home) add("ホーム", home, NULL, HOME);
     add("システム", "/", NULL, DRIVE);
-    const char *from = getenv("SXW_MOUNTINFO");  /* 試験用 */
-    FILE *f = fopen(from ? from : "/proc/self/mountinfo", "re");
-    char *line = NULL;
-    size_t cap = 0;
-    while (f && getline(&line, &cap, f) > 0) {
-        unsigned mount, major, minor;
-        char at[4096], dev[4096], *dash = strstr(line, " - ");
-        if (!dash || sscanf(line, "%u %*s %u:%u %*s %4095s", &mount, &major, &minor, at) != 4 || sscanf(dash + 3, "%*s %4095s", dev) != 1) continue;
-        unescape(at);
-        unescape(dev);
+    char at[4096], dev[4096];
+    Id id;
+    FILE *f = mounts();
+    while (next_mount(f, at, dev, &id)) {
         bool removable = under(at, "/media") || under(at, "/run/media");
         if (!removable && !under(at, "/mnt")) continue;
         add(strrchr(at, '/') + 1, at, removable && under(dev, "/dev") ? dev : NULL, DRIVE);
-        if (nitem) item[nitem - 1].id = (Id){(unsigned long long)major << 32 | minor, mount, 0, 0};
+        if (nitem) item[nitem - 1].id = id;
     }
-    free(line);
     if (f) fclose(f);
 }
 
@@ -481,12 +511,18 @@ static void open_item(int i)
 
 /* ---- 子プロセスで行う仕事 ---- */
 
+/* 中身が変わったかを見分けるもの。いちばん上のものが変わった時刻は、名前を変えても進むので、別にする */
+typedef struct {
+    unsigned long long sum;
+    struct timespec top;
+} Look;
+
 typedef struct {
     char *from, *to;
     char *info;      /* 終わったら消す、ごみ箱の記録 */
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
     Id was;          /* 選んだときのもの。確かめないなら 0 */
-    unsigned long long sum;  /* 消すと決めたときの中身 (measure) */
+    Look seen;       /* 消すと決めたときの中身 */
 } Move;
 static Move *todo;
 static int ntodo;
@@ -577,6 +613,7 @@ static void mix(const void *p, size_t n)
 }
 
 static size_t root_length;
+static struct timespec top_changed;
 
 static int visit(const char *path, const struct stat *st, int type, struct FTW *at)
 {
@@ -585,16 +622,17 @@ static int visit(const char *path, const struct stat *st, int type, struct FTW *
     mix(&st->st_ino, sizeof st->st_ino);
     mix(&st->st_size, sizeof st->st_size);
     mix(&st->st_mtim, sizeof st->st_mtim);
-    if (at->level) mix(&st->st_ctim, sizeof st->st_ctim);  /* いちばん上のものは、名前を変えると変わる */
+    if (at->level) mix(&st->st_ctim, sizeof st->st_ctim);
+    else top_changed = st->st_ctim;
     return 0;
 }
 
-static bool measure(const char *path, unsigned long long *out)
+static bool measure(const char *path, Look *out)
 {
     sum = 14695981039346656037ull;
     root_length = strlen(path);
     const bool ok = !nftw(path, visit, 32, FTW_PHYS | FTW_MOUNT);
-    *out = sum;
+    *out = (Look){sum, top_changed};
     return ok;
 }
 
@@ -613,17 +651,18 @@ static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
 
 /* expected を調べたときから中身が変わっていなければ、消す。調べている間に保存されたものを消さないように、先に隠して、
    ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す */
-static bool dispose(const char *path, int up, unsigned long long expected, const char *from, const char *to)
+static bool dispose(const char *path, int up, const Look *was, const char *from, const char *to)
 {
     char dir[8192], in[8192];
-    unsigned long long now;
+    Look now;
+    struct stat st;
     if (mounted_below(path) || !hide_place(path, up, dir, in, sizeof dir)) return false;
-    bool ok = !rename_new(path, in);
-    if (ok && (!measure(in, &now) || now != expected || (to && rename_new(from, to)))) {
-        rename_new(in, path);
-        ok = false;
+    bool ok = !lstat(path, &st) && st.st_ctim.tv_sec == was->top.tv_sec && st.st_ctim.tv_nsec == was->top.tv_nsec &&
+              !rename_new(path, in);
+    if (ok) {
+        ok = measure(in, &now) && now.sum == was->sum && (!to || !rename_new(from, to)) && perform('r', in, NULL);
+        if (!ok) rename_new(in, path);  /* 権限がなくて消せなかったものも、見えるところに戻す */
     }
-    if (ok) ok = perform('r', in, NULL);
     rmdir(dir);  /* 戻せなかったときは、中に残っている */
     return ok;
 }
@@ -633,11 +672,11 @@ static bool dispose(const char *path, int up, unsigned long long expected, const
 static bool move(const Move *m)
 {
     char stage[8192], in[8192];
-    unsigned long long before;
+    Look before;
     if (!rename_new(m->from, m->to)) return true;
     if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before)) return false;
     if (!hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage)) return false;  /* ごみ箱へは、files ではなく Trash の中 */
-    const bool ok = perform('c', m->from, in) && dispose(m->from, 1, before, in, m->to);
+    const bool ok = perform('c', m->from, in) && dispose(m->from, 1, &before, in, m->to);
     perform('r', stage, NULL);
     return ok;
 }
@@ -676,7 +715,7 @@ static void start(const char *op, const char *name)
             }
             struct stat sb;
             const bool ok = *op == 'm' ? move(&todo[i])
-                            : *op == 'r' ? dispose(todo[i].from, 2, todo[i].sum, NULL, NULL)  /* files ではなく Trash の中で消す */
+                            : *op == 'r' ? dispose(todo[i].from, 2, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
                             : perform('c', todo[i].from, todo[i].to);
             if (ok && todo[i].info) unlink(todo[i].info);
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) unlink(todo[i].undo);
@@ -956,7 +995,7 @@ static void erase(bool all)
         if ((!all && !item[i].sel) || !join(p, sizeof p, here, item[i].name)) continue;
         origin(item[i].name, path, sizeof path, info, sizeof info);
         Move *m = plan(p, NULL, *info ? info : NULL);
-        if (m) m->was = item[i].id, measure(p, &m->sum), n++;
+        if (m) m->was = item[i].id, measure(p, &m->seen), n++;
     }
     if (!n) return;
     snprintf(s, sizeof s, "%d 個を消す。消したものは元に戻せない。", n);
@@ -1015,6 +1054,11 @@ static void eject(void)
 {
     for (int i = 0; i < nitem; i++)
         if (item[i].sel && item[i].device) {
+            if (!still_mounted(&item[i])) {  /* 一覧に出した後で、差し替えられた */
+                load();
+                redraw();
+                return;
+            }
             XFlush(dpy);
             job_name = "取り出し";
             job = fork();
