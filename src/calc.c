@@ -95,14 +95,30 @@ static void art(Canvas *v, int x, int y, const unsigned char *row, int h, enum c
 }
 
 static bool typed;         /* 演算子の後で、数を入れた */
-/* 14 桁どうしの差を 14 桁で出すには、double では足りない */
+/* 14 桁どうしの差を 13 桁の小数まで正しく出すには、double では足りない */
 typedef _Float128 Num;
 static Num acc, val;       /* 演算子の左の値と、表示している値 */
 static char op;            /* 押してある演算子。なければ 0 */
 static char in[DIGITS + 4]; /* 入力中の数字。空なら val を表示する */
 static bool neg, hex, error;
 
-/* 桁数に収まる値にする。16 進では、値をいつも符号なしの 32 ビットで持つ */
+/* 10 進の表示。小数点を除いて DIGITS 桁に収める。1 より小さい値の先頭の 0 も桁に数える */
+static void decimal(char *s, size_t n, Num v)
+{
+    char f[8];
+    int whole = 1;
+    for (Num t = fabsf128(v); t >= 10; t /= 10) whole++;
+    snprintf(f, sizeof f, "%%.%df", DIGITS > whole ? DIGITS - whole : 0);
+    strfromf128(s, n, f, v);
+    if (strchr(s, '.')) {
+        char *e = s + strlen(s);
+        while (e[-1] == '0') *--e = 0;
+    } else snprintf(s + strlen(s), n - strlen(s), ".");
+    if (!strcmp(s, "-0.")) strcpy(s, "0.");
+}
+
+/* 桁数に収まる値にする。10 進では表示するとおりに丸めるので、見えない端数は残らない。
+   16 進では、値をいつも符号なしの 32 ビットで持つ */
 static Num fit(Num v)
 {
     if (hex) v = truncf128(v);
@@ -110,16 +126,9 @@ static Num fit(Num v)
         error = true;
         return 0;
     }
-    return hex ? (Num)(uint32_t)(long long)v : v;
-}
-
-/* 表示しているとおりの桁に丸める。0.3 ÷ 0.1 は、中では 2.9999999999999996 になっている */
-static Num rounded(Num v)
-{
-    char s[40];
-    char f[8];
-    snprintf(f, sizeof f, "%%.%de", DIGITS - 1);
-    strfromf128(s, sizeof s, f, v);
+    if (hex) return (uint32_t)(long long)v;
+    char s[64];
+    decimal(s, sizeof s, v);
     return strtof128(s, NULL);
 }
 
@@ -136,20 +145,7 @@ static void shown(char *s, size_t n)
     if (error) snprintf(s, n, "ERROR");
     else if (hex) snprintf(s, n, "%X", (unsigned int)entered());
     else if (*in) snprintf(s, n, "%s%s%s", neg ? "-" : "", in, strchr(in, '.') ? "" : ".");
-    else {
-        /* 小数点を除いて DIGITS 桁に収める。1 より小さい値の先頭の 0 も桁に数える */
-        Num a = fabsf128(val);
-        int whole = 1;
-        for (Num t = a; t >= 10; t /= 10) whole++;
-        char f[8];
-        snprintf(f, sizeof f, "%%.%df", DIGITS > whole ? DIGITS - whole : 0);
-        strfromf128(s, n, f, val);
-        if (strchr(s, '.')) {
-            char *e = s + strlen(s);
-            while (e[-1] == '0') *--e = 0;
-        } else snprintf(s + strlen(s), n - strlen(s), ".");
-        if (!strcmp(s, "-0.")) strcpy(s, "0.");
-    }
+    else decimal(s, n, val);
 }
 
 /* 受け付けたら true */
@@ -177,12 +173,6 @@ static void take(void)
     neg = false;
 }
 
-/* 足し算と引き算の、打ち消し合って残った誤差を 0 にする。0.1 + 0.2 - 0.3 は、中では 0 にならない */
-static Num near(Num v, Num a, Num b)
-{
-    return fabsf128(v) < (fabsf128(a) + fabsf128(b)) * (Num)1e-30 ? 0 : v;
-}
-
 static void calc(void)
 {
     Num b = entered();
@@ -195,8 +185,8 @@ static void calc(void)
         return;
     }
     switch (op) {
-    case '+': val = near(acc + b, acc, b); break;
-    case '-': val = near(acc - b, acc, b); break;
+    case '+': val = acc + b; break;
+    case '-': val = acc - b; break;
     case '*': val = acc * b; break;
     case '/':
         if (b == 0) error = true;
@@ -253,8 +243,8 @@ static bool press(char k)
         if (error) return true;
         take();
         hex = !hex;
-        val = fit(rounded(val));
-        if (op) acc = fit(rounded(acc));
+        val = fit(val);
+        if (op) acc = fit(acc);
         return true;
     }
     if (error) return true;

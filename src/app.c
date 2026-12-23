@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <locale.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -188,15 +189,22 @@ static long receive(Window w, Atom prop, char **s, size_t *len)
    待っている間の操作は、受け取った後に処理される */
 char *app_paste(Window w, Time t)
 {
-    Atom prop = XInternAtom(dpy, "_SXW_PASTE", False), sel = XInternAtom(dpy, "CLIPBOARD", False);
+    char name[24];
+    static unsigned int count;
+    snprintf(name, sizeof name, "_SXW_PASTE_%u", count++ % 8);  /* 遅れて届いた前の返事と、混ざらないように */
+    Atom prop = XInternAtom(dpy, name, False), sel = XInternAtom(dpy, "CLIPBOARD", False);
     if (copied && XGetSelectionOwner(dpy, sel) == w) return strdup(copied);  /* 自分に求めると、答えられずに待つ */
     XEvent e;
     char *s = NULL;
     size_t len = 0;
-    while (XCheckTypedWindowEvent(dpy, w, SelectionNotify, &e)) {}  /* 前に間に合わなかった返事 */
     XDeleteProperty(dpy, w, prop);
     XConvertSelection(dpy, sel, UTF8_STRING, prop, w, t);
-    if (!await(w, SelectionNotify, &e, app_now() + 1000) || e.xselection.property == None) return NULL;
+    long long end = app_now() + 1000;
+    do {
+        if (!await(w, SelectionNotify, &e, end)) return NULL;
+    } while (e.xselection.target != UTF8_STRING || e.xselection.time != t ||
+             (e.xselection.property != None && e.xselection.property != prop));
+    if (e.xselection.property == None) return NULL;
     while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
     long got = receive(w, prop, &s, &len);
     if (got >= 0 && memchr(s, 0, len)) got = -1;  /* 途中に 0 があると、続きを見落とす */
