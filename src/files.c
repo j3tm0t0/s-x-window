@@ -285,6 +285,12 @@ static void load(void)
     layout();
 }
 
+/* どちらも NULL か、同じ文字列 */
+static bool alike(const char *a, const char *b)
+{
+    return a && b ? !strcmp(a, b) : a == b;
+}
+
 static bool changed(void)
 {
     if (kind == DRIVE_WINDOW) {  /* つないだり外したりしたとき。一覧を作り直して比べる */
@@ -294,7 +300,8 @@ static bool changed(void)
         nitem = 0;
         list_drives();
         bool same = nitem == nold;
-        for (int i = 0; same && i < nitem; i++) same = !strcmp(item[i].name, old[i].name);
+        for (int i = 0; same && i < nitem; i++) 
+            same = alike(item[i].name, old[i].name) && alike(item[i].path, old[i].path) && alike(item[i].device, old[i].device);
         clear();
         free(item);
         item = old;
@@ -444,6 +451,11 @@ static void start(const char *op, const char *name)
         close(ConnectionNumber(dpy));
         int bad = 0;
         for (int i = 0; i < ntodo; i++) {
+            struct stat there;
+            if (todo[i].to && (!lstat(todo[i].to, &there) || errno != ENOENT)) {  /* 名前を決めた後でできた。上書きしない */
+                bad = 1;
+                continue;
+            }
             pid_t p = fork();
             if (!p) {
                 if (*op == 'c') execlp("cp", "cp", "-a", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
@@ -475,6 +487,14 @@ static bool exists(const char *p)
     return !lstat(p, &st) || errno != ENOENT;
 }
 
+/* 一緒に貼り付けるものの行き先になっているか */
+static bool planned(const char *p)
+{
+    for (int i = 0; i < ntodo; i++)
+        if (todo[i].to && !strcmp(todo[i].to, p)) return true;
+    return false;
+}
+
 /* 仕事が終わっていれば後始末をする */
 static void reap(void)
 {
@@ -492,7 +512,7 @@ static bool fresh(char *out, size_t n, const char *dir, const char *name)
     if (!join(out, n, dir, name)) return false;
     const char *dot = strrchr(name, '.');
     if (!dot || dot == name) dot = name + strlen(name);
-    for (int i = 2; exists(out); i++) {
+    for (int i = 2; exists(out) || planned(out); i++) {
         char s[512];
         if (i > 9999 || snprintf(s, sizeof s, "%.*s (%d)%s", (int)(dot - name), name, i, dot) >= (int)sizeof s ||
             !join(out, n, dir, s))
@@ -547,9 +567,12 @@ static void copy(bool cut, Time t)
 static void paste(Time t)
 {
     char *s = app_paste(win, t), *rest = s, *line;
-    bool cut = false;
+    /* ふつうの文章にファイルの場所が書いてあっても、動かしたりしない */
+    line = strsep(&rest, "\n");
+    const char *what = line && !strcmp(line, "x-special/nautilus-clipboard") ? strsep(&rest, "\n") : NULL;
+    const bool cut = what && !strcmp(what, "cut");
+    if (!cut && (!what || strcmp(what, "copy"))) rest = NULL;
     while ((line = strsep(&rest, "\r\n"))) {
-        if (!strcmp(line, "cut")) cut = true;
         if (strncmp(line, "file:///", 8)) continue;
         char *from = line + 7, to[8192];
         decode(from);
@@ -561,7 +584,6 @@ static void paste(Time t)
         snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
         if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
         if (fresh(to, sizeof to, here, name + 1)) plan(from, to, NULL);
-        /* 2 つ目も同じ名前なら、mv -n と cp は重ならないように断る */
     }
     free(s);
     if (ntodo) start(cut ? "mv" : "cp", cut ? "移動" : "コピー");
@@ -575,8 +597,11 @@ static bool reserve(const char *path, const char *name, char *to, char *info, si
     char files[4096], infos[4096], s[600];
     if (!trash_dir(files, sizeof files, "files", true) || !trash_dir(infos, sizeof infos, "info", true)) return false;
     for (int i = 1; i < 10000; i++) {
-        if (i == 1) snprintf(s, sizeof s, "%s", name);
-        else snprintf(s, sizeof s, "%s.%d", name, i);
+        /* 後ろに番号と .trashinfo を付けても、名前の長さの上限 (255 バイト) に収める。元の名前は記録に書く */
+        int l = strlen(name);
+        if (l > 235) for (l = 235; l > 0 && ((unsigned char)name[l] & 0xc0) == 0x80; l--) {}
+        if (i == 1) snprintf(s, sizeof s, "%.*s", l, name);
+        else snprintf(s, sizeof s, "%.*s.%d", l, name, i);
         if (!join(to, n, files, s)) return false;
         size_t len = strlen(s);
         if (len + 11 > sizeof s) return false;

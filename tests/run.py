@@ -4930,6 +4930,45 @@ def files_operations(t):
 
 
 @test()
+def files_paste(t):
+    """一緒に貼り付けるものどうしも重ならない。ふつうの文章では動かさない。長い名前もごみ箱に入れられる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        to, src, other = tmp + "/to", tmp + "/src", tmp + "/other"
+        for d in (to, src, other):
+            os.mkdir(d)
+        for path, text in ((to + "/a.txt", "0"), (src + "/a.txt", "1"), (src + "/a (2).txt", "2"), (other + "/a.txt", "3")):
+            with open(path, "w") as f:
+                f.write(text)
+        uris = f"file://{src}/a.txt\nfile://{src}/a%20(2).txt\nfile://{other}/a.txt\n"
+        t.run(t.wm_path, "-scale", "1", "-app", "files", to)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        own_clipboard(t, ("cut\n" + uris).encode())
+        t.key("Control_L", "v")
+        t.settle(0.7)
+        eq((os.listdir(to), len(os.listdir(src))), (["a.txt"], 2))
+        own_clipboard(t, ("x-special/nautilus-clipboard\ncopy\n" + uris).encode())
+        t.key("Control_L", "v")
+        wait(lambda: len(os.listdir(to)) == 4, "コピーしない")
+        t.settle(0.5)
+        def read(name):
+            with open(to + "/" + name) as f:
+                return f.read()
+        eq(read("a.txt"), "0")
+        eq(sorted(map(read, os.listdir(to))), ["0", "1", "2", "3"])
+        for n in os.listdir(to):
+            os.remove(to + "/" + n)
+        long = "あ" * 85                                 # 255 バイト
+        open(to + "/" + long, "w").close()
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        wait(lambda: not os.listdir(to), "ごみ箱に入れない")
+        eq(len(os.listdir(tmp + "/data/Trash/files")), 1)
+
+
+@test()
 def drives_app(t):
     """ドライブトレイ: 差してあるものを並べ、取り出せる"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -4952,9 +4991,19 @@ def drives_app(t):
         wait(lambda: os.path.exists(tmp + "/udisksctl.log"), "取り出さない")
         with open(tmp + "/udisksctl.log") as f:
             eq(f.read().split(), ["unmount", "--no-user-interaction", "-b", "/dev/sdb1"])
+        with open(tmp + "/mounts", "w") as f:           # 同じ名前の別のものに差し替えた
+            f.write("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+                    "2 1 8:33 / /media/u/MY\\040USB rw shared:1 - vfat /dev/sdc1 rw\n4 1 0:6 / /mnt/nas rw - nfs nas:/x rw\n")
+        time.sleep(1.5)
+        os.remove(tmp + "/udisksctl.log")
+        file_menu(t, item_at(t, win, 3), 1)
+        wait(lambda: os.path.exists(tmp + "/udisksctl.log"), "取り出さない")
+        t.settle(0.2)
+        with open(tmp + "/udisksctl.log") as f:
+            eq(f.read().split()[-1], "/dev/sdc1")
         with open(tmp + "/mounts", "w") as f:
             f.write("")
-        time.sleep(1.3)
+        time.sleep(1.5)
         eq((names(0), names(1)), ([0, 1, 2], []))
         t.click(*item_at(t, win, 1))
         t.key("Return")
