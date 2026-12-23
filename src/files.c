@@ -511,10 +511,11 @@ static void open_item(int i)
 
 /* ---- 子プロセスで行う仕事 ---- */
 
-/* 中身が変わったかを見分けるもの。いちばん上のものが変わった時刻は、名前を変えても進むので、別にする */
+/* 中身が変わったかを見分けるもの。strict には ctime も入れる。ctime は、名前を変えたときと、ハードリンクの 1 つを
+   消したときにも変わるので、動かす前だけ比べる */
 typedef struct {
-    unsigned long long sum;
-    struct timespec top;
+    unsigned long long sum, strict;
+    bool locked;  /* 書き込めないフォルダに中身があり、消しきれない */
 } Look;
 
 typedef struct {
@@ -523,6 +524,7 @@ typedef struct {
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
     Id was;          /* 選んだときのもの。確かめないなら 0 */
     Look seen;       /* 消すと決めたときの中身 */
+    bool same;       /* 消し始めたとき、それから変わっていなかった */
 } Move;
 static Move *todo;
 static int ntodo;
@@ -605,35 +607,45 @@ static bool perform(char op, const char *from, const char *to)
 }
 
 /* path とその下の、名前、番号、大きさ、変わった時刻をまとめた値。並びは、同じフォルダなら変わらない */
-static unsigned long long sum;
+static Look look;
 
-static void mix(const void *p, size_t n)
+static void mix(unsigned long long *sum, const void *p, size_t n)
 {
-    for (const unsigned char *c = p; n--; c++) sum = (sum ^ *c) * 1099511628211ull;
+    for (const unsigned char *c = p; n--; c++) *sum = (*sum ^ *c) * 1099511628211ull;
 }
 
 static size_t root_length;
-static struct timespec top_changed;
 
 static int visit(const char *path, const struct stat *st, int type, struct FTW *at)
 {
     (void)type;
-    mix(path + root_length, strlen(path + root_length) + 1);
-    mix(&st->st_ino, sizeof st->st_ino);
-    mix(&st->st_size, sizeof st->st_size);
-    mix(&st->st_mtim, sizeof st->st_mtim);
-    if (at->level) mix(&st->st_ctim, sizeof st->st_ctim);
-    else top_changed = st->st_ctim;
+    mix(&look.sum, path + root_length, strlen(path + root_length) + 1);
+    mix(&look.sum, &st->st_ino, sizeof st->st_ino);
+    mix(&look.sum, &st->st_size, sizeof st->st_size);
+    mix(&look.sum, &st->st_mtim, sizeof st->st_mtim);
+    mix(&look.strict, &st->st_ctim, sizeof st->st_ctim);
+    if (at->level) {
+        static char dir[8192];
+        snprintf(dir, sizeof dir, "%.*s", at->base, path);
+        if (access(dir, W_OK | X_OK)) look.locked = true;
+    }
     return 0;
 }
 
 static bool measure(const char *path, Look *out)
 {
-    sum = 14695981039346656037ull;
+    look = (Look){14695981039346656037ull, 14695981039346656037ull, false};
     root_length = strlen(path);
     const bool ok = !nftw(path, visit, 32, FTW_PHYS | FTW_MOUNT);
-    *out = (Look){sum, top_changed};
+    *out = look;
     return ok;
+}
+
+/* 消す前に、was を調べたときから変わっていないかを確かめる */
+static bool unchanged(const char *path, const Look *was)
+{
+    Look now;
+    return measure(path, &now) && now.sum == was->sum && now.strict == was->strict && !now.locked;
 }
 
 /* path の、up だけ上のフォルダに、隠したフォルダを作る。in は、その中に置くものの名前 */
@@ -649,16 +661,14 @@ static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
     return true;
 }
 
-/* expected を調べたときから中身が変わっていなければ、消す。調べている間に保存されたものを消さないように、先に隠して、
+/* was を調べたときから中身が変わっていなければ、消す。先に unchanged で確かめておく。調べている間に保存されたものを消さないように、先に隠して、
    ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す */
 static bool dispose(const char *path, int up, const Look *was, const char *from, const char *to)
 {
     char dir[8192], in[8192];
     Look now;
-    struct stat st;
     if (mounted_below(path) || !hide_place(path, up, dir, in, sizeof dir)) return false;
-    bool ok = !lstat(path, &st) && st.st_ctim.tv_sec == was->top.tv_sec && st.st_ctim.tv_nsec == was->top.tv_nsec &&
-              !rename_new(path, in);
+    bool ok = !rename_new(path, in);
     if (ok) {
         ok = measure(in, &now) && now.sum == was->sum && (!to || !rename_new(from, to)) && perform('r', in, NULL);
         if (!ok) rename_new(in, path);  /* 権限がなくて消せなかったものも、見えるところに戻す */
@@ -674,9 +684,9 @@ static bool move(const Move *m)
     char stage[8192], in[8192];
     Look before;
     if (!rename_new(m->from, m->to)) return true;
-    if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before)) return false;
+    if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before) || before.locked) return false;
     if (!hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage)) return false;  /* ごみ箱へは、files ではなく Trash の中 */
-    const bool ok = perform('c', m->from, in) && dispose(m->from, 1, &before, in, m->to);
+    const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, 1, &before, in, m->to);
     perform('r', stage, NULL);
     return ok;
 }
@@ -701,6 +711,8 @@ static void start(const char *op, const char *name)
     if (!job && ntodo) {
         close(ConnectionNumber(dpy));
         int bad = 0;
+        /* 1 つを消すと、それとハードリンクになっているものの ctime も変わるので、先にすべて確かめる */
+        for (int i = 0; *op == 'r' && i < ntodo; i++) todo[i].same = unchanged(todo[i].from, &todo[i].seen);
         for (int i = 0; i < ntodo; i++) {
             if (todo[i].to && exists(todo[i].to)) {  /* 名前を決めた後でできた。上書きしない */
                 if (todo[i].undo) unlink(todo[i].undo);
@@ -708,7 +720,7 @@ static void start(const char *op, const char *name)
                 continue;
             }
             /* 確かめてから、ほかのアプリが同じ名前の別のものに替えていれば、消したり動かしたりしない */
-            if ((*op == 'r' || todo[i].was.ino) && !still(todo[i].from, &todo[i].was)) {
+            if (((*op == 'r' || todo[i].was.ino) && !still(todo[i].from, &todo[i].was)) || (*op == 'r' && !todo[i].same)) {
                 if (todo[i].undo) unlink(todo[i].undo);
                 bad = 1;
                 continue;
@@ -958,7 +970,10 @@ static bool origin(const char *name, char *path, size_t n, char *info, size_t ni
     if (!trash_dir(dir, sizeof dir, "info", false) ||
         snprintf(s, sizeof s, "%s.trashinfo", name) >= (int)sizeof s || !join(info, ninfo, dir, s))
         return false;
-    FILE *f = fopen(info, "re");
+    struct stat st;
+    const int fd = open(info, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);  /* 名前つきパイプなどで止まらないように */
+    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
+    if (fd >= 0 && !f) close(fd);
     bool ok = false;
     while (f && !ok && fgets(line, sizeof line, f))
         if (!strncmp(line, "Path=/", 6)) {

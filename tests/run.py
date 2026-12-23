@@ -5282,6 +5282,21 @@ def files_operations(t):
         dialog_button(t, 0)
         eq((os.listdir(tmp + "/data/Trash/files/z"), len(os.listdir(tmp + "/data/Trash"))), (["more"], 2))
         os.remove(tmp + "/rm")
+        files = tmp + "/data/Trash/files"
+        os.link(files + "/z/more", files + "/z2")       # ハードリンクも一緒に消える
+        os.mkfifo(tmp + "/data/Trash/info/z.trashinfo")     # 記録が正しくなくても止まらない
+        if os.getuid():                                 # 書き込めないフォルダがあれば、一部だけを消さない
+            os.mkdir(files + "/z3")
+            open(files + "/z3/a", "w").close()
+            os.mkdir(files + "/z3/b")
+            open(files + "/z3/b/c", "w").close()
+            os.chmod(files + "/z3/b", 0o555)
+            time.sleep(1.3)
+            file_menu(t, item_at(t, trash, 0), 3)
+            dialog_button(t, 1)
+            dialog_button(t, 0)
+            eq((os.listdir(files), sorted(os.listdir(files + "/z3"))), (["z3"], ["a", "b"]))
+            os.chmod(files + "/z3/b", 0o755)
         time.sleep(1.3)
         file_menu(t, item_at(t, trash, 0), 3)
         dialog_button(t, 1)
