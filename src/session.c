@@ -334,18 +334,16 @@ static bool command_of(FILE *out, long pid, bool *each)
     char *second = arg + strlen(arg) + 1, exe[4096];
     link_of(pid, "exe", exe, sizeof exe);
     const bool runs_script = interpreter(arg) || interpreter(exe);  /* 別名で実行していることもある */
-    /* 相対パスのフォルダが見つからなければ、後でディレクトリを変えている。ファイルは、まだ保存していないだけかもしれない */
-    if (!runs_script && second < arg + n && *second != '-' && *second != '/' && !strstr(second, "://")) {
-        char at[4096];
-        const char *slash = strrchr(second, '/');
-        if (slash && (snprintf(at, sizeof at, "%.*s", (int)(slash - second), second) >= (int)sizeof at || !found_at(cwd, at)))
-            return false;
-    }
     const char *body = arg;
     if (runs_script && !(body = script_in(arg, arg + n, cwd))) return false;
     /* 作業ディレクトリが変わっていると、同じ名前の別のファイルを実行することがある。1 つ目の引数が絶対パスのスクリプトなら
        関係ない。オプションの後ろは、どれがスクリプトかを決められない (perl -I /opt/lib app.pl など) */
-    const bool here = runs_script && second < arg + n && *second != '/';
+    bool here = runs_script && second < arg + n && *second != '/';
+    /* ほかのアプリでも、引数に相対パスらしいものがあれば、同じように確かめる */
+    for (const char *a = second; !runs_script && a < arg + n; a += strlen(a) + 1) {
+        const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
+        here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v));
+    }
     if (here && !never_moved(pid, &own)) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
@@ -647,6 +645,13 @@ static bool named_in_startup(void)
     return false;
 }
 
+static bool running(pid_t pid)
+{
+    char s[1024];
+    const char *p = contents(pid, "stat", s, sizeof s) ? strrchr(s, ')') : NULL;
+    return p && p[1] == ' ' && p[2] != 'Z' && p[2] != 'X';
+}
+
 /* 1 つのウィンドウを 1 行で書く。x y 幅 高さ 最大化 プロセスの番号、名前、クラス、コマンド */
 static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 {
@@ -717,6 +722,7 @@ bool session_save(void)
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
+            if (s->owner && !running(s->owner)) continue;  /* 残りを開く前に、アプリが終わった */
             /* 同じプロセスのほかのウィンドウを登録していれば、コマンドはそちらに書いてある。番号は、どのプロセスも
                まだ開いていなければ、読んだときに振った負の番号のまま */
             const char *cmd = s->owner ? s->opener : s->cmd;

@@ -4632,12 +4632,13 @@ int main(int n, char **v) {
 """)
         subprocess.run(["cc", tmp + "/edit.c", "-o", tmp + "/edit", "-lX11"], check=True)
         os.mkdir(tmp + "/docs")
-        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt", "'" * 40000, "deleted"):  # 「'」が並ぶものは、書くと長すぎる
+        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt", "'" * 40000, "app.py", "deleted"):  # 「'」が並ぶものは、書くと長すぎる
             at = tmp
             if arg == "deleted":                        # 作業ディレクトリが消え、紛らわしい名前のものがある
                 at = tmp + "/gone"
                 os.mkdir(at)
-            t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=at, env=t.env()))
+            pwd = "/" if arg in ("none/new.txt", "app.py") else at      # 作業ディレクトリを変えたもの
+            t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=at, env=dict(t.env(), PWD=pwd)))
         os.rmdir(tmp + "/gone")
         os.mkdir(tmp + "/gone (deleted)")
         t.procs.append(subprocess.Popen(["python3", "-c", "import time; from Xlib import X, display; d = display.Display(); "
@@ -4650,7 +4651,7 @@ int main(int n, char **v) {
         t.procs.append(subprocess.Popen(["python3", "-mapp", "joined"], cwd=tmp, env=dict(t.env(), PWD="/")))
         os.symlink(os.path.realpath(sys.executable), tmp + "/alias")
         t.procs.append(subprocess.Popen([tmp + "/alias", "app.py", "alias"], cwd=tmp, env=dict(t.env(), PWD="/")))
-        wait(lambda: len(client_list(t)) == 10, "開かない")
+        wait(lambda: len(client_list(t)) == 11, "開かない")
         stop_wm(t)
         eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "-c", "app.py"]))
 
@@ -4942,6 +4943,26 @@ time.sleep(100)
                 w.kill_client()
             t.d.sync()
             wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_closed_while_opening(t):
+    """ウィンドウの 1 つだけを開いて終わったアプリは、残りを待っている間に登録しても、登録に残らない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write("100 100 100 100 0 7\txclock\tXClock\texec xclock\n200 100 100 100 0 7\tother\tXClock\t\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        client_windows(t)[0].kill_client()
+        t.d.sync()
+        wait(lambda: not client_list(t), "閉じない")
+        t.settle(0.3)
+        stop_wm(t)
+        eq(saved_screen(tmp), [])
 
 
 @test()
