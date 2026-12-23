@@ -4962,7 +4962,20 @@ def files_operations(t):
         t.key("Delete")
         dialog_button(t, 0)                             # 取消
         eq(os.listdir(tmp + "/data/Trash/files"), ["run"])
-        file_menu(t, item_at(t, trash, 0), 3)           # 空にする
+        file_menu(t, item_at(t, trash, 0), 3)           # 空にする。確認の間に入れ替わったものは消さない
+        wait(lambda: app_window(t, "dialog"), "確認しない")
+        ran = tmp + "/data/Trash/files/run"
+        os.rename(ran, home + "/kept")
+        with open(ran, "w") as f:
+            f.write("new")
+        dialog_button(t, 1)
+        t.settle(0.8)
+        with open(ran) as f:
+            eq(f.read(), "new")
+        os.remove(home + "/kept")
+        t.key("Return")                                 # 「できないものがあった」
+        time.sleep(1.3)
+        file_menu(t, item_at(t, trash, 0), 3)
         dialog_button(t, 1)
         wait(lambda: not os.listdir(tmp + "/data/Trash/files"), "空にしない")
         eq(tree(), sorted(set(base) - {"run"} | {"d", "d/b c (2).txt"}))
@@ -5000,6 +5013,13 @@ def files_paste(t):
             os.remove(to + "/" + n)
         long = "あ" * 85                                 # 255 バイト
         open(to + "/" + long, "w").close()
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")                         # 同じ場所に写すと、番号の分だけ短くする
+        t.key("Control_L", "v")
+        wait(lambda: sorted(os.listdir(to)) == sorted([long, "あ" * 83 + " (2)"]), "短くしない")
+        t.settle(0.5)
+        os.remove(to + "/" + "あ" * 83 + " (2)")
         time.sleep(1.3)
         t.key("Control_L", "a")
         t.key("Delete")

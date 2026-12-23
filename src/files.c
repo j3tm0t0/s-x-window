@@ -429,16 +429,38 @@ static void open_item(int i)
 
 /* ---- 子プロセスで行う仕事 ---- */
 
-typedef struct { char *from, *to, *info; } Move;  /* info: 一緒に消す、ごみ箱の記録 */
+typedef struct {
+    char *from, *to;
+    char *info;      /* 終わったら消す、ごみ箱の記録 */
+    char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
+    struct stat was; /* 消すと決めたもの */
+} Move;
 static Move *todo;
 static int ntodo;
 
-static void plan(const char *from, const char *to, const char *info)
+static Move *plan(const char *from, const char *to, const char *info)
 {
     Move *p = realloc(todo, (ntodo + 1) * sizeof *p);
-    if (!p) return;
+    if (!p) return NULL;
     todo = p;
-    todo[ntodo++] = (Move){strdup(from), to ? strdup(to) : NULL, info ? strdup(info) : NULL};
+    todo[ntodo] = (Move){.from = strdup(from), .to = to ? strdup(to) : NULL, .info = info ? strdup(info) : NULL};
+    return &todo[ntodo++];
+}
+
+static bool same_file(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+static void forget(void)
+{
+    for (int i = 0; i < ntodo; i++) {
+        free(todo[i].from);
+        free(todo[i].to);
+        free(todo[i].info);
+        free(todo[i].undo);
+    }
+    ntodo = 0;
 }
 
 /* todo を順に実行する。op は cp、mv、rm */
@@ -456,9 +478,14 @@ static void start(const char *op, const char *name)
                 bad = 1;
                 continue;
             }
+            /* 確かめてから、ほかのアプリが同じ名前の別のものに替えていれば、消さない */
+            if (*op == 'r' && (lstat(todo[i].from, &there) || !same_file(&there, &todo[i].was))) {
+                bad = 1;
+                continue;
+            }
             pid_t p = fork();
             if (!p) {
-                if (*op == 'c') execlp("cp", "cp", "-a", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
+                if (*op == 'c') execlp("cp", "cp", "-a", "-T", "--update=none-fail", "--", todo[i].from, todo[i].to, (char *)NULL);
                 if (*op == 'm') execlp("mv", "mv", "-n", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
                 if (*op == 'r') execlp("rm", "rm", "-rf", "--one-file-system", "--", todo[i].from, (char *)NULL);
                 _exit(127);
@@ -468,17 +495,13 @@ static void start(const char *op, const char *name)
             struct stat sb;
             bool ok = p > 0 && !st && (*op == 'c' || lstat(todo[i].from, &sb));  /* mv -n は、断っても成功で終わる */
             if (ok && todo[i].info) unlink(todo[i].info);
+            if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) unlink(todo[i].undo);
             bad |= !ok;
         }
         _exit(bad);
     }
     if (job < 0) job = 0;
-    for (int i = 0; i < ntodo; i++) {
-        free(todo[i].from);
-        free(todo[i].to);
-        free(todo[i].info);
-    }
-    ntodo = 0;
+    forget();
 }
 
 static bool exists(const char *p)
@@ -513,10 +536,14 @@ static bool fresh(char *out, size_t n, const char *dir, const char *name)
     const char *dot = strrchr(name, '.');
     if (!dot || dot == name) dot = name + strlen(name);
     for (int i = 2; exists(out) || planned(out); i++) {
-        char s[512];
-        if (i > 9999 || snprintf(s, sizeof s, "%.*s (%d)%s", (int)(dot - name), name, i, dot) >= (int)sizeof s ||
-            !join(out, n, dir, s))
-            return false;
+        char s[600];
+        const int more = snprintf(NULL, 0, " (%d)%s", i, dot);
+        int l = dot - name;
+        if (i > 9999 || more >= 255) return false;
+        /* 番号の分だけ短くして、名前の長さの上限に収める */
+        if (l + more > 255) for (l = 255 - more; l > 0 && ((unsigned char)name[l] & 0xc0) == 0x80; l--) {}
+        snprintf(s, sizeof s, "%.*s (%d)%s", l, name, i, dot);
+        if (!join(out, n, dir, s)) return false;
     }
     return true;
 }
@@ -571,6 +598,7 @@ static void paste(Time t)
     line = strsep(&rest, "\n");
     const char *what = line && !strcmp(line, "x-special/nautilus-clipboard") ? strsep(&rest, "\n") : NULL;
     const bool cut = what && !strcmp(what, "cut");
+    bool bad = false;
     if (!cut && (!what || strcmp(what, "copy"))) rest = NULL;
     while ((line = strsep(&rest, "\r\n"))) {
         if (strncmp(line, "file:///", 8)) continue;
@@ -583,10 +611,11 @@ static void paste(Time t)
         char parent[8192];
         snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
         if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
-        if (fresh(to, sizeof to, here, name + 1)) plan(from, to, NULL);
+        if (!fresh(to, sizeof to, here, name + 1) || !plan(from, to, NULL)) bad = true;
     }
     free(s);
     if (ntodo) start(cut ? "mv" : "cp", cut ? "移動" : "コピー");
+    if (bad) tell("ファイル窓", "%sできないものがあった。名前が長すぎる", cut ? "移動" : "コピー");
 }
 
 /* ---- ごみ箱 ---- */
@@ -639,7 +668,10 @@ static void throw_away(void)
         }
         if (!reserve(p, item[i].name, to, info, sizeof to)) ok = false;
         else if (!rename(p, to)) continue;
-        else if (errno == EXDEV) plan(p, to, NULL);  /* 別のドライブからは、写してから消す */
+        else if (errno == EXDEV) {  /* 別のドライブからは、写してから消す */
+            Move *m = plan(p, to, NULL);
+            if (m) m->undo = strdup(info);
+        }
         else {
             unlink(info);
             ok = false;
@@ -686,17 +718,21 @@ static void restore(void)
 /* ごみ箱の中のものを消す。all なら全部 */
 static void erase(bool all)
 {
-    int n = all ? nitem : selected();
     char s[128];
+    int n = 0;
+    for (int i = 0; i < nitem; i++) {
+        char p[8192], path[8192], info[8192] = "";
+        struct stat st;
+        if ((!all && !item[i].sel) || !join(p, sizeof p, here, item[i].name) || lstat(p, &st)) continue;
+        origin(item[i].name, path, sizeof path, info, sizeof info);
+        Move *m = plan(p, NULL, *info ? info : NULL);
+        if (m) m->was = st, n++;
+    }
     if (!n) return;
     snprintf(s, sizeof s, "%d 個を消す。消したものは元に戻せない。", n);
-    if (app_ask(win, "ごみ箱", s, NULL, (const char *const[]){"消す", "取消", NULL}, redraw)) return;
-    for (int i = 0; i < nitem; i++) {
-        char p[8192], path[8192], info[8192];
-        if ((!all && !item[i].sel) || !join(p, sizeof p, here, item[i].name)) continue;
-        *info = 0;
-        origin(item[i].name, path, sizeof path, info, sizeof info);
-        plan(p, NULL, *info ? info : NULL);
+    if (app_ask(win, "ごみ箱", s, NULL, (const char *const[]){"消す", "取消", NULL}, redraw)) {
+        forget();
+        return;
     }
     start("rm", "消去");
 }
@@ -729,7 +765,10 @@ static void name_it(bool make)
         char from[8192], to[8192];
         const char *why = bad_name(f.s);
         if (!why && (!join(from, sizeof from, here, old) || !join(to, sizeof to, here, f.s))) why = "名前が長すぎる";
-        if (!why && exists(to)) why = "同じ名前のものがある";
+        /* FAT では、大文字と小文字だけを変えると、自分が見つかる */
+        struct stat a, b;
+        const bool self = !make && !strcasecmp(old, f.s) && !lstat(from, &a) && !lstat(to, &b) && same_file(&a, &b);
+        if (!why && !self && exists(to)) why = "同じ名前のものがある";
         if (!why && (make ? mkdir(to, 0777) : rename(from, to))) why = strerror(errno);
         if (!why) break;
         app_tell(win, "ファイル窓", why, redraw);

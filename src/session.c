@@ -286,7 +286,8 @@ static bool own_command(FILE *out, long pid)
     while (a < arg + n && strcmp(a, "-app") && strcmp(a, "--app")) a += strlen(a) + 1;
     if (a >= arg + n) return false;
     char *name = a + strlen(a) + 1;
-    if (name < arg + n && name + strlen(name) + 1 < arg + n) {  /* ファイル名などが続く。相対パスのことがある */
+    const char *what = name < arg + n ? name + strlen(name) + 1 : arg + n;
+    if (what < arg + n && *what != '/') {  /* ファイル名などが続く。相対パスのことがある */
         if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
         fputs("cd ", out);
         quote(out, cwd);
