@@ -5027,6 +5027,16 @@ time.sleep(100 if count else 0)
         wait(lambda: len(client_list(t)) == 2, "開かない")
         stop_wm(t)
         eq(saved_screen(tmp), [])
+        os.makedirs(tmp + "/share/applications")        # ランチャーから起動しても見分ける
+        with open(tmp + "/share/applications/org.x.Svc.desktop", "w") as f:
+            f.write(f"[Desktop Action new]\nExec=true\n[Desktop Entry]\nName=S\nExec=env A=1 {tmp}/svc %U\n")
+        with open(tmp + "/config", "w") as f:
+            f.write("startup false && gtk-launch org.x.Svc\n")
+        t.wm_env["XDG_DATA_DIRS"] = tmp + "/share"
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq(saved_screen(tmp), [])
         with open(tmp + "/config", "w") as f:           # 引数に名前があるだけなら登録する
             f.write("startup true svc\nstartup env X=1 true svc\n")
         t.start_wm()
@@ -5347,7 +5357,7 @@ def session_always(t):
             f.write("always 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # 壊れた行は読み飛ばす
             f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0 0\ta\tb\ttouch @/bad\n60 70 145 149 0 0\tcalc\tS-x-window\t"
-                    'exec "$SXW_SELF" -app calc\n'.replace("@", tmp))
+                    'exec "$SXW_SELF" -app calc\n10 10 10 10 0 0\ta\tb\ttouch @/bad'.replace("@", tmp))
         state_home(t, tmp)
         wait(lambda: app_window(t, "calc"), "開かない")
         t.settle(0.3)
