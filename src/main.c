@@ -718,7 +718,7 @@ int main(int argc, char **argv)
     keys_grab();
     xsettings_init();
     manage_existing();
-    if (!getenv("SXW_RESTARTED") && !took_over && !clients) session_restore();
+    if (!getenv("SXW_RESTARTED") && !took_over) session_restore();
     if (!getenv("SXW_RESTARTED"))
         for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
     unsetenv("SXW_RESTARTED");
