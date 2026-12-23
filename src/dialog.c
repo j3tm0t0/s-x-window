@@ -145,7 +145,13 @@ bool app_run(const char *const *argv)
     pid_t pid = fork();
     if (!pid) {
         setsid();
-        if (fork()) _exit(0);  /* 終わるのを待たなくてよいように、孫として動かす */
+        pid_t child = fork();  /* 終わるのを待たなくてよいように、孫として動かす */
+        if (child > 0) _exit(0);
+        if (child < 0) {
+            int why = errno;
+            while (write(p[1], &why, sizeof why) < 0 && errno == EINTR) {}
+            _exit(127);
+        }
         close(ConnectionNumber(dpy));
         execvp(argv[0], (char *const *)argv);
         int why = errno;

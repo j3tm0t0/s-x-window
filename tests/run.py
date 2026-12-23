@@ -5046,6 +5046,19 @@ def files_paste(t):
         eq(sorted(map(read, os.listdir(to))), ["0", "1", "2", "3"])
         for n in os.listdir(to):
             os.remove(to + "/" + n)
+        with open(to + "/a.txt", "w") as f:             # 同じ名前の別のファイルに替わると、選んだままにしない
+            f.write("new")
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        os.rename(to + "/a.txt", src + "/old")
+        with open(to + "/a.txt", "w") as f:
+            f.write("newer")
+        time.sleep(1.4)
+        t.key("Delete")
+        t.settle(0.5)
+        eq(os.listdir(to), ["a.txt"])
+        os.remove(to + "/a.txt")
+        time.sleep(1.3)
         long = "あ" * 85                                 # 255 バイト
         open(to + "/" + long, "w").close()
         time.sleep(1.3)
@@ -5060,6 +5073,14 @@ def files_paste(t):
         t.key("Delete")
         wait(lambda: not os.listdir(to), "ごみ箱に入れない")
         eq(len(os.listdir(tmp + "/data/Trash/files")), 1)
+        t.key("Escape")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", tmp + "/data/Trash")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")                         # ごみ箱そのものは入れない
+        t.key("Delete")
+        t.settle(0.5)
+        eq(sorted(os.listdir(tmp + "/data/Trash")), ["files", "info"])
 
 
 @test()

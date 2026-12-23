@@ -1455,6 +1455,7 @@ void client_screen_changed(void)
 {
     drag_cancel();
     refit();
+    restack();  /* 置き直した背景のアイコンが、背景のウィンドウの下に入らないように */
 }
 
 /* 同じ接続に、管理しているほかのウィンドウがあるか */
