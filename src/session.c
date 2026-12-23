@@ -202,6 +202,16 @@ static bool command_of(FILE *out, long pid, bool *each)
     /* 引数に相対パスがあってもよいように、同じディレクトリで実行する。分からないか、なくなっていれば、別のファイルを
        使わないように、実行しない */
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
+    /* ./app のように書いて起動したアプリが、後でディレクトリを変えていると、同じ名前の別のファイルになる */
+    const bool relative = *arg != '/' && strchr(arg, '/');
+    char path[sizeof cwd + 256], exe[64];
+    struct stat a_st, b_st;
+    if (relative) {
+        snprintf(exe, sizeof exe, "/proc/%ld/exe", pid);
+        if (snprintf(path, sizeof path, "%s/%s", cwd, arg) >= (int)sizeof path || stat(path, &a_st) || stat(exe, &b_st) ||
+            a_st.st_dev != b_st.st_dev || a_st.st_ino != b_st.st_ino)
+            return false;
+    }
     fputs("cd ", out);
     quote(out, cwd);
     fputs(" 2>/dev/null && exec", out);
@@ -215,7 +225,7 @@ static bool command_of(FILE *out, long pid, bool *each)
             continue;
         }
         fputc(' ', out);
-        quote(out, a);
+        quote(out, relative && a == arg ? path : a);
     }
     return true;
 }
@@ -242,7 +252,8 @@ static long pid_of(Window w)
     if (XGetWMClientMachine(dpy, w, &t) && t.value) {
         const char *there = (const char *)t.value;
         const size_t l = strcspn(there, "."), m = strcspn(here, ".");
-        const bool far = l != m || strncasecmp(there, here, l);
+        /* ドメインまで比べる。片方が短い名前だけなら、短い名前どうしで比べる */
+        const bool far = there[l] && here[m] ? strcasecmp(there, here) : l != m || strncasecmp(there, here, l);
         XFree(t.value);
         if (far) return 0;
     }
@@ -280,6 +291,49 @@ static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, i
     return true;
 }
 
+/* 設定ファイルの startup で実行したプロセス。次もまた実行するので、そのウィンドウは登録しない。登録すると、
+   ログインのたびに 1 つずつ増える。再起動しても忘れないように、環境変数で引き継ぐ */
+static pid_t *startup;
+static int nstartup;
+
+void session_startup(pid_t pid)
+{
+    pid_t *p = pid > 0 ? realloc(startup, (nstartup + 1) * sizeof *p) : NULL;
+    if (!p) return;
+    startup = p;
+    startup[nstartup++] = pid;
+}
+
+void session_carry(bool out)
+{
+    if (out) {
+        char *s = NULL;
+        size_t n = 0;
+        FILE *f = open_memstream(&s, &n);
+        for (int i = 0; f && i < nstartup; i++) fprintf(f, "%d ", (int)startup[i]);
+        if (f) fclose(f);
+        if (s) setenv("SXW_STARTUP", s, 1);
+        free(s);
+        return;
+    }
+    const char *s = getenv("SXW_RESTARTED") ? getenv("SXW_STARTUP") : NULL;
+    for (char *end; s && *s; s = end + (*end == ' ')) {
+        long pid = strtol(s, &end, 10);
+        if (end == s) break;
+        session_startup(pid);
+    }
+    unsetenv("SXW_STARTUP");
+}
+
+static bool from_startup(Window w)
+{
+    const long pid = nstartup ? pid_of(w) : 0;
+    const pid_t leader = pid ? getsid(pid) : -1;  /* spawn は、コマンドごとにセッションを分ける */
+    for (int i = 0; leader > 0 && i < nstartup; i++)
+        if (startup[i] == leader) return true;
+    return false;
+}
+
 /* 1 つのウィンドウを 1 行で書く。x y 幅 高さ 最大化 プロセスの番号、名前、クラス、コマンド */
 static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 {
@@ -291,7 +345,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     FILE *f = open_memstream(&cmd, &n);
     if (!f) return;
     trap_errors();
-    bool ok = XGetClassHint(dpy, c->win, &ch) && ch.res_name && ch.res_class &&
+    bool ok = !from_startup(c->win) && XGetClassHint(dpy, c->win, &ch) && ch.res_name && ch.res_class &&
               !strpbrk(ch.res_name, "\t\n") && !strpbrk(ch.res_class, "\t\n") &&
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
@@ -360,6 +414,12 @@ static long same_program(Window w)
     return blocked && strtoull(blocked + 8, NULL, 16) >> (SESSION_SIGNAL - 1) & 1 ? pid : 0;
 }
 
+static Bool is_reply(Display *d, XEvent *e, XPointer w)
+{
+    return e->type == ClientMessage && e->xclient.window == *(Window *)w &&
+           e->xclient.message_type == XInternAtom(d, SESSION_SAVED, False);
+}
+
 /* ダイアログから、ウィンドウマネージャに登録を頼む。X のメッセージはよそのアプリも送れるので、同じ利用者の
    プロセスだけが送れるシグナルを使う。登録できたら true */
 bool session_ask(Window w)
@@ -371,9 +431,7 @@ bool session_ask(Window w)
     XEvent e;
     if (!pid || sigqueue(pid, SESSION_SIGNAL, (union sigval){.sival_int = (int)w})) return false;
     for (int i = 0; i < 200; i++) {
-        if (XCheckTypedWindowEvent(dpy, w, ClientMessage, &e) &&
-            e.xclient.message_type == XInternAtom(dpy, SESSION_SAVED, False))
-            return e.xclient.data.l[0];
+        if (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) return e.xclient.data.l[0];
         usleep(10000);
     }
     return false;
@@ -394,13 +452,16 @@ void session_changed(void) { save_at = now_ms() + SAVE_AFTER; }
 
 int session_timeout(void)
 {
-    if (!save_at) return -1;
-    long long t = save_at - now_ms();
+    long long at = save_at;
+    if (nwaiting && (!at || give_up < at)) at = give_up;
+    if (!at) return -1;
+    long long t = at - now_ms();
     return t > 0 ? (int)t : 0;
 }
 
 void session_tick(void)
 {
+    if (nwaiting && !still_opening()) session_changed();  /* 開かなかったものを、登録からも除く */
     if (!save_at || now_ms() < save_at) return;
     if (now_ms() < ending_until) {  /* 電源が切れなかったら、そのときに登録する */
         save_at = ending_until;
@@ -409,8 +470,7 @@ void session_tick(void)
     save_at = 0;
     bool always, at_exit;
     session_settings(&always, &at_exit);
-    if (!always) return;
-    session_save();
+    if (always) session_save();
 }
 
 /* 電源を切るときなどは、アプリが先に終わっていくので、いま登録しておく */
@@ -533,7 +593,8 @@ void session_restore(void)
     fclose(f);
     /* s-x-window だけが異常終了したときなど、もう開いているものは開かない */
     Place unused;
-    for (Client *c = clients; c; c = c->next) take(c->win, &unused);
+    for (Client *c = clients; c; c = c->next)
+        if (!c->unmanaged_type && !c->dialog && !c->transient_for) take(c->win, &unused);
     for (int i = 0; i < nwaiting; i++) {
         if (!*waiting[i].cmd || waiting[i].owner) continue;
         pid_t pid = waiting[i].pid = spawn(waiting[i].cmd);

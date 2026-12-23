@@ -4809,6 +4809,39 @@ time.sleep(100)
 
 
 @test()
+def session_relative(t):
+    """相対パスで実行したアプリは、絶対パスで登録する。作業ディレクトリを変えていて、別のファイルになるなら登録しない"""
+    code = """
+import os, sys, time
+from Xlib import X, display
+if sys.argv[1] == "moved":
+    os.chdir("/")
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class(sys.argv[1], "App")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        shutil.copy(os.path.realpath(sys.executable), tmp + "/python")
+        runnable(tmp + "/python")
+        for name in ("stayed", "moved"):
+            t.procs.append(subprocess.Popen(["./python", tmp + "/app.py", name], cwd=tmp,
+                                            env=dict(t.env(), PYTHONHOME=sys.base_prefix)))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq([(r[1], shlex.split(r[3])[5]) for r in rows], [("stayed", tmp + "/./python")])
+
+
+@test()
 def session_dbus_app(t):
     """D-Bus から起動されたアプリは、ウィンドウの数だけコマンドを実行し、1 つのプロセスが開いても元の位置に戻す"""
     code = f"""#!{sys.executable}
@@ -4867,11 +4900,12 @@ def session_startup_twin(t):
     def body(u, tmp):
         state = tmp + "/s-x-window"
         os.mkdir(state)
+        with open(state + "/settings", "w") as f:
+            f.write("at-exit 1\n")
         with open(state + "/screen", "w") as f:
             f.write(f"300 200 120 120 0 0\txclock\tXClock\tsleep 1.2; cd '{tmp}' 2>/dev/null && exec 'xclock'\n")
         stop_wm(u)
         u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
-        os.remove(tmp + "/go") if os.path.exists(tmp + "/go") else None
         u.start_wm()
         wait(lambda: len(client_list(u)) >= 1, "開かない")
         u.settle(0.3)
@@ -4880,6 +4914,11 @@ def session_startup_twin(t):
         wait(lambda: len(client_list(u)) == 2, "開かない")
         u.settle(0.3)
         eq(sum(u.frame(w)[:2] == (300, 200) for w in client_windows(u)), 1)
+        u.press_menu(22, 15, LOGO["再起動"])
+        time.sleep(0.7)
+        u.settle()
+        stop_wm(u)
+        eq(len(saved_screen(tmp)), 1)                   # startup のほうは登録しない
     with_config("startup cd '@' && [ -e s-x-window ] && exec xclock\n", body)
 
 

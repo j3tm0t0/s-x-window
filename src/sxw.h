@@ -278,6 +278,8 @@ bool session_set(bool always, bool at_exit);
 void session_restore(void);
 bool session_save(void);
 void session_changed(void);              /* ウィンドウを開いたり、動かしたりした */
+void session_startup(pid_t pid);           /* 設定ファイルの startup のプロセス */
+void session_carry(bool out);              /* それを、再起動の前後で引き継ぐ */
 bool session_ask(Window w);
 void session_request(Window w);
 void session_ending_by(pid_t pid);       /* 電源を切るなどのコマンドのプロセス */
