@@ -4982,9 +4982,10 @@ time.sleep(100)
         os.chmod(tmp + "/open", 0o777)
         for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
-                          ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "ok2", tmp + "/run"), tmp)):
+                          ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
+                          ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 7, "開かない")
+        wait(lambda: len(client_list(t)) == 8, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)

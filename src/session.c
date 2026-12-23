@@ -331,12 +331,13 @@ static bool safe_to_run(const char *cwd, const char *path)
     return only_ours(at) && realpath(at, real) && only_ours(real);
 }
 
-static bool runnable(const char *cwd, const char *path)
+/* path が、実行できるファイルか。script が真なら、実行ビットのないスクリプトかもしれないので、ふつうのファイルならよい */
+static bool runnable(const char *cwd, const char *path, bool script)
 {
     char at[PATH_MAX];
     struct stat st;
     return *path && snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < (int)sizeof at &&
-           !stat(at, &st) && S_ISREG(st.st_mode) && !access(at, X_OK);
+           !stat(at, &st) && S_ISREG(st.st_mode) && (script || !access(at, X_OK));
 }
 
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
@@ -384,9 +385,11 @@ static bool command_of(FILE *out, long pid, bool *each)
     /* プログラム、スクリプト、引数にある実行ファイル (xterm -e ./script など) */
     if (!safe_to_run(cwd, path) || (runs_script && here && !only_ours(cwd))) return false;
     if (body != arg && found_at(cwd, body) && !safe_to_run(cwd, body)) return false;
+    bool script = false;  /* xterm -e sh script など、ここより前にインタープリタがある */
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
         const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
-        if (runnable(cwd, v) && !safe_to_run(cwd, v)) return false;
+        if (runnable(cwd, v, script) && !safe_to_run(cwd, v)) return false;
+        script |= interpreter(v);
     }
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
