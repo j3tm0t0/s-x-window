@@ -2,6 +2,7 @@
 #include "sxw.h"
 #include <X11/keysym.h>
 #include <stdio.h>
+#include <unistd.h>
 
 #define SW 226
 #define SH 67
@@ -23,12 +24,19 @@ static void draw(Window w, const char *what, bool on, int nbuttons, int down)
     canvas_free(&v);
 }
 
-static void save_now(void)
+static void save_now(Window w)
 {
     XEvent m = {.xclient = {.type = ClientMessage, .window = root, .message_type = XInternAtom(dpy, SESSION_SAVE, False),
                             .format = 32}};
+    m.xclient.data.l[0] = w;
     XSendEvent(dpy, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &m);
     XSync(dpy, False);
+    /* s-x-window は、このウィンドウのプロセスを確かめてから登録する。終わるまで閉じない */
+    for (int i = 0; i < 200; i++) {
+        if (XCheckTypedWindowEvent(dpy, w, ClientMessage, &m)) return;
+        usleep(10000);
+    }
+    fputs("s-x-window: 画面を登録できない\n", stderr);
 }
 
 static int dialog(const char *name, const char *title, const char *what, bool start)
@@ -74,7 +82,7 @@ static int dialog(const char *name, const char *title, const char *what, bool st
                 continue;
             }
         }
-        if (act == 2) save_now();
+        if (act == 2) save_now(w);
         break;
     }
     XCloseDisplay(dpy);

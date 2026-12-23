@@ -4495,6 +4495,45 @@ time.sleep(100)
 
 
 @test()
+def session_save_request(t):
+    """よそのアプリが頼んでも登録しない。同じプロセスの 1 つ目が先に閉じても、開いていないウィンドウのコマンドを残す"""
+    code = """
+import sys, time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("one0", "One")
+w.map()
+d.sync()
+time.sleep(1)
+w.destroy()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/one.py", "w") as f:
+            f.write(code)
+        cmd = f"exec {sys.executable} {tmp}/one.py"
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"100 100 80 50 0 1\tone0\tOne\t{cmd}\n300 100 80 50 0 1\tone1\tOne\t\n")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        wait(lambda: not client_list(t), "閉じない")
+        before = saved_screen(tmp)
+        win = t.window(100, 60, "other")
+        message(t, t.root, "_SXW_SAVE_SCREEN", win.id)
+        t.settle(0.3)
+        eq(saved_screen(tmp), before)
+        win.destroy()
+        t.settle()
+        stop_wm(t)
+        eq([r[1:] for r in saved_screen(tmp)], [["one1", "One", cmd]])
+
+
+@test()
 def session_after_failed_poweroff(t):
     """電源を切れなかったら、その後の変化も登録する。ほかの WM と入れ替わったときは、開き直さない"""
     with tempfile.TemporaryDirectory() as tmp:

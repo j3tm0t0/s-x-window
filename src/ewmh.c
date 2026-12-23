@@ -174,7 +174,7 @@ void ewmh_message(const XClientMessageEvent *e)
     if (e->format != 32) return;
     const long *l = e->data.l;
     if (e->window == root && e->message_type == XInternAtom(dpy, SESSION_SAVE, False)) {
-        session_save();
+        session_request(l[0]);
         return;
     }
     if (e->message_type == _NET_REQUEST_FRAME_EXTENTS) {  /* まだ開いていないウィンドウからも届く */
