@@ -172,6 +172,12 @@ static void intern_atoms(void)
 #undef X
 }
 
+static Bool is_change(Display *dp, XEvent *e, XPointer unused)
+{
+    (void)dp, (void)unused;
+    return e->type == UnmapNotify || e->type == ConfigureRequest;
+}
+
 static Bool is_time(Display *dp, XEvent *e, XPointer w)
 {
     (void)dp;
@@ -799,12 +805,13 @@ int main(int argc, char **argv)
     for (;;) {  /* 終わる直前にアプリが隠したものは、隠したことにする。管理をやめるときにグラブが解けるので、かけ直す */
         XGrabServer(dpy);
         XSync(dpy, False);
-        if (XCheckTypedEvent(dpy, UnmapNotify, &late)) {
+        /* 届いた順に扱う。大きさを変えた後で隠したものや、別の親へ移したものを取り違えないように。大きさを変えると、
+           UnmapGravity のウィンドウが隠れることがあるので、なくなるまで繰り返す */
+        if (!XCheckIfEvent(dpy, &late, is_change, NULL)) break;
+        if (late.type == UnmapNotify) {
             handle(&late);
             continue;
         }
-        /* 大きさを変えると、UnmapGravity のウィンドウが隠れることがある。もう一度 UnmapNotify から調べる */
-        if (!XCheckTypedEvent(dpy, ConfigureRequest, &late)) break;
         Client *c = client_by_window(late.xconfigurerequest.window);
         if (!c || !client_moved_away(c)) client_configure_request(&late.xconfigurerequest);
     }

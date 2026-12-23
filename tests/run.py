@@ -1535,12 +1535,15 @@ def embedded_while_exiting(t):
     home.map()
     t.settle()
     os.kill(t.wm.pid, signal.SIGSTOP)
-    a.reparent(home, 0, 0)
+    a.configure(x=30, y=40, width=150, height=90)       # 移す前の要求を、移した先で当てはめない
+    a.reparent(home, 5, 6)
     t.d.sync()
     t.wm.terminate()
     os.kill(t.wm.pid, signal.SIGCONT)
     t.wm.wait()
     eq(a.query_tree().parent.id, home.id)
+    g = a.get_geometry()
+    eq((g.x, g.y, g.width, g.height), (5, 6, 200, 100))
 
 
 @test()
