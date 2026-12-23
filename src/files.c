@@ -549,18 +549,29 @@ static int rename_new(const char *from, const char *to)
 {
     if (!renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)) return 0;
     if (errno != EINVAL && errno != ENOSYS) return -1;
-    /* exFAT などでは使えない。空のものを先に作って名前を取り、それと置き換える */
     struct stat st;
     if (lstat(from, &st)) return -1;
-    const bool dir = S_ISDIR(st.st_mode);
-    int fd = -1;
-    if (dir ? mkdir(to, 0700) : (fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0) return -1;
-    if (fd >= 0) close(fd);
-    if (!rename(from, to)) return 0;
+    if (S_ISDIR(st.st_mode)) {  /* 空のフォルダを先に作り、置き換える。ほかのアプリが何か入れていれば、失敗する */
+        if (mkdir(to, 0700)) return -1;
+        if (!rename(from, to)) return 0;
+        const int why = errno;
+        rmdir(to);
+        return errno = why, -1;
+    }
+    if (!link(from, to)) return unlink(from);
+    if (errno == EEXIST) return -1;
+    /* exFAT などでは、リンクも作れない。空のファイルで名前を取り、置き換える直前に、そのままかを確かめる */
+    struct stat own, now;
+    const int fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    const bool ok = !fstat(fd, &own);
+    close(fd);
+#define MINE (ok && !lstat(to, &now) && now.st_dev == own.st_dev && now.st_ino == own.st_ino && !now.st_size)
+    if (MINE && !rename(from, to)) return 0;
     const int why = errno;
-    if (dir) rmdir(to);
-    else unlink(to);
-    return errno = why, -1;
+    if (MINE) unlink(to);
+#undef MINE
+    return errno = why ? why : EEXIST, -1;
 }
 
 /* path か、その下に、マウントしたものがあるか。rm の --one-file-system は、同じファイルシステムの別の場所をマウント
@@ -618,7 +629,7 @@ static size_t root_length;
 
 static int visit(const char *path, const struct stat *st, int type, struct FTW *at)
 {
-    (void)type;
+    if (type == FTW_DNR || type == FTW_NS) look.locked = true;  /* 中を調べられない */
     mix(&look.sum, path + root_length, strlen(path + root_length) + 1);
     mix(&look.sum, &st->st_ino, sizeof st->st_ino);
     mix(&look.sum, &st->st_size, sizeof st->st_size);
