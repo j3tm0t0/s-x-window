@@ -250,6 +250,8 @@ static bool opened_each(long pid)
     return has_env(pid, want);
 }
 
+static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
+
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
 static bool command_of(FILE *out, long pid, bool *each)
 {
@@ -261,6 +263,7 @@ static bool command_of(FILE *out, long pid, bool *each)
     const char *base = strrchr(arg, '/');
     if (!strcmp(base ? base + 1 : arg, "gnome-terminal-server")) {
         fputs("exec gnome-terminal", out);
+        snprintf(subject, sizeof subject, "gnome-terminal");
         *each = true;
         return true;
     }
@@ -269,19 +272,25 @@ static bool command_of(FILE *out, long pid, bool *each)
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path)) return false;
-    /* スクリプトは、2 つ目の引数に入る。相対パスで見つからなければ、後でディレクトリを変えている */
-    const char *script = arg + strlen(arg) + 1;
-    if (script < arg + n && *script != '/' && *script != '-' && !strstr(script, "://") &&
-        (strchr(script, '/') || interpreter(arg))) {
+    /* python3 などが実行しているスクリプトは、オプションの後に入る。相対パスで見つからなければ、後でディレクトリを変えている */
+    const bool runs = interpreter(arg);
+    char *next = arg + strlen(arg) + 1;
+    bool text = false;  /* -c の後はプログラムの文、-m の後はモジュールの名前。gjs では -m の後もファイル */
+    for (; runs && next < arg + n && *next == '-'; next += strlen(next) + 1)
+        if (!strcmp(next, "-c") || !strcmp(next, "-e") || !strcmp(next, "-m")) text = true;
+    const char *script = text && *next != '/' ? arg + n : next;
+    if (script < arg + n && *script != '/' && *script != '-' && !strstr(script, "://") && (strchr(script, '/') || runs)) {
         char at[sizeof cwd + 1024];
         if (snprintf(at, sizeof at, "%s/%s", cwd, script) >= (int)sizeof at || access(at, F_OK)) return false;
     }
+    const char *subj = runs && script < arg + n ? script : arg, *slash = strrchr(subj, '/');
+    if (slash) subj = slash + 1;
+    if (strlen(subj) >= sizeof subject) return false;  /* ファイルの名前は 255 バイトまで */
+    strcpy(subject, subj);
     /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
        「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
-    int options = 0;
-    const char *service = NULL, *last = arg;
-    for (char *a = arg; a < arg + n; a += strlen(a) + 1) options += *a == '-', last = a;
-    if (options == 1 && !strcmp(last, "--gapplication-service")) service = last;
+    const char *service = NULL, *last = runs && next < arg + n ? next + strlen(next) + 1 : next;
+    if (last < arg + n && !strcmp(last, "--gapplication-service") && last + strlen(last) + 1 >= arg + n) service = last;
     *each = service || opened_each(pid);
     fputs("cd ", out);
     quote(out, cwd);
@@ -507,20 +516,11 @@ static bool resolve(const char *name, char *real)
 
 /* D-Bus から起動されるアプリは、startup のプロセスとは別のプロセスがウィンドウを開く。cmd のプログラムが、
    startup のどれかに書いてあれば true */
-static bool named_in_startup(const char *cmd)
+static bool named_in_startup(void)
 {
-    const char *p = strstr(cmd, "&& exec ");  /* フォルダの名前に「exec 」があっても間違えない */
-    char word[256];
-    p = p ? p + 8 : !strncmp(cmd, "exec ", 5) ? cmd + 5 : NULL;
-    if (!p) return false;
-    if (!strncmp(p, "'/usr/bin/python", 16) && strchr(p, ' ')) p = strchr(p, ' ') + 1;
-    p += strspn(p, "'");
-    size_t l = strcspn(p, "' ");
-    for (const char *q = p; q < p + l; q++)
-        if (*q == '/') l -= q + 1 - p, p = q + 1, q = p - 1;
-    if (!l || l >= sizeof word) return false;
-    memcpy(word, p, l);
-    word[l] = 0;
+    const char *word = subject;
+    const size_t l = strlen(word);
+    if (!l) return false;
     for (int i = 0; i < conf.startup.n; i++) {
         bool program = true, after = false;  /* 次の語が、引数ではなくプログラム。ほかのプログラムを実行するものの後ろ */
         for (const char *s = conf.startup.item[i].cmd; *s;) {
@@ -566,7 +566,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
-    if (ok && !group && *cmd && named_in_startup(cmd)) ok = false;
+    if (ok && !group && *cmd && named_in_startup()) ok = false;
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
