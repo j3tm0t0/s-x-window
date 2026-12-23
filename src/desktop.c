@@ -175,7 +175,7 @@ static void add_default_apps(void)
     bool ptyxis = term && strstr(term, "/ptyxis");
     free(term);
     add_app("コンソール", CMDS(ptyxis ? "ptyxis --standalone" : "x-terminal-emulator", "ptyxis --standalone", "gnome-terminal", "xterm"));
-    add_app("文字選択", CMDS("gnome-characters", "gucharmap", "kcharselect", "xfd -fn fixed"));
+    add_own(&menu_machine, "文字選択", "chars");
     add_own(&menu_machine, "電卓", "calc");
     add_own(&menu_machine, "時計", "clock");
     add_app("コントロールパネル",
@@ -192,6 +192,7 @@ static void build_menus(void)
 {
     menu_add(&menu_logo, "シェル情報", ACT_ABOUT, NULL);
     add_own(&menu_logo, "メモリ情報", "meminfo");
+    add_own(&menu_logo, "クリップボード", "clipboard");
     menu_add(&menu_logo, "全クローズ", ACT_CLOSE_ALL, NULL);
     menu_add(&menu_logo, "", ACT_SEPARATOR, NULL);
     menu_add(&menu_logo, "再起動", ACT_RESTART, NULL);

@@ -273,6 +273,7 @@ int app_main(const char *name);  /* その名前のアプリがなければ -1 *
 Window app_window(const char *name, const char *title, int w, int h, AppFrame frame);
 void app_resizable(Window win, int w, int h);
 void app_shape(Window w, const Rect *r, int n);
+long long app_now(void);
 bool app_event(XEvent *e, int ms);
 bool app_closed(const XEvent *e);
 void app_move(const XButtonEvent *e);

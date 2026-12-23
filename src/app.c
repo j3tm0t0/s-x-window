@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 int app_main(const char *name)
 {
@@ -67,6 +68,14 @@ void app_shape(Window w, const Rect *r, int n)
     if (n > 8) n = 8;
     for (int i = 0; i < n; i++) x[i] = (XRectangle){r[i].x * scale, r[i].y * scale, r[i].w * scale, r[i].h * scale};
     XShapeCombineRectangles(dpy, w, ShapeBounding, 0, 0, x, n, ShapeSet, Unsorted);
+}
+
+/* 単調に増える時刻 (ミリ秒) */
+long long app_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
 /* イベントを 1 つ取る。ms ミリ秒 (負ならいつまでも) 待っても届かなければ false */

@@ -147,7 +147,8 @@ int clipboard_main(void)
     long long next = 0;  /* 次に中身を調べる時刻 */
     for (;;) {
         XEvent e;
-        int wait = scroll_wait(&bar), rest = next - app_now();
+        int wait = scroll_wait(&bar);
+        long long rest = next - app_now();
         if (rest <= 0) {  /* 中身が変わったかどうかを、1 秒ごとに調べる */
             request(w);
             next = app_now() + 1000;

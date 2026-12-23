@@ -49,7 +49,7 @@ def rows(*labels):
     return {name: 16 * i + 10 for i, name in enumerate(labels)}
 
 
-LOGO = rows("シェル情報", "メモリ情報", "全クローズ", "", "再起動", "終了")
+LOGO = rows("シェル情報", "メモリ情報", "クリップボード", "全クローズ", "", "再起動", "終了")
 MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "ブラウザ")
 
 class Session:
@@ -2746,9 +2746,9 @@ def menu_looks(t):
     t.grab()
     px = lambda i, j: t.px(x + i * s, y + j * s)
     eq([px(i, 1) for i in range(1, 152)], [W] * 151)
-    eq([px(1, j) for j in range(1, 98)], [W] * 97)
-    eq([px(i, 98) for i in range(1, 153)], [K] * 152)
-    eq([px(152, j) for j in range(2, 99)], [K] * 97)
+    eq([px(1, j) for j in range(1, 114)], [W] * 113)
+    eq([px(i, 114) for i in range(1, 153)], [K] * 152)
+    eq([px(152, j) for j in range(2, 115)], [K] * 113)
     eq({px(i, 18) for i in range(2, 13)}, {D})
     eq({px(i, 33) for i in range(80, 152)}, {D})
     eq({px(i, 34) for i in range(2, 152)}, {L})
@@ -4030,6 +4030,131 @@ def meminfo_app(t):
         for left, right in ((20, 100), (100, 168)):
             assert any(t.px(x + i * t.s, y + (22 + 16 + 20 * row + j) * t.s) == K
                        for i in range(left, right) for j in range(12)), f"{row + 1} 行目に文字がない"
+
+
+@test(1, 2)
+def chars_app(t):
+    s = t.s
+    t.press_menu(22, 45, MACHINE["文字選択"])
+    wait(lambda: app_window(t, "chars"), "文字選択が開かない")
+    t.settle(0.4)
+    x, y, w, h = t.frame(app_window(t, "chars"))
+    eq((w, h), (396 * s, 222 * s))
+    x, y = x + s, y + 22 * s
+    t.move(0, 0)
+    t.check(x, y, [(K, 12, 5, 380, 5), (W, 13, 126, 381, 126), (W, 26, 11, 29, 119), (K, 62, 10, 353, 10),
+                   (W, 64, 12, 80, 12), (K, 81, 13, 81, 28), (K, 83, 29, 99, 29), (W, 358, 10, 358, 120),
+                   (K, 374, 12, 375, 122), (W, 12, 150, 381, 160), (W, 334, 179, 374, 179), (K, 375, 180, 375, 196)])
+
+    def cell(row, col):
+        t.click(x + (64 + 18 * col + 9) * s, y + (12 + 18 * row + 9) * s)
+
+    def send():
+        t.click(x + 350 * s, y + 187 * s)
+        t.settle(0.1)
+        return clipboard(t)
+    cell(4, 0)                                          # 8180 は ÷
+    cell(4, 7)
+    cell(3, 15)                                         # 817F は文字がない
+    eq(send(), "÷∞")
+    t.key("BackSpace")
+    t.key("a")
+    eq(send(), "÷a")
+    t.click(x + 366 * s, y + (10 + 36) * s)             # 1 行進む
+    cell(4, 1)
+    eq(send(), "÷a¢")
+    t.click(x + 366 * s, y + (10 + 105) * s)            # 1 画面進む
+    t.key("Page_Up")
+    t.drag(x + 366 * s, y + 20 * s, x + 366 * s, y + 190 * s)       # 最後まで進む
+    cell(5, 1)
+    eq(send(), "÷a¢" + bytes((0xEA, 0xA1)).decode("shift_jis"))
+    t.drag(x + 366 * s, y + 110 * s, x + 366 * s, y - 50 * s)       # 先頭まで戻る
+    cell(2, 1)
+    eq(send()[-1], "A")
+    t.key("Escape")
+    wait(lambda: not app_window(t, "chars"), "Esc で閉じない")
+
+
+def own_clipboard(t, data, kind="UTF8_STRING"):
+    """クリップボードに data を置く。別のプロセスで動かす"""
+    code = f"""
+import sys
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+a = d.intern_atom
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionClear:
+        break
+    if e.type != X.SelectionRequest:
+        continue
+    prop = e.property
+    if e.target == a("TARGETS"):
+        e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r})])
+    elif e.target == a({kind!r}):
+        e.requestor.change_property(prop, a({kind!r}), 8, {data!r})
+    else:
+        prop = X.NONE
+    e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                 target=e.target, property=prop))
+    d.flush()
+"""
+    p = subprocess.Popen([sys.executable, "-c", code], env=t.env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+
+
+@test(1, 2)
+def clipboard_app(t):
+    s = t.s
+    t.press_menu(22, 15, LOGO["クリップボード"])
+    wait(lambda: app_window(t, "clipboard"), "クリップボードが開かない")
+    win = app_window(t, "clipboard")
+    t.settle(0.4)
+    x, y, w, h = t.frame(win)
+    eq((w, h), (258 * s, (143 + 22 + 19) * s))
+    x, y = x + s, y + 22 * s
+
+    def lines():
+        """中身を描いた行の番号"""
+        t.move(0, 0)
+        t.settle(1.3)
+        t.grab()
+        return [i for i in range(7) if any(t.px(x + a * s, y + (37 + 14 * i + b) * s) == K
+                                           for a in range(4, 230) for b in range(12))]
+    eq(lines(), [])                                     # 空のときの文は、薄い色で描く
+    t.check(x, y, [(K, 22, 20, 52, 20), (D, 24, 22, 51, 26), (K, 98, 20, 101, 21), (W, 0, 31, 255, 31),
+                   (K, 0, 32, 255, 32), (W, 238, 34, 253, 34), (K, 254, 36, 255, 142)])
+    own_clipboard(t, "一\n\n三".encode())
+    eq(lines(), [0, 2])
+    own_clipboard(t, b"x" * 38 + b"yy")                 # 1 行に入るのは 37 文字
+    eq(lines(), [0, 1])
+    t.click(x + 180 * s, y + 24 * s)                    # 16 進表示。40 バイトは 5 行
+    eq(lines(), [0, 1, 2, 3, 4])
+    t.click(x + 36 * s, y + 24 * s)                     # リスト表示。TARGETS と UTF8_STRING
+    eq(lines(), [0, 1])
+    t.key("Tab")                                        # 内容表示
+    own_clipboard(t, b"\x89PNG", "image/png")
+    eq(lines(), [])
+    own_clipboard(t, b"\n" * 30 + b"z")
+    eq(lines(), [])
+    t.key("End")
+    eq(lines(), [6])
+    win.configure(width=400 * s, height=250 * s)        # 大きくすると、入る分だけ戻る
+    t.settle(0.4)
+    x, y, w, h = t.frame(win)
+    eq((w, h), (402 * s, (250 + 41) * s))
+    x, y = x + s, y + 22 * s
+    t.check(x, y, [(W, 382, 34, 397, 34), (K, 398, 36, 399, 249)])
+    eq(lines(), [])
+    win.configure(width=10, height=10)                  # 小さくしすぎない
+    t.settle(0.4)
+    eq(t.frame(win)[2:], (212 * s, (110 + 41) * s))
 
 
 @test()

@@ -4,8 +4,8 @@ s-x-window (0.2.0) resolute; urgency=medium
   * Publish under the MIT licence.
   * Add a browser to the X68000 menu.
   * Keep maximized windows clear of the icons at the left by default.
-  * Add a clock, a calculator and memory information that look like the ones of
-    SX-Window.
+  * Add a clock, a calculator, a character picker, a clipboard viewer and memory
+    information that look like the ones of SX-Window.
   * Suspend with the power button, and ask how to quit when quitting.
 
  -- j3tm0t0 <j3tm0t0@users.noreply.github.com>  Wed, 23 Dec 2026 02:00:00 +0900

@@ -3,7 +3,6 @@
 #include <X11/keysym.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #define MW 224
@@ -76,13 +75,6 @@ static void draw(Window w, const long long *v)
     canvas_free(&c);
 }
 
-static long long now(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
-}
-
 int meminfo_main(void)
 {
     Window w = app_window("meminfo", "メモリ情報", MW, MH, APP_NORMAL);
@@ -92,13 +84,13 @@ int meminfo_main(void)
     for (;;) {
         XEvent e;
         bool redraw = false;
-        long long rest = next - now();
+        long long rest = next - app_now();
         if (app_event(&e, rest > 0 ? rest : 0)) {
             if (app_closed(&e) || (e.type == KeyPress && XLookupKeysym(&e.xkey, 0) == XK_Escape)) break;
             if (e.type == Expose && !e.xexpose.count) redraw = true;
-            else if (now() < next) continue;
+            else if (app_now() < next) continue;
         }
-        next = now() + 2000;
+        next = app_now() + 2000;
         v[0] = item("MemTotal");
         v[1] = item("MemAvailable");
         v[2] = largest();
