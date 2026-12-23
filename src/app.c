@@ -177,7 +177,19 @@ static long receive(Window w, Atom prop, size_t max, Fetched *f)
     return got;
 }
 
-/* クリップボードの中身を target の種類で受け取る。1 秒待っても届かなければあきらめる。
+/* X サーバーの時刻。分からなければ CurrentTime */
+static Time stamp(Window w)
+{
+    Atom a = XInternAtom(dpy, "_SXW_TIME", False);
+    long long end = now_ms() + 1000;
+    XEvent e;
+    XChangeProperty(dpy, w, a, XA_INTEGER, 32, PropModeAppend, NULL, 0);
+    while (await(w, PropertyNotify, &e, end))
+        if (e.xproperty.atom == a) return e.xproperty.time;
+    return CurrentTime;
+}
+
+/* クリップボードの中身を target の種類で受け取る。t が CurrentTime なら、いまの時刻で求める。1 秒待っても届かなければあきらめる。
    待っている間の操作は、受け取った後に処理される。data は使い終わったら free する */
 FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
 {
@@ -187,6 +199,7 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     Atom prop = XInternAtom(dpy, name, False);
     XEvent e;
     *f = (Fetched){0};
+    if (t == CurrentTime) t = stamp(w);  /* 前に求めたものへの遅れた返事と、時刻で見分ける */
     XDeleteProperty(dpy, w, prop);
     XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), target, prop, w, t);
     long long end = now_ms() + 1000;

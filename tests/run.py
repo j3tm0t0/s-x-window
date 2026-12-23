@@ -4770,6 +4770,64 @@ time.sleep(100)
 
 
 @test()
+def session_packaged(t):
+    """snap のアプリは snap run で、D-Bus から起動されたアプリは --gapplication-service を除いて登録する"""
+    if os.geteuid() or os.path.exists("/snap"):         # Docker の中だけで確かめる
+        return
+    code = """
+import sys, time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class(sys.argv[1], "App")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        try:
+            os.makedirs("/snap/web/1")
+            shutil.copy(os.path.realpath(sys.executable), "/snap/web/1/python")
+            for exe, name, env in (("/snap/web/1/python", "good", "web"), ("/snap/web/1/python", "bad", "web;x"),
+                                   (sys.executable, "plain", "web")):
+                t.procs.append(subprocess.Popen([exe, "-c", code.replace("\n", ";").strip(";"), name, "--gapplication-service"],
+                                                env=dict(t.env(), SNAP_INSTANCE_NAME=env, PYTHONHOME=sys.base_prefix)))
+            wait(lambda: len(client_list(t)) == 3, "開かない")
+            stop_wm(t)
+        finally:
+            shutil.rmtree("/snap")
+        rows = {r[1]: r[3] for r in saved_screen(tmp)}
+        eq((sorted(rows), rows["good"]), (["good", "plain"], "exec snap run web"))
+        assert rows["plain"].endswith(" 'plain'"), rows
+
+
+@test()
+def session_startup_twin(t):
+    """登録した画面と startup に同じコマンドがあっても、登録した位置には、登録した画面のために実行したほうを置く"""
+    def body(u, tmp):
+        state = tmp + "/s-x-window"
+        os.mkdir(state)
+        with open(state + "/screen", "w") as f:
+            f.write(f"300 200 120 120 0 0\txclock\tXClock\tsleep 1.2; cd '{tmp}' 2>/dev/null && exec 'xclock'\n")
+        stop_wm(u)
+        u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+        os.remove(tmp + "/go") if os.path.exists(tmp + "/go") else None
+        u.start_wm()
+        wait(lambda: len(client_list(u)) >= 1, "開かない")
+        u.settle(0.3)
+        first = client_windows(u)[0]
+        assert u.frame(first)[:2] != (300, 200), "startup のほうが位置を取った"
+        wait(lambda: len(client_list(u)) == 2, "開かない")
+        u.settle(0.3)
+        eq(sum(u.frame(w)[:2] == (300, 200) for w in client_windows(u)), 1)
+    with_config("startup cd '@' && [ -e s-x-window ] && exec xclock\n", body)
+
+
+@test()
 def session_group_closed(t):
     """同じプロセスの 1 つ目が先に閉じても、開いていないウィンドウのコマンドを残す"""
     code = """
