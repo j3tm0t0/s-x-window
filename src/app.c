@@ -224,8 +224,7 @@ static FetchStatus fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     if (got != -2) return got == -3 ? FETCH_BIG : FETCH_REFUSED;
     FetchStatus r = FETCH_TIMEOUT;
     bool big = false;
-    long long until = now_ms() + 1000;
-    while (await(w, PropertyNotify, &e, until)) {
+    while (await(w, PropertyNotify, &e, limit)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
         long n = receive(w, prop, max, f);
         if (!n && !big) return FETCH_OK;
@@ -237,7 +236,6 @@ static FetchStatus fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
             break;
         }
         if (big) f->len = 0;
-        until = now_ms() + 1000 < limit ? now_ms() + 1000 : limit;
     }
     free(f->data);
     f->data = NULL;

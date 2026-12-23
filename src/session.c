@@ -327,11 +327,9 @@ static bool command_of(FILE *out, long pid, bool *each)
     }
     const char *body = arg;
     if (runs_script && !(body = script_in(arg, arg + n, cwd))) return false;
-    /* 同じ名前の別のスクリプトを実行しないように、相対パスなら、どこのものか分かるときだけ登録する。python3 の -c と -m も、
-       作業ディレクトリにあるファイルを読み込む */
-    bool here = body != arg && *body != '/';
-    for (const char *a = second; runs_script && a < arg + n && a != body && *a == '-'; a += strlen(a) + 1)
-        here |= strpbrk(a, "mcer") != NULL;  /* -mapp のように、値をつなげて書いたもの */
+    /* 作業ディレクトリが変わっていると、同じ名前の別のファイルを実行することがある。1 つ目の引数が絶対パスのスクリプトなら
+       関係ない。オプションの後ろは、どれがスクリプトかを決められない (perl -I /opt/lib app.pl など) */
+    const bool here = runs_script && second < arg + n && *second != '/';
     if (here && !never_moved(pid, &own)) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
@@ -866,6 +864,29 @@ static bool owns(pid_t pid)
 
 /* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
    同じ group のほかのウィンドウを開いたプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
+/* 開いているウィンドウを g の登録と照らし合わせた、合い方。合うものが多く、足りないものが少ないほど大きい */
+static int likeness(int g, long pid)
+{
+    int score = 0;
+    for (int i = 0; i < nwaiting; i++) {
+        if (waiting[i].group != g) continue;
+        int nth = 0;  /* 同じ種類の何番目か */
+        for (int j = 0; j < i; j++)
+            nth += waiting[j].group == g && !strcmp(waiting[j].name, waiting[i].name) && !strcmp(waiting[j].class, waiting[i].class);
+        bool open = false;
+        for (Client *c = clients; c && !open; c = c->next) {
+            XClassHint ch = {0};
+            if (c->unmanaged_type || c->dialog || c->transient_for || pid_of(c->win) != pid) continue;
+            open = XGetClassHint(dpy, c->win, &ch) && ch.res_name && ch.res_class && !strcmp(ch.res_name, waiting[i].name) &&
+                   !strcmp(ch.res_class, waiting[i].class) && !nth--;
+            if (ch.res_name) XFree(ch.res_name);
+            if (ch.res_class) XFree(ch.res_class);
+        }
+        score += open ? 100 : -1;
+    }
+    return score;
+}
+
 static bool take(Window w, Place *p)
 {
     XClassHint ch = {0};
@@ -889,6 +910,10 @@ static bool take(Window w, Place *p)
         int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
                   : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
         if (fit > best) best = fit, found = i;
+        /* 同じコマンドのプロセスがいくつもあれば、開いているウィンドウがいちばん合うものにする */
+        else if (fit == 1 && best == 1 && s->group && s->group != waiting[found].group &&
+                 likeness(s->group, pid) > likeness(waiting[found].group, pid))
+            found = i;
     }
     if (found >= 0) {
         *p = waiting[found].place;
