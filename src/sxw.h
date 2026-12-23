@@ -304,6 +304,7 @@ typedef struct {
     Atom type;
 } Fetched;
 FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f);
+FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f);
 char *app_paste(Window w, Time t);
 bool app_clipboard(const XEvent *e);
 

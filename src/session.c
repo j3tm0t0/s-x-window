@@ -20,6 +20,7 @@ typedef struct {
     Place place;
     char *name, *class;    /* WM_CLASS */
     char *cmd;
+    pid_t pid;             /* cmd を実行したプロセス */
 } Saved;
 
 static Saved *waiting;     /* 開くのを待っているウィンドウ */
@@ -278,6 +279,32 @@ void session_exit(void)
 
 /* ---- 開き直す ---- */
 
+/* w にあたる記録の番号。なければ -1。同じ種類のウィンドウが違う順で開いても、取り違えないように、実行した
+   プロセス、コマンド、同じプロセスの 2 つ目からのウィンドウの順に照らし合わせる */
+static int match(Window w)
+{
+    XClassHint ch = {0};
+    char *cmd = NULL;
+    size_t len = 0;
+    int found = -1, best = 0, npids = 0;
+    long pids[1], pid = pid_of(w);
+    pid_t leader = pid ? getsid(pid) : -1;  /* spawn は、コマンドごとにセッションを分ける */
+    if (!XGetClassHint(dpy, w, &ch)) return -1;
+    FILE *f = open_memstream(&cmd, &len);
+    bool known = f && ch.res_name && ch.res_class && write_command(f, w, &ch, pids, &npids);
+    if (f) fclose(f);
+    for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
+        const Saved *s = &waiting[i];
+        if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
+        int fit = s->pid > 0 && s->pid == leader ? 3 : known && cmd && *s->cmd && !strcmp(s->cmd, cmd) ? 2 : !*s->cmd;
+        if (fit > best) best = fit, found = i;
+    }
+    free(cmd);
+    if (ch.res_name) XFree(ch.res_name);
+    if (ch.res_class) XFree(ch.res_class);
+    return found;
+}
+
 void session_restore(void)
 {
     char p[4096], *line = NULL;
@@ -305,26 +332,25 @@ void session_restore(void)
         s.class = strdup(class);
         s.cmd = strdup(rest);
         waiting[nwaiting++] = s;
-        if (*rest) spawn(rest);
     }
     free(line);
     fclose(f);
+    /* s-x-window だけが異常終了したときなど、もう開いているものは開かない */
+    for (Client *c = clients; c; c = c->next) {
+        int i = match(c->win);
+        if (i >= 0) forget(i);
+    }
+    for (int i = 0; i < nwaiting; i++)
+        if (*waiting[i].cmd) waiting[i].pid = spawn(waiting[i].cmd);
     give_up = now_ms() + WAIT_FOR;
 }
 
 bool session_claim(Window w, Place *p)
 {
     if (!still_opening()) return false;  /* 後から自分で開いたものまで動かさない */
-    XClassHint ch = {0};
-    bool found = false;
-    if (!XGetClassHint(dpy, w, &ch)) return false;
-    for (int i = 0; ch.res_name && ch.res_class && i < nwaiting && !found; i++)
-        if (!strcmp(waiting[i].name, ch.res_name) && !strcmp(waiting[i].class, ch.res_class)) {
-            *p = waiting[i].place;
-            forget(i);
-            found = true;
-        }
-    if (ch.res_name) XFree(ch.res_name);
-    if (ch.res_class) XFree(ch.res_class);
-    return found;
+    int i = match(w);
+    if (i < 0) return false;
+    *p = waiting[i].place;
+    forget(i);
+    return true;
 }

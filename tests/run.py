@@ -4243,6 +4243,8 @@ def clipboard_app(t):
     t.key("Tab")                                        # 内容表示
     own_clipboard(t, b"\x89PNG", "image/png")
     eq(lines(), [])
+    own_clipboard(t, b"caf\xe9", "STRING")               # UTF8_STRING を渡せない持ち主
+    eq(lines(), [0])
     p = own_clipboard(t, b"abc")
     eq(lines(), [0])
     p.send_signal(signal.SIGSTOP)                       # 持ち主が返事をしなければ、そのことを出す
@@ -4415,6 +4417,37 @@ def session_real_command(t):
         eq(forged[1:3], ["forged", "Forged"])
         with open("/proc/self/cmdline") as f:
             eq(shlex.split(forged[3])[1:], f.read().split("\0")[:-1])
+
+
+@test()
+def session_same_class(t):
+    """同じ種類のウィンドウが、登録と違う順で開いても取り違えない。もう開いているものは、開かない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        def rows(*rows):
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.writelines("\t".join(r) + "\n" for r in rows)
+        def positions():
+            return sorted(t.frame(w)[:2] for w in client_windows(t))
+        late = "sleep 1.5; exec xclock -geometry 60x60"
+        rows(("50 60 100 100 0", "xclock", "XClock", late), ("300 200 120 120 0", "xclock", "XClock", "exec xclock"))
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        eq(positions(), [(300, 200)])
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        eq(positions(), [(50, 60), (300, 200)])
+        t.wm.kill()                                     # 異常終了。ウィンドウは残る
+        t.wm.wait()
+        t.settle(0.3)
+        rows(("50 60 100 100 0", "xclock", "XClock", "exec 'xclock' '-geometry' '60x60'"),
+             ("300 200 120 120 0", "xclock", "XClock", "exec 'xclock'"),
+             ("400 50 145 149 0", "calc", "S-x-window", 'exec "$SXW_SELF" -app calc'))
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 3, "開かない")
+        t.settle(0.8)
+        eq((len(client_list(t)), t.frame(app_window(t, "calc"))[:2]), (3, (400, 50)))
 
 
 @test()

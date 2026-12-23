@@ -151,20 +151,23 @@ static bool await(Window w, int type, XEvent *e, long long until)
     }
 }
 
-/* prop に届いた分を f に足し、足した大きさを返す。受け取れなければ -1、分けて送られてくるなら -2 */
-static long receive(Window w, Atom prop, Fetched *f)
+/* prop に届いた分を f に足し、足した大きさを返す。受け取れなければ -1、分けて送られてくるなら -2、max を超えるなら -3 */
+static long receive(Window w, Atom prop, size_t max, Fetched *f)
 {
     int fmt;
     unsigned long n, rest;
     unsigned char *p = NULL;
     /* 分けて送る相手は、プロパティを消したのを見て次を送る */
-    if (XGetWindowProperty(dpy, w, prop, 0, 1 << 24, True, AnyPropertyType, &f->type, &fmt, &n, &rest, &p) != Success)
+    if (XGetWindowProperty(dpy, w, prop, 0, (max - f->len) / 4 + 1, True, AnyPropertyType, &f->type, &fmt, &n, &rest,
+                           &p) != Success)
         return -1;
     long got = -1;
+    if (rest) XDeleteProperty(dpy, w, prop);  /* 残りがあると、サーバーは消さない */
     size_t size = n * (fmt == 32 ? sizeof(long) : (size_t)fmt / 8);
     char *q;
     if (f->type == XInternAtom(dpy, "INCR", False)) got = -2;
-    else if (p && fmt && !rest && (q = realloc(f->data, f->len + size + 1))) {
+    else if (rest || f->len + size > max) got = -3;
+    else if (p && fmt && (q = realloc(f->data, f->len + size + 1))) {
         memcpy(q + f->len, p, size);
         q[f->len += size] = 0;
         f->data = q;
@@ -193,25 +196,24 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
              (e.xselection.property != None && e.xselection.property != prop));
     if (e.xselection.property == None) return FETCH_REFUSED;
     while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
-    long got = receive(w, prop, f);
-    if (got >= 0 && f->len <= max) return FETCH_OK;
-    if (got == -1) return FETCH_REFUSED;
-    FetchStatus r = got >= 0 ? FETCH_BIG : FETCH_TIMEOUT;
+    long got = receive(w, prop, max, f);
+    if (got >= 0) return FETCH_OK;
+    if (got != -2) return got == -3 ? FETCH_BIG : FETCH_REFUSED;
+    FetchStatus r = FETCH_TIMEOUT;
     bool big = false;
     long long until = now_ms() + 1000, limit = now_ms() + 5000;  /* 少しずつ送り続けられても、5 秒でやめる */
-    while (got < 0 && await(w, PropertyNotify, &e, until)) {
+    while (await(w, PropertyNotify, &e, until)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
-        long n = receive(w, prop, f);
+        long n = receive(w, prop, max, f);
         if (!n && !big) return FETCH_OK;
-        if (n <= 0) {
+        if (n == -3) {  /* 途中でやめると、送る側が待ち続ける。残りも受け取って捨てる */
+            big = true;
+            r = FETCH_BIG;
+        } else if (n <= 0) {
             if (!big) r = FETCH_REFUSED;
             break;
         }
-        if (big || f->len > max) {  /* 途中でやめると、送る側が待ち続ける。残りも受け取って捨てる */
-            big = true;
-            r = FETCH_BIG;
-            f->len = 0;
-        }
+        if (big) f->len = 0;
         until = now_ms() + 1000 < limit ? now_ms() + 1000 : limit;
     }
     free(f->data);
@@ -220,13 +222,35 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     return r;
 }
 
+/* クリップボードの文字列を UTF-8 で受け取る。UTF8_STRING を渡せない持ち主には、STRING (ISO 8859-1) を求める */
+FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
+{
+    FetchStatus r = app_fetch(w, UTF8_STRING, max, t, f);
+    if (r != FETCH_REFUSED && (r != FETCH_OK || f->type == UTF8_STRING)) return r;
+    free(f->data);
+    r = app_fetch(w, XA_STRING, max, t, f);
+    if (r != FETCH_OK) return r;
+    char *s = f->type == XA_STRING ? malloc(f->len * 2 + 1) : NULL;
+    size_t n = 0;
+    for (size_t i = 0; s && i < f->len; i++) {
+        unsigned char c = f->data[i];
+        if (c >= 0x80) s[n++] = 0xc0 | c >> 6;
+        s[n++] = c < 0x80 ? c : 0x80 | (c & 0x3f);
+    }
+    free(f->data);
+    *f = (Fetched){.data = s, .len = n, .type = UTF8_STRING};
+    if (!s) return FETCH_REFUSED;
+    s[n] = 0;
+    return FETCH_OK;
+}
+
 /* クリップボードの文字列。使い終わったら free する。受け取れなければ NULL */
 char *app_paste(Window w, Time t)
 {
     Fetched f;
     /* 自分に求めると、答えられずに待つ */
     if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == w) return strdup(copied);
-    if (app_fetch(w, UTF8_STRING, PASTE_MAX, t, &f) == FETCH_OK && f.type == UTF8_STRING &&
+    if (app_fetch_text(w, PASTE_MAX, t, &f) == FETCH_OK &&
         !memchr(f.data, 0, f.len))  /* 途中に 0 があると、続きを見落とす */
         return f.data;
     free(f.data);
