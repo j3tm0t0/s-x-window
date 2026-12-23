@@ -4628,9 +4628,9 @@ int main(int n, char **v) {
 """)
         subprocess.run(["cc", tmp + "/edit.c", "-o", tmp + "/edit", "-lX11"], check=True)
         os.mkdir(tmp + "/docs")
-        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt"):
+        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt", "'" * 40000):  # 最後のものは、書くと長すぎる
             t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=tmp, env=t.env()))
-        wait(lambda: len(client_list(t)) == 3, "開かない")
+        wait(lambda: len(client_list(t)) == 4, "開かない")
         stop_wm(t)
         eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt"]))
 

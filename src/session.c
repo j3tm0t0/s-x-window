@@ -135,9 +135,12 @@ static size_t contents(long pid, const char *file, char *s, size_t size)
 {
     char p[64];
     snprintf(p, sizeof p, "/proc/%ld/%s", pid, file);
-    FILE *f = fopen(p, "re");
+    struct stat st;
+    const int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);  /* コンテナの中のファイルは、名前つきパイプかもしれない */
+    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
     size_t n = f ? fread(s, 1, size - 1, f) : 0;
     if (f) fclose(f);
+    else if (fd >= 0) close(fd);
     if (n == size - 1) n = 0;
     s[n] = 0;
     return n;
@@ -618,6 +621,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
+    if (n >= 128 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
     if (ok && !group && *cmd && named_in_startup()) ok = false;
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
