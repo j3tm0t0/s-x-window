@@ -5657,6 +5657,50 @@ def files_paste(t):
 
 
 @test()
+def files_replaced_folder(t):
+    """開いているフォルダが別のものに替わったら (ドライブが外れたときなど)、そこへは移さない。上へ移ると、元のフォルダが見える"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        to, src = tmp + "/many/z", tmp + "/src"
+        os.makedirs(to)
+        os.mkdir(src)
+        for i in range(60):
+            os.mkdir(f"{tmp}/many/a{i:02}")
+        open(src + "/a.txt", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", to)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        win = app_window(t, "files")
+
+        def swap():
+            os.rename(to, tmp + "/gone")
+            os.mkdir(to)
+
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncut\nfile://{src}/a.txt\n".encode())
+        t.key("Control_L", "v")
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        swap()
+        dialog_button(t, 1)
+        dialog_button(t, 0)                             # 「できないものがあった」
+        eq((os.listdir(src), os.listdir(to), os.listdir(tmp + "/gone")), (["a.txt"], [], []))
+        time.sleep(1.3)
+        t.key("Control_L", "v")                         # 読み直した後は、いまのフォルダに入れる
+        dialog_button(t, 1)
+        wait(lambda: os.listdir(to) == ["a.txt"], "動かさない")
+        t.settle(0.5)
+        t.key("BackSpace")
+        t.settle(0.4)
+        t.move(0, 0)
+        t.settle(0.1)
+        t.grab()
+        x, y, w, h = t.frame(win)
+
+        def label(a, b):                                # 選んだ名前の左端。13 画素の黒い縦の線
+            return [t.px(x + a, y + b + k) == K for k in range(-1, 14)] == [False] + [True] * 13 + [False]
+        assert any(label(a, b) for a in range(8, w - 40) for b in range(56, h - 20)), "選んだものが見えない"
+
+
+@test()
 def files_from_other_drive(t):
     """別のドライブからごみ箱へ移す間、写している途中のものは見えない。ダイアログの間に親を閉じる求めも通る"""
     if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
