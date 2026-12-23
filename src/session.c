@@ -254,6 +254,17 @@ static bool opened_each(long pid)
     return has_env(pid, want);
 }
 
+/* 作業ディレクトリが own なら、起動したときから変えていないと確かめる。シェルは、環境変数 PWD に入れて起動する */
+static bool never_moved(long pid, const struct stat *own)
+{
+    char env[131072];
+    struct stat st;
+    const size_t n = contents(pid, "environ", env, sizeof env);
+    for (const char *e = env; e < env + n; e += strlen(e) + 1)
+        if (!strncmp(e, "PWD=/", 5)) return !stat(e + 4, &st) && st.st_dev == own->st_dev && st.st_ino == own->st_ino;
+    return false;
+}
+
 static bool found_at(const char *cwd, const char *path)
 {
     char at[8192];
@@ -314,6 +325,9 @@ static bool command_of(FILE *out, long pid, bool *each)
     }
     const char *body = arg;
     if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
+    /* 同じ名前の別のスクリプトを実行しないように、相対パスなら、どこのものか分かるときだけ登録する。python3 の -c と -m も、
+       作業ディレクトリにあるファイルを読み込む */
+    if (body != arg && *body != '/' && !never_moved(pid, &own)) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
     if (strlen(subj) < sizeof subject) strcpy(subject, subj);  /* 長いものは、ファイルの名前ではなくプログラムの文 */

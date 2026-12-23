@@ -4639,10 +4639,13 @@ int main(int n, char **v) {
         t.procs.append(subprocess.Popen(["python3", "-c", "import time; from Xlib import X, display; d = display.Display(); "
                                          "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); "
                                          "w.set_wm_class('inline', 'Inline'); w.map(); d.sync(); time.sleep(100)  # " + "x" * 300],
-                                        env=t.env()))
-        wait(lambda: len(client_list(t)) == 6, "開かない")
+                                        env=dict(t.env(), PWD=os.getcwd())))
+        for name in ("here", "elsewhere"):              # スクリプトの場所が確かなものだけを登録する
+            t.procs.append(subprocess.Popen(["python3", "app.py", name], cwd=tmp,
+                                            env=dict(t.env(), PWD=tmp if name == "here" else "/")))
+        wait(lambda: len(client_list(t)) == 8, "開かない")
         stop_wm(t)
-        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "-c"]))
+        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "-c", "app.py"]))
 
 
 @test()
@@ -4907,7 +4910,7 @@ time.sleep(100)
         open(tmp + "/two", "w").close()
         state_home(t, tmp)
         stop_wm(t)
-        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=t.env()))
+        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
         t.settle(1)
         os.remove(tmp + "/two")
         with open(tmp + "/s-x-window/screen", "w") as f:
