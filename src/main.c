@@ -331,6 +331,7 @@ static void run_item(const MenuItem *it)
         client_raise(c);
         return;
     }
+    if (it->act != ACT_END) session_goes_on();
     switch (it->act) {
     case ACT_EXEC: spawn(it->cmd); break;
     case ACT_END:  /* パソコンを再起動するか、電源を切る */
