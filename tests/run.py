@@ -1608,6 +1608,24 @@ def moved_maximized_stays(t):
 
 
 @test()
+def moved_maximized_after_fullscreen(t):
+    """最大化して動かしたウィンドウは、全画面表示の間にモニターが小さくなっていれば、解除したときに縮める"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    t.drag(300, 10, 330, 50)
+    change_state(t, win, 1, "FULLSCREEN")
+    t.run("xrandr", "--setmonitor", "M", "500/150x350/100+0+0", "screen").wait()
+    t.settle(0.5)
+    change_state(t, win, 0, "FULLSCREEN")
+    x, y, w, h = t.frame(win)
+    assert w <= 500 and h <= 350, (w, h)
+    assert set(MAX) <= {a.replace("_NET_WM_STATE_", "") for a in map(t.d.get_atom_name, win.get_full_property(
+        t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM).value)}
+
+
+@test()
 def maximized_unframed_refits(t):
     """広げたまま枠をなくしても戻しても、動かしていなければ、モニターの構成が変わったときに広げ直す"""
     win = t.window(200, 100, "w", pos=(100, 100))
@@ -5802,7 +5820,7 @@ def foreign_states(t):
     win.change_property(a, Xatom.ATOM, 32, many)
     t.settle()
     change_state(t, win, 1, *MAX)
-    eq(list(win.get_full_property(a, Xatom.ATOM).value)[:100], many)
+    eq(list(win.get_full_property(a, Xatom.ATOM).value)[-100:], many)
 
 
 @test(2)

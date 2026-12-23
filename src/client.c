@@ -1512,6 +1512,15 @@ void client_set_maximized(Client *c, bool on)
     ewmh_state(c);
 }
 
+/* 広げてから動かしたもの。画面より大きいと、サイズ変更ボタンが外に残る */
+static void shrink_moved(Client *c)
+{
+    int w, h;
+    if (!c->maximized) return;
+    fill_size(c, own_monitor(c), &w, &h);
+    if (w < c->w || h < c->h) client_place(c, c->x, c->y, w < c->w ? w : c->w, h < c->h ? h : c->h);
+}
+
 void client_set_fullscreen(Client *c, bool on)
 {
     if (c->fullscreen == on || c->unmanaged_type) return;
@@ -1526,6 +1535,8 @@ void client_set_fullscreen(Client *c, bool on)
     } else {
         place_back(c, c->normal);
         c->filled = false;
+        shrink_moved(c);  /* 全画面表示の間に、モニターが小さくなった */
+        client_keep_reachable(c);
     }
     set_extents(c);
     ewmh_state(c);
@@ -1553,11 +1564,7 @@ static void refit(void)
         Rect old = {c->x, c->y, c->w, c->h};
         if (c->fullscreen || (c->maximized && c->filled)) fill_screen(c, own_monitor(c));
         else if (!app_places(c)) {
-            if (c->maximized) {  /* 広げてから動かしたもの。画面より大きいと、サイズ変更ボタンが外に残る */
-                int w, h;
-                fill_size(c, own_monitor(c), &w, &h);
-                if (w < c->w || h < c->h) client_place(c, c->x, c->y, w < c->w ? w : c->w, h < c->h ? h : c->h);
-            }
+            shrink_moved(c);
             client_keep_reachable(c);
         }
         /* 操作しているウィンドウが変わったときだけ取り消す。押したときの位置と大きさは、もう使えない */
