@@ -223,7 +223,7 @@ void session_save(void)
     int n = 0, npids = 0;
     for (Client *c = clients; c; c = c->next) n++;
     const Client **list = malloc((n + 1) * sizeof *list);
-    long *pids = malloc((n + 1) * sizeof *pids);
+    long *pids = malloc((n + nwaiting + 1) * sizeof *pids);
     char *data = NULL;
     size_t len = 0;
     FILE *f = open_memstream(&data, &len);
@@ -234,15 +234,43 @@ void session_save(void)
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
-            /* 同じプロセスのほかのウィンドウがもう開いていれば、コマンドはそちらに書く。まだなら、いまのプロセスの番号と重ならないように負にする */
+            /* 同じプロセスのほかのウィンドウを登録していれば、コマンドはそちらに書いてある。番号は、どのプロセスも
+               まだ開いていなければ、いまのプロセスの番号と重ならないように負にする */
+            const char *cmd = s->owner ? s->opener : s->cmd;
+            for (int j = 0; s->owner && j < npids; j++)
+                if (pids[j] == s->owner) cmd = "";
+            if (s->owner && *cmd) pids[npids++] = s->owner;
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, s->owner ? "" : s->cmd);
+                    s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, cmd);
         }
     }
     if (f && !fclose(f) && list && pids && !write_file("screen", data, len)) perror("s-x-window: 画面を登録できない");
     free(data);
     free(list);
     free(pids);
+}
+
+/* 「現在の画面を登録」。どのアプリからも送れるので、s-x-window のダイアログが送ったものだけを受け付ける */
+void session_request(Window w)
+{
+    char p[64], own[4096], other[4096];
+    trap_errors();
+    long pid = pid_of(w);
+    if (untrap_errors()) pid = 0;
+    snprintf(p, sizeof p, "/proc/%ld/exe", pid);
+    ssize_t n = readlink("/proc/self/exe", own, sizeof own), m = pid ? readlink(p, other, sizeof other) : -1;
+    /* 動いている間に更新されると、後ろに " (deleted)" が付く */
+    const char gone[] = " (deleted)";
+    const ssize_t l = sizeof gone - 1;
+    if (n > l && !memcmp(own + n - l, gone, l)) n -= l;
+    if (m > l && !memcmp(other + m - l, gone, l)) m -= l;
+    if (n <= 0 || n != m || memcmp(own, other, n)) return;
+    session_save();
+    XEvent e = {.xclient = {.type = ClientMessage, .window = w, .format = 32}};
+    e.xclient.message_type = XInternAtom(dpy, SESSION_SAVE, False);
+    trap_errors();
+    XSendEvent(dpy, w, False, NoEventMask, &e);  /* 登録したことを知らせる */
+    untrap_errors();
 }
 
 void session_changed(void) { save_at = now_ms() + SAVE_AFTER; }
