@@ -684,6 +684,7 @@ int main(int argc, char **argv)
     sigaddset(&set, SIGTERM);
     sigaddset(&set, SIGHUP);
     sigaddset(&set, SIGCHLD);
+    sigaddset(&set, SESSION_SIGNAL);
     sigprocmask(SIG_BLOCK, &set, NULL);
     int sfd = signalfd(-1, &set, SFD_CLOEXEC | SFD_NONBLOCK);
     if (sfd < 0) {
@@ -755,6 +756,7 @@ int main(int argc, char **argv)
                     session_reaped(pid, status);
                 }
             }
+            else if ((int)si.ssi_signo == SESSION_SIGNAL) session_request((Window)(uint32_t)si.ssi_int);
             else running = false;
         }
     }

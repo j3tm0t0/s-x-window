@@ -2,6 +2,7 @@
 #define SXW_H
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -268,12 +269,14 @@ void volume_expose(Window w);
 void volume_tini(void);
 
 /* session.c */
-#define SESSION_SAVE "_SXW_SAVE_SCREEN"  /* ダイアログが root に送ると、いまの画面を登録し、同じものをダイアログに返す */
+#define SESSION_SIGNAL SIGRTMIN            /* ダイアログが送ると、いまの画面を登録する */
+#define SESSION_SAVED "_SXW_SCREEN_SAVED"  /* 登録したかどうかを、ダイアログに返す */
 void session_settings(bool *always, bool *at_exit);
 bool session_set(bool always, bool at_exit);
 void session_restore(void);
-void session_save(void);
+bool session_save(void);
 void session_changed(void);              /* ウィンドウを開いたり、動かしたりした */
+bool session_ask(Window w);
 void session_request(Window w);
 void session_ending_by(pid_t pid);       /* 電源を切るなどのコマンドのプロセス */
 void session_reaped(pid_t pid, int status);

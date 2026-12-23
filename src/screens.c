@@ -2,7 +2,6 @@
 #include "sxw.h"
 #include <X11/keysym.h>
 #include <stdio.h>
-#include <unistd.h>
 
 #define SW 226
 #define SH 67
@@ -22,21 +21,6 @@ static void draw(Window w, const char *what, bool on, int nbuttons, int down)
     for (int i = 0; i < nbuttons; i++) app_button(&v, &button[i], label[i], i == down);
     blit(&v, w, 0, 0, 0);
     canvas_free(&v);
-}
-
-static void save_now(Window w)
-{
-    XEvent m = {.xclient = {.type = ClientMessage, .window = root, .message_type = XInternAtom(dpy, SESSION_SAVE, False),
-                            .format = 32}};
-    m.xclient.data.l[0] = w;
-    XSendEvent(dpy, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &m);
-    XSync(dpy, False);
-    /* s-x-window は、このウィンドウのプロセスを確かめてから登録する。終わるまで閉じない */
-    for (int i = 0; i < 200; i++) {
-        if (XCheckTypedWindowEvent(dpy, w, ClientMessage, &m)) return;
-        usleep(10000);
-    }
-    fputs("s-x-window: 画面を登録できない\n", stderr);
 }
 
 static int dialog(const char *name, const char *title, const char *what, bool start)
@@ -79,10 +63,14 @@ static int dialog(const char *name, const char *title, const char *what, bool st
             session_settings(&always, &at_exit);  /* もう一方のダイアログで変えた設定を戻さないように、読み直す */
             if (!session_set(start ? always : on, start ? on : at_exit)) {
                 perror("s-x-window: 設定を保存できない");
+                draw(w, what = "保存できなかった", on, nbuttons, down);
                 continue;
             }
         }
-        if (act == 2) save_now(w);
+        if (act == 2 && !session_ask(w)) {
+            draw(w, what = "登録できなかった", on, nbuttons, down);
+            continue;
+        }
         break;
     }
     XCloseDisplay(dpy);
