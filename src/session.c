@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -132,18 +133,19 @@ static bool command_of(FILE *out, long pid)
     return true;
 }
 
+/* このマシンで動いているアプリか。確かめられなければ false (よそのコマンドを、ここで実行しないように) */
 static bool local(Window w)
 {
-    char here[256] = "", *name = NULL;
+    char here[256] = "";
     XTextProperty t;
-    bool same = true;
-    gethostname(here, sizeof here - 1);
-    if (XGetWMClientMachine(dpy, w, &t) && t.value) {
-        name = (char *)t.value;
-        size_t n = strcspn(here, ".");
-        same = !strncmp(name, here, n) && (!name[n] || name[n] == '.');
-        XFree(name);
+    if (gethostname(here, sizeof here - 1) || !*here || !XGetWMClientMachine(dpy, w, &t)) return false;
+    const char *name = t.value ? (const char *)t.value : "";
+    bool same = !strcasecmp(name, here);
+    if (!same && !strchr(name, '.') != !strchr(here, '.')) {  /* 片方だけがドメインまで書いてある */
+        size_t n = strcspn(name, "."), m = strcspn(here, ".");
+        same = n == m && !strncasecmp(name, here, n);
     }
+    if (t.value) XFree(t.value);
     return same;
 }
 
@@ -274,7 +276,7 @@ void session_restore(void)
         s.place.maximized = max;
         char *rest = line + at + 1, *name = strsep(&rest, "\t"), *class = strsep(&rest, "\t");
         if (!name || !class || !rest) continue;
-        if (abs(s.place.r.x) > 32767 || abs(s.place.r.y) > 32767 || s.place.r.w < 1 || s.place.r.w > 32767 ||
+        if (s.place.r.x < -32767 || s.place.r.x > 32767 || s.place.r.y < -32767 || s.place.r.y > 32767 || s.place.r.w < 1 || s.place.r.w > 32767 ||
             s.place.r.h < 1 || s.place.r.h > 32767)
             continue;
         Saved *q = realloc(waiting, (nwaiting + 1) * sizeof *q);

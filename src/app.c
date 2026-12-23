@@ -31,6 +31,7 @@ Window app_window(const char *name, const char *title, int w, int h, AppFrame fr
 {
     Window win = XCreateSimpleWindow(dpy, root, 0, 0, w * scale, h * scale, 0, 0, pixel[L]);
     XSetWindowBackgroundPixmap(dpy, win, None);  /* 描き直すときにちらつかないように、背景を塗らせない */
+    XSetWMProperties(dpy, win, NULL, NULL, NULL, 0, NULL, NULL, NULL);  /* WM_CLIENT_MACHINE を付ける */
     XStoreName(dpy, win, name);
     XChangeProperty(dpy, win, _NET_WM_NAME, UTF8_STRING, 8, PropModeReplace, (const unsigned char *)title, strlen(title));
     if (frame == APP_DIALOG)

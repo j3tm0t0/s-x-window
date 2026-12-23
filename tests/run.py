@@ -4,6 +4,7 @@ import os
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -4297,6 +4298,16 @@ def start_screen_dialog(t):
         closed()
         wait(lambda: saved_screen(tmp), "登録しない")
         eq([r[1:] for r in saved_screen(tmp)], [["clock", "S-x-window", 'exec "$SXW_SELF" -app clock']])
+        with open(settings, "w") as f:                  # 開いた後で、もう一方の設定が変わっても戻さない
+            f.write("always 0\nat-exit 0\n")
+        x, y = dialog()
+        with open(settings, "w") as f:
+            f.write("always 1\nat-exit 0\n")
+        t.click(x + 158 * s, y + 24 * s)
+        t.click(x + 160 * s, y + 57 * s)
+        closed()
+        with open(settings) as f:
+            eq(f.read(), "always 1\nat-exit 1\n")
 
 
 @test()
@@ -4318,9 +4329,17 @@ def session_restore(t):
         x, y, _, _ = t.frame(calc)
         t.drag(x + 4, y + 100, x + 4 + 333, y + 100 + 77)
         before = {t.frame(w) for w in client_windows(t)}
+        here = socket.gethostname()
+        for name, machine in (("far", "far.example.com"), ("none", None), ("near", here), ("full", here + ".example.com")):
+            win = t.window(100, 60, name)
+            win.set_wm_class(name, name)
+            win.change_property(t.d.intern_atom("WM_COMMAND"), Xatom.STRING, 8, b"true\0")
+            if machine:
+                win.change_property(t.d.intern_atom("WM_CLIENT_MACHINE"), Xatom.STRING, 8, machine.encode())
+        t.d.sync()
         stop_wm(t)
         rows = saved_screen(tmp)
-        eq(sorted(r[1] for r in rows), ["calc", "clipboard", "xclock", "xterm"])
+        eq(sorted(r[1] for r in rows), ["calc", "clipboard", "full", "near", "xclock", "xterm"])  # よそのものは登録しない
         assert "'it'\\''s'" in [r[3] for r in rows if r[1] == "xterm"][0], rows
         for p in t.procs:
             p.terminate()
