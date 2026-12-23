@@ -4,7 +4,6 @@ import os
 import shlex
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -4329,20 +4328,9 @@ def session_restore(t):
         x, y, _, _ = t.frame(calc)
         t.drag(x + 4, y + 100, x + 4 + 333, y + 100 + 77)
         before = {t.frame(w) for w in client_windows(t)}
-        here, made = socket.gethostname(), []
-        for name, machine in (("far", "far.example.com"), ("none", None), ("near", here), ("full", here + ".example.com")):
-            win = t.window(100, 60, name)
-            made.append(win)
-            win.set_wm_class(name, name)
-            win.change_property(t.d.intern_atom("WM_COMMAND"), Xatom.STRING, 8, b"true\0")
-            if machine:
-                win.change_property(t.d.intern_atom("WM_CLIENT_MACHINE"), Xatom.STRING, 8, machine.encode())
-        t.d.sync()
         stop_wm(t)
         rows = saved_screen(tmp)
-        eq(sorted(r[1] for r in rows), ["calc", "clipboard", "full", "near", "xclock", "xterm"])  # よそのものは登録しない
-        for win in made:
-            win.destroy()
+        eq(sorted(r[1] for r in rows), ["calc", "clipboard", "xclock", "xterm"])
         assert "'it'\\''s'" in [r[3] for r in rows if r[1] == "xterm"][0], rows
         for p in t.procs:
             p.terminate()
@@ -4361,6 +4349,29 @@ def session_restore(t):
         wait(lambda: not client_list(t), "閉じない")
         open_app(t, "calc")                             # 後から開いたものは、ふつうの位置に開く
         assert t.frame(app_window(t, "calc"))[:2] != (x + 333, y + 77)
+
+
+@test()
+def session_real_command(t):
+    """登録するのは、X サーバーが知っているプロセスのコマンド。アプリが書いた WM_COMMAND と _NET_WM_PID は使わない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # 開かないままのアプリ
+            f.write("1 2 30 40 0\tgone\tGone\ttrue\n")
+        state_home(t, tmp)
+        win = t.window(100, 60, "forged")
+        win.set_wm_class("forged", "Forged")
+        win.change_property(t.d.intern_atom("WM_COMMAND"), Xatom.STRING, 8, b"evil\0")
+        win.change_property(t.d.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [t.wm.pid])
+        t.d.sync()
+        stop_wm(t)
+        gone, forged = saved_screen(tmp)
+        eq(gone, ["1 2 30 40 0", "gone", "Gone", "true"])     # 待っている間は残す
+        eq(forged[1:3], ["forged", "Forged"])
+        with open("/proc/self/cmdline") as f:
+            eq(shlex.split(forged[3])[1:], f.read().split("\0")[:-1])
 
 
 @test()

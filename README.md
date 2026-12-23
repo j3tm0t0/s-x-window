@@ -17,7 +17,7 @@ sudo apt install ./s-x-window_*.deb
 deb パッケージを自分でビルドするときは、次のコマンドを実行する。パッケージは親ディレクトリにできる。
 
 ```sh
-sudo apt install build-essential debhelper pkgconf python3 libx11-dev libxext-dev libxrandr-dev
+sudo apt install build-essential debhelper pkgconf python3 libx11-dev libxext-dev libxrandr-dev libxres-dev
 dpkg-buildpackage -us -uc -b
 ```
 
@@ -39,7 +39,7 @@ dpkg-buildpackage -us -uc -b
 ## ビルド
 
 ```sh
-sudo apt install build-essential pkg-config python3 libx11-dev libxext-dev libxrandr-dev
+sudo apt install build-essential pkg-config python3 libx11-dev libxext-dev libxrandr-dev libxres-dev
 make
 build/s-x-window            # X のセッションの中で起動する
 ```

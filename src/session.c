@@ -3,12 +3,12 @@
 #include "sxw.h"
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
+#include <X11/extensions/XRes.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -19,6 +19,7 @@
 typedef struct {
     Place place;
     char *name, *class;    /* WM_CLASS */
+    char *cmd;
 } Saved;
 
 static Saved *waiting;     /* 開くのを待っているウィンドウ */
@@ -29,10 +30,11 @@ static void forget(int i)
 {
     free(waiting[i].name);
     free(waiting[i].class);
+    free(waiting[i].cmd);
     memmove(waiting + i, waiting + i + 1, (--nwaiting - i) * sizeof *waiting);
 }
 
-/* 開き直している途中で登録すると、まだ開いていないものが抜けてしまう。開かないままのものは、あきらめる */
+/* 開かないままのものは、あきらめる */
 static bool still_opening(void)
 {
     if (now_ms() >= give_up)
@@ -108,8 +110,8 @@ static void quote(FILE *f, const char *s)
     fputc('\'', f);
 }
 
-/* pid のプロセスのコマンドを書く */
-static bool command_of(FILE *out, long pid)
+/* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
+static bool command_of(FILE *out, long pid, bool *each)
 {
     char p[64], arg[65536];
     snprintf(p, sizeof p, "/proc/%ld/cmdline", pid);
@@ -123,6 +125,7 @@ static bool command_of(FILE *out, long pid)
     const char *base = strrchr(arg, '/');
     if (!strcmp(base ? base + 1 : arg, "gnome-terminal-server")) {
         fputs("exec gnome-terminal", out);
+        *each = true;
         return true;
     }
     fputs("exec", out);
@@ -133,52 +136,41 @@ static bool command_of(FILE *out, long pid)
     return true;
 }
 
-/* このマシンで動いているアプリか。確かめられなければ false (よそのコマンドを、ここで実行しないように) */
-static bool local(Window w)
+/* ウィンドウを開いた、本人のプロセス。このマシンで動いていなければ 0。WM_COMMAND や _NET_WM_PID はアプリが何とでも
+   書けるので使わず、X サーバーに聞く */
+static long pid_of(Window w)
 {
-    char here[256] = "";
-    XTextProperty t;
-    if (gethostname(here, sizeof here - 1) || !*here || !XGetWMClientMachine(dpy, w, &t)) return false;
-    const char *name = t.value ? (const char *)t.value : "";
-    bool same = !strcasecmp(name, here);
-    if (!same && !strchr(name, '.') != !strchr(here, '.')) {  /* 片方だけがドメインまで書いてある */
-        size_t n = strcspn(name, "."), m = strcspn(here, ".");
-        same = n == m && !strncasecmp(name, here, n);
-    }
-    if (t.value) XFree(t.value);
-    return same;
+    XResClientIdSpec spec = {.client = w, .mask = XRES_CLIENT_ID_PID_MASK};
+    XResClientIdValue *v = NULL;
+    long n = 0, pid = 0;
+    int major, minor;
+    if (!XResQueryVersion(dpy, &major, &minor) || (major == 1 && minor < 2)) return 0;
+    if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
+    for (long i = 0; i < n; i++)
+        if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
+    XResClientIdsDestroy(n, v);
+    char p[64];
+    struct stat st;
+    snprintf(p, sizeof p, "/proc/%ld", pid);
+    return pid > 0 && !stat(p, &st) && st.st_uid == getuid() ? pid : 0;
 }
 
 /* ウィンドウを開いたコマンド。同じプロセスの 2 つ目からのウィンドウには書かない。分からなければ false */
 static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, int *npids)
 {
-    unsigned long n = 0;
-    long *p = get_prop(w, XInternAtom(dpy, "_NET_WM_PID", False), XA_CARDINAL, &n);
-    long pid = p && n ? *p : 0;
-    if (p) XFree(p);
-    if (!local(w)) return false;
-    for (int i = 0; pid && i < *npids; i++)
+    long pid = pid_of(w);
+    if (!pid) return false;
+    for (int i = 0; i < *npids; i++)
         if (pids[i] == pid) return true;
     if (!strcmp(ch->res_class, "S-x-window")) {  /* 付属アプリ。倍率や置き場所が変わっていてもよいように書く */
         if (strspn(ch->res_name, "abcdefghijklmnopqrstuvwxyz") != strlen(ch->res_name)) return false;
         fprintf(f, "exec \"$SXW_SELF\" -app %s", ch->res_name);
     } else {
-        char **argv = NULL;
-        int argc = 0;
-        bool ok = false;
-        if (XGetCommand(dpy, w, &argv, &argc) && argc > 0) {
-            ok = true;
-            for (int i = 0; i < argc; i++) ok = ok && !strchr(argv[i], '\n');
-            if (ok) fputs("exec", f);
-            for (int i = 0; ok && i < argc; i++) {
-                fputc(' ', f);
-                quote(f, argv[i]);
-            }
-        }
-        if (argv) XFreeStringList(argv);
-        if (!ok && (pid <= 0 || !command_of(f, pid))) return false;
+        bool each = false;
+        if (!command_of(f, pid, &each)) return false;
+        if (each) return true;  /* ウィンドウごとにコマンドが要る */
     }
-    if (pid) pids[(*npids)++] = pid;
+    pids[(*npids)++] = pid;
     return true;
 }
 
@@ -214,6 +206,12 @@ void session_save(void)
     FILE *f = open_memstream(&data, &len);
     if (list && pids && f) {
         int i = 0;
+        /* 開き直している途中なら、まだ開いていないものも残す */
+        for (int k = 0; still_opening() && k < nwaiting; k++) {
+            const Saved *s = &waiting[k];
+            fprintf(f, "%d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
+                    s->place.maximized, s->name, s->class, s->cmd);
+        }
         for (Client *c = clients; c; c = c->next) list[i++] = c;
         while (i-- > 0) write_client(f, list[i], pids, &npids);  /* 後ろのものから開き直す */
     }
@@ -239,8 +237,7 @@ void session_tick(void)
     bool always, at_exit;
     session_settings(&always, &at_exit);
     if (!always || now_ms() < ending_until) return;
-    if (still_opening()) save_at = give_up;
-    else session_save();
+    session_save();
 }
 
 /* 電源を切るときなどは、アプリが先に終わっていくので、いま登録しておく */
@@ -254,7 +251,7 @@ void session_exit(void)
 {
     bool always, at_exit;
     session_settings(&always, &at_exit);
-    if ((always || at_exit) && now_ms() >= ending_until && !still_opening()) session_save();
+    if ((always || at_exit) && now_ms() >= ending_until) session_save();
 }
 
 /* ---- 開き直す ---- */
@@ -276,14 +273,15 @@ void session_restore(void)
         s.place.maximized = max;
         char *rest = line + at + 1, *name = strsep(&rest, "\t"), *class = strsep(&rest, "\t");
         if (!name || !class || !rest) continue;
-        if (s.place.r.x < -32767 || s.place.r.x > 32767 || s.place.r.y < -32767 || s.place.r.y > 32767 || s.place.r.w < 1 || s.place.r.w > 32767 ||
-            s.place.r.h < 1 || s.place.r.h > 32767)
+        if (s.place.r.x < -32767 || s.place.r.x > 32767 || s.place.r.y < -32767 || s.place.r.y > 32767 ||
+            s.place.r.w < 1 || s.place.r.w > 32767 || s.place.r.h < 1 || s.place.r.h > 32767)
             continue;
         Saved *q = realloc(waiting, (nwaiting + 1) * sizeof *q);
         if (!q) break;
         waiting = q;
         s.name = strdup(name);
         s.class = strdup(class);
+        s.cmd = strdup(rest);
         waiting[nwaiting++] = s;
         if (*rest) spawn(rest);
     }
