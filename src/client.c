@@ -924,7 +924,7 @@ void client_lower(Client *c, bool next)
         again = false;
         for (Client *k = clients; k; k = k->next)
             for (Client *j = clients; j; j = j->next) {
-                if (k->mark == j->mark || !(group_blocks(k, j) || group_blocks(j, k) || top_parent(k) == top_parent(j)))
+                if (k->mark == j->mark || !(group_stops(k, j) || group_stops(j, k) || top_parent(k) == top_parent(j)))
                     continue;
                 k->mark = j->mark = again = true;
             }

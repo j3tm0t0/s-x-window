@@ -3406,6 +3406,12 @@ def modals_in_a_circle(t):
         x, y, _, _ = t.frame(w)
         t.click(x + 50, y + 60)
         eq(t.focus(), w.id)
+    seen = []
+    for _ in range(4):                                  # 右の矢印でも切り替わる
+        t.click(32, 75)
+        seen.append(t.focus())
+    assert {g.id, c.id} & set(seen) and {m.id, k.id} & set(seen), seen     # どちらの親子も前に出る
+    t.click(*(v + 60 for v in t.frame(g)[:2]))
     dock = t.root.create_window(0, 480, 768, 32, 0, X.CopyFromParent)
     dock.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
                          [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
