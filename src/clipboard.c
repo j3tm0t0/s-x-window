@@ -136,11 +136,17 @@ static bool check(Window w, bool force)
         f.data = NULL;
     } else if (f.data && mode == LIST && f.type == XA_ATOM) {
         FILE *m = open_memstream(&d, &n);
-        for (size_t i = 0; m && i < f.len / sizeof(Atom) && r != FETCH_BIG; i++) {
+        const int count = r == FETCH_BIG ? 0 : f.len / sizeof(Atom);
+        for (int at = 0; m && at < count && r != FETCH_BIG; at += 64) {  /* まとめて聞く。1 つずつだと、多いときに待たせる */
+            char *name[64] = {0};
+            const int k = count - at < 64 ? count - at : 64;
             trap_errors();
-            char *name = XGetAtomName(dpy, ((Atom *)f.data)[i]);
-            if (!untrap_errors() && name) fprintf(m, "%s\n", name);
-            if (name) XFree(name);
+            XGetAtomNames(dpy, (Atom *)f.data + at, k, name);
+            untrap_errors();
+            for (int i = 0; i < k; i++) {
+                if (name[i]) fprintf(m, "%s\n", name[i]);
+                if (name[i]) XFree(name[i]);
+            }
             if (ftell(m) > LIMIT) r = FETCH_BIG;  /* 長い名前が続くと、受け取った大きさよりずっと大きくなる */
         }
         if (m) fclose(m);
