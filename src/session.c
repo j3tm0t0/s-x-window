@@ -315,19 +315,24 @@ static bool command_of(FILE *out, long pid, bool *each)
         return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
-    char *second = arg + strlen(arg) + 1;
+    char *second = arg + strlen(arg) + 1, exe[4096];
+    link_of(pid, "exe", exe, sizeof exe);
+    const bool runs_script = interpreter(arg) || interpreter(exe);  /* 別名で実行していることもある */
     /* 相対パスのフォルダが見つからなければ、後でディレクトリを変えている。ファイルは、まだ保存していないだけかもしれない */
-    if (!interpreter(arg) && second < arg + n && *second != '-' && *second != '/' && !strstr(second, "://")) {
+    if (!runs_script && second < arg + n && *second != '-' && *second != '/' && !strstr(second, "://")) {
         char at[4096];
         const char *slash = strrchr(second, '/');
         if (slash && (snprintf(at, sizeof at, "%.*s", (int)(slash - second), second) >= (int)sizeof at || !found_at(cwd, at)))
             return false;
     }
     const char *body = arg;
-    if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
+    if (runs_script && !(body = script_in(arg, arg + n, cwd))) return false;
     /* 同じ名前の別のスクリプトを実行しないように、相対パスなら、どこのものか分かるときだけ登録する。python3 の -c と -m も、
        作業ディレクトリにあるファイルを読み込む */
-    if (body != arg && *body != '/' && !never_moved(pid, &own)) return false;
+    bool here = body != arg && *body != '/';
+    for (const char *a = second; runs_script && a < arg + n && a != body && *a == '-'; a += strlen(a) + 1)
+        here |= strpbrk(a, "mcer") != NULL;  /* -mapp のように、値をつなげて書いたもの */
+    if (here && !never_moved(pid, &own)) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
     if (strlen(subj) < sizeof subject) strcpy(subject, subj);  /* 長いものは、ファイルの名前ではなくプログラムの文 */
@@ -632,6 +637,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     char *cmd = NULL;
     size_t n = 0;
     int group = 0;
+    const int before = *npids;
     FILE *f = open_memstream(&cmd, &n);
     if (!f) return;
     trap_errors();
@@ -642,6 +648,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     fclose(f);
     if (n >= 128 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
     if (ok && !group && *cmd && named_in_startup()) ok = false;
+    if (!ok) *npids = before;  /* 同じプロセスのほかのウィンドウに、コマンドを書けるように */
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
