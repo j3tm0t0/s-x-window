@@ -135,9 +135,12 @@ static size_t contents(long pid, const char *file, char *s, size_t size)
 {
     char p[64];
     snprintf(p, sizeof p, "/proc/%ld/%s", pid, file);
-    FILE *f = fopen(p, "re");
+    struct stat st;
+    const int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);  /* コンテナの中のファイルは、名前つきパイプかもしれない */
+    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
     size_t n = f ? fread(s, 1, size - 1, f) : 0;
     if (f) fclose(f);
+    else if (fd >= 0) close(fd);
     if (n == size - 1) n = 0;
     s[n] = 0;
     return n;
@@ -553,39 +556,76 @@ static bool resolve(const char *name, char *real)
     return false;
 }
 
-/* D-Bus から起動されるアプリは、startup のプロセスとは別のプロセスがウィンドウを開く。cmd のプログラムが、
-   startup のどれかに書いてあれば true */
-static bool named_in_startup(void)
+/* .desktop ファイルの Exec。name は、gtk-launch に渡す名前か、ファイルの場所 */
+static bool exec_of(const char *name, char *out, size_t size)
 {
-    const char *word = subject;
+    char at[4096], line[4096], dirs[8192];
+    const char *home = getenv("HOME"), *own = getenv("XDG_DATA_HOME"), *all = getenv("XDG_DATA_DIRS");
+    const size_t l = strlen(name);
+    const char *ext = l > 8 && !strcmp(name + l - 8, ".desktop") ? "" : ".desktop";
+    snprintf(dirs, sizeof dirs, "%s%s:%s", own && *own ? own : home ? home : "", own && *own ? "" : "/.local/share",
+             all && *all ? all : "/usr/local/share:/usr/share");
+    FILE *f = NULL;
+    if (strchr(name, '/')) f = fopen(name, "re");
+    for (char *rest = dirs, *d; !strchr(name, '/') && !f && (d = strsep(&rest, ":"));)
+        if (*d && snprintf(at, sizeof at, "%s/applications/%s%s", d, name, ext) < (int)sizeof at) f = fopen(at, "re");
+    bool in = false, ok = false;
+    while (f && !ok && fgets(line, sizeof line, f)) {
+        if (*line == '[') in = !strncmp(line, "[Desktop Entry]", 15);
+        if (!in || strncmp(line, "Exec", 4)) continue;
+        const char *p = line + 4 + strspn(line + 4, " \t");
+        if (*p++ != '=') continue;
+        ok = snprintf(out, size, "%.*s", (int)strcspn(p, "\n"), p) < (int)size;
+    }
+    if (f) fclose(f);
+    return ok;
+}
+
+/* cmd の中で、word という名前のプログラムを実行しているか */
+static bool runs(const char *cmd, const char *word, bool entry)
+{
     const size_t l = strlen(word);
-    if (!l) return false;
-    for (int i = 0; i < conf.startup.n; i++) {
-        bool program = true, after = false;  /* 次の語が、引数ではなくプログラム。ほかのプログラムを実行するものの後ろ */
-        for (const char *s = conf.startup.item[i].cmd; *s;) {
-            char w[1024], real[PATH_MAX];
-            const size_t n = strcspn(s, " \t'\";&|()");
-            if (program && n && n < sizeof w) {
-                memcpy(w, s, n);
-                w[n] = 0;
+    bool program = true, after = false;  /* 次の語が、引数ではなくプログラム。ほかのプログラムを実行するものの後ろ */
+    bool launch = false;                 /* 次の語が、.desktop ファイル */
+    for (const char *s = cmd; *s;) {
+        char w[1024], real[PATH_MAX], exec[4096];
+        const size_t n = strcspn(s, " \t'\";&|()");
+        if (n && n < sizeof w) {
+            memcpy(w, s, n);
+            w[n] = 0;
+            const char *base = strrchr(w, '/');
+            base = base ? base + 1 : w;
+            if (launch && *w != '-' && strcmp(w, "launch")) {
+                launch = false;
+                if (!entry && exec_of(w, exec, sizeof exec) && runs(exec, word, true)) return true;
+            } else if (program) {
                 const bool found = resolve(w, real);
                 if (same_name(w, word, l) || (found && same_name(real, word, l))) return true;
                 /* 後ろに書いたプログラムを実行するものなら、その後ろも見る。間にはオプションとその値がある */
                 static const char *const pass[] = {
                     "exec", "env", "nohup", "setsid", "nice", "ionice", "timeout", "systemd-run", "dbus-launch", "dbus-run-session",
                     "sh", "bash", "dash", "command", "time", "if", "then", "else", "do", "while", "until", "!", "{"};
-                const char *base = strrchr(w, '/');
                 bool runner = interpreter(w);
                 for (size_t k = 0; k < sizeof pass / sizeof *pass; k++)
-                    if (!strcmp(base ? base + 1 : w, pass[k])) runner = true;
+                    if (!strcmp(base, pass[k])) runner = true;
                 after |= runner;
-                program = runner || *w == '-' || strchr(w, '=') || (after && !found);
+                launch = !strcmp(base, "gtk-launch") || !strcmp(base, "gio");
+                program = !launch && (runner || *w == '-' || strchr(w, '=') || (after && !found));
             }
-            s += n;
-            if (*s && strchr(";&|(", *s)) program = true, after = false;
-            if (*s) s++;
         }
+        s += n;
+        if (*s && strchr(";&|(", *s)) program = true, after = launch = false;
+        if (*s) s++;
     }
+    return false;
+}
+
+/* D-Bus から起動されるアプリは、startup のプロセスとは別のプロセスがウィンドウを開く。cmd のプログラムが、
+   startup のどれかに書いてあれば true */
+static bool named_in_startup(void)
+{
+    for (int i = 0; *subject && i < conf.startup.n; i++)
+        if (runs(conf.startup.item[i].cmd, subject, false)) return true;
     return false;
 }
 
@@ -605,6 +645,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
+    if (n >= 128 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
     if (ok && !group && *cmd && named_in_startup()) ok = false;
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
@@ -853,7 +894,8 @@ void session_restore(void)
     while ((n = getline(&line, &cap, f)) > 0) {
         Saved s = {0};
         int max = 0, at = 0;
-        if (line[n - 1] == '\n') line[n - 1] = 0;
+        if (line[n - 1] != '\n') break;  /* 途中で切れている。違う引数で実行しない */
+        line[n - 1] = 0;
         if (sscanf(line, "%d %d %d %d %d %d%n", &s.place.r.x, &s.place.r.y, &s.place.r.w, &s.place.r.h, &max,
                    &s.group, &at) != 6 ||
             line[at] != '\t')

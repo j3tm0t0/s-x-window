@@ -4628,9 +4628,9 @@ int main(int n, char **v) {
 """)
         subprocess.run(["cc", tmp + "/edit.c", "-o", tmp + "/edit", "-lX11"], check=True)
         os.mkdir(tmp + "/docs")
-        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt"):
+        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt", "'" * 40000):  # 最後のものは、書くと長すぎる
             t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=tmp, env=t.env()))
-        wait(lambda: len(client_list(t)) == 3, "開かない")
+        wait(lambda: len(client_list(t)) == 4, "開かない")
         stop_wm(t)
         eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt"]))
 
@@ -4704,6 +4704,16 @@ time.sleep(100 if count else 0)
                 pass
         t.run(tmp + "/svc", "--gapplication-service")   # s-x-window より前に開いたので、名前で見分ける
         t.settle(1.5)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq(saved_screen(tmp), [])
+        os.makedirs(tmp + "/share/applications")        # ランチャーから起動しても見分ける
+        with open(tmp + "/share/applications/org.x.Svc.desktop", "w") as f:
+            f.write(f"[Desktop Action new]\nExec=true\n[Desktop Entry]\nName=S\nExec=env A=1 {tmp}/svc %U\n")
+        with open(tmp + "/config", "w") as f:
+            f.write("startup false && gtk-launch org.x.Svc\n")
+        t.wm_env["XDG_DATA_DIRS"] = tmp + "/share"
         t.start_wm()
         wait(lambda: len(client_list(t)) == 2, "開かない")
         stop_wm(t)
@@ -5028,7 +5038,7 @@ def session_always(t):
             f.write("always 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # 壊れた行は読み飛ばす
             f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0 0\ta\tb\ttouch @/bad\n60 70 145 149 0 0\tcalc\tS-x-window\t"
-                    'exec "$SXW_SELF" -app calc\n'.replace("@", tmp))
+                    'exec "$SXW_SELF" -app calc\n10 10 10 10 0 0\ta\tb\ttouch @/bad'.replace("@", tmp))
         state_home(t, tmp)
         wait(lambda: app_window(t, "calc"), "開かない")
         t.settle(0.3)
