@@ -4921,6 +4921,16 @@ time.sleep(100)
                 f.write(f"{g * 40} 200 80 50 0 {g}\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
         t.start_wm()
         wait(lambda: len(client_list(t)) == 3, "もう 1 つを開かない")
+        t.wm.kill()                                     # 同じコマンドの 2 つのうち、開いているウィンドウが合うほうにする
+        t.wm.wait()
+        t.settle(0.3)
+        open(tmp + "/two", "w").close()
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            cmd = f"cd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'"
+            f.write(f"10 200 80 50 0 8\ta\tA\t{cmd}\n10 200 80 50 0 7\ta\tA\t{cmd}\n10 300 80 50 0 7\ta\tA\t\n")
+        t.start_wm()
+        t.settle(1.5)
+        eq(len(client_list(t)), 3)
 
 
 @test()
