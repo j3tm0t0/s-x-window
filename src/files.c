@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -523,35 +524,91 @@ static int rename_new(const char *from, const char *to)
     return errno = why, -1;
 }
 
-/* op は cp、mv、rm。終わるのを待つ */
+/* path か、その下に、マウントしたものがあるか。rm の --one-file-system は、同じファイルシステムの別の場所をマウント
+   したもの (mount --bind) には入ってしまう */
+static bool mounted_below(const char *path)
+{
+    char dir[8192], real[PATH_MAX + 260], at[4096], *line = NULL;
+    const char *name = strrchr(path, '/');
+    size_t cap = 0;
+    if (!name || snprintf(dir, sizeof dir, "%.*s", name == path ? 1 : (int)(name - path), path) >= (int)sizeof dir ||
+        !realpath(dir, real))
+        return true;
+    if (!strcmp(real, "/")) *real = 0;
+    strncat(real, name, 256);
+    const char *test = getenv("SXW_MOUNTINFO");  /* 試験用 */
+    FILE *f = test ? fopen(test, "re") : NULL;
+    if (!f) f = fopen("/proc/self/mountinfo", "re");
+    if (!f) return true;
+    bool found = false;
+    while (!found && getline(&line, &cap, f) > 0) {
+        if (sscanf(line, "%*s %*s %*s %*s %4095s", at) != 1) continue;
+        unescape(at);
+        found = !strcmp(at, real) || under(at, real);
+    }
+    free(line);
+    fclose(f);
+    return found;
+}
+
+/* op は cp、rm。終わるのを待つ */
 static bool perform(char op, const char *from, const char *to)
 {
+    if (op == 'r' && mounted_below(from)) return false;
     pid_t p = fork();
     if (!p) {
         if (op == 'c') execlp("cp", "cp", "-a", "-T", "--update=none-fail", "--", from, to, (char *)NULL);
-        if (op == 'm') execlp("mv", "mv", "-n", "-T", "--", from, to, (char *)NULL);
-        /* 26.04 で /usr/bin にある cp、mv、rm は GNU 版。Rust 版の rm は --one-file-system を扱わない */
+        /* 26.04 で /usr/bin にある cp と rm は GNU 版。Rust 版の rm は --one-file-system を扱わない */
         if (op == 'r') execlp("rm", "rm", "-rf", "--one-file-system", "--", from, (char *)NULL);
         _exit(127);
     }
     int st = 1;
     while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) {}
-    struct stat sb;
-    return p > 0 && !st && (op != 'm' || lstat(from, &sb));  /* mv -n は、断っても成功で終わる */
+    return p > 0 && !st;
 }
 
-/* 別のドライブからごみ箱へ移す。写している途中のものが、ごみ箱に見えて消されることがないように、別のフォルダに写し
-   終えてから入れる */
-static bool discard(const Move *m)
+/* path とその下の、名前、番号、大きさ、変わった時刻をまとめた値。並びは、同じフォルダなら変わらない */
+static unsigned long long sum;
+
+static void mix(const void *p, size_t n)
+{
+    for (const unsigned char *c = p; n--; c++) sum = (sum ^ *c) * 1099511628211ull;
+}
+
+static int visit(const char *path, const struct stat *st, int type, struct FTW *unused)
+{
+    (void)type, (void)unused;
+    mix(path, strlen(path) + 1);
+    mix(&st->st_ino, sizeof st->st_ino);
+    mix(&st->st_size, sizeof st->st_size);
+    mix(&st->st_mtim, sizeof st->st_mtim);
+    mix(&st->st_ctim, sizeof st->st_ctim);
+    return 0;
+}
+
+static bool measure(const char *path, unsigned long long *out)
+{
+    sum = 14695981039346656037ull;
+    const bool ok = !nftw(path, visit, 32, FTW_PHYS);
+    *out = sum;
+    return ok;
+}
+
+/* 移す。別のドライブへは、写し終えてから元のものを消す。写している途中のものが見えて、消されたり使われたりしないように、
+   隠したフォルダに写してから入れる。写している間に元のものが変わっていれば、消さずにやめる */
+static bool move(const Move *m)
 {
     char stage[8192], in[8200];
+    unsigned long long before, after;
+    if (!rename_new(m->from, m->to)) return true;
+    if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before)) return false;
     snprintf(stage, sizeof stage, "%s", m->to);
-    for (int i = 0; i < 2; i++) *strrchr(stage, '/') = 0;  /* Trash */
+    for (int i = 0; i < (m->undo ? 2 : 1); i++) *strrchr(stage, '/') = 0;  /* ごみ箱へは、files ではなく Trash の中 */
     if (strlen(stage) + 16 > sizeof stage) return false;
     strcat(stage, "/.sxw-XXXXXX");
     if (!mkdtemp(stage)) return false;
     snprintf(in, sizeof in, "%s/x", stage);
-    const bool ok = perform('c', m->from, in) && still(m->from, &m->was) && !rename_new(in, m->to);
+    const bool ok = perform('c', m->from, in) && measure(m->from, &after) && before == after && !rename_new(in, m->to);
     perform('r', stage, NULL);
     return ok && perform('r', m->from, NULL);
 }
@@ -589,7 +646,7 @@ static void start(const char *op, const char *name)
                 continue;
             }
             struct stat sb;
-            const bool ok = todo[i].undo ? discard(&todo[i]) : perform(*op, todo[i].from, todo[i].to);
+            const bool ok = *op == 'm' ? move(&todo[i]) : perform(*op, todo[i].from, todo[i].to);
             if (ok && todo[i].info) unlink(todo[i].info);
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) unlink(todo[i].undo);
             bad |= !ok;
@@ -709,7 +766,7 @@ static void paste(Time t)
     int fmt;
     unsigned long nids = 0, left;
     unsigned char *ids = NULL;
-    Window from_win = cut ? XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) : None;
+    Window from_win = what ? XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) : None;
     trap_errors();
     if (from_win) XGetWindowProperty(dpy, from_win, XInternAtom(dpy, IDS, False), 0, 1 << 22, False, XA_CARDINAL, &type, &fmt,
                                      &nids, &left, &ids);
@@ -732,14 +789,16 @@ static void paste(Time t)
         Move *m = under(here, from) || !strcmp(here, from) ? NULL  /* 自分の中へは入れられない */
                   : fresh(to, sizeof to, here, name + 1) ? plan(from, to, NULL) : NULL;
         if (!m) bad = true;
-        else if (known && (k + 1) * sizeof(Id) <= nids) memcpy(&m->was, ids + k * sizeof(Id), sizeof(Id));
-        if (m && !m->was.ino) known = false;  /* ファイル窓が書いたものではない */
+        Id id = {0};
+        if (known && (k + 1) * sizeof id <= nids) memcpy(&id, ids + k * sizeof id, sizeof id);
+        if (!id.ino) known = false;  /* ファイル窓が書いたものではない */
+        if (m && cut) m->was = id;  /* コピーでは、保存し直して別のファイルになっていても、新しいほうを写せばよい */
     }
-    /* どのファイルを切り取ったのかが分からない。文章に同じ書き方があっただけかもしれないので、確かめる */
-    if (cut && ntodo && (!known || nids / sizeof(Id) != at)) {
+    /* ファイル窓でコピーしたり切り取ったりしたものではない。文章に同じ書き方があっただけかもしれないので、確かめる */
+    if (ntodo && (!known || nids / sizeof(Id) != at)) {
         char q[128];
-        snprintf(q, sizeof q, "ほかのアプリで切り取った %d 個を、ここに移動する。", ntodo);
-        if (app_ask(win, "ファイル窓", q, NULL, (const char *const[]){"移動", "取消", NULL}, redraw)) {
+        snprintf(q, sizeof q, "ほかのアプリで%sした %d 個を、ここに%sする。", cut ? "切り取り" : "コピー", ntodo, cut ? "移動" : "コピー");
+        if (app_ask(win, "ファイル窓", q, NULL, (const char *const[]){"実行", "取消", NULL}, redraw)) {
             forget();
             bad = false;
         }
@@ -1048,7 +1107,7 @@ static void key(const XEvent *e)
         break;
     }
     if (by && nitem) {
-        int to = cursor < 0 ? 0 : cursor + by;
+        int to = cursor >= 0 ? cursor + by : k == XK_End ? nitem - 1 : 0;
         select_only(to < 0 ? 0 : to >= nitem ? nitem - 1 : to);
         show_cursor();
     }

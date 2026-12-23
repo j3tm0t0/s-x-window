@@ -4971,9 +4971,10 @@ def dialog_button(t, n, title=None):
     """ダイアログの右から n 番目 (0 から) のボタンを押す。どれも 2 文字"""
     wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
     t.settle(0.3)
-    x, y, w, h = t.frame(app_window(t, "dialog"))
+    win = app_window(t, "dialog")
+    x, y, w, h = t.frame(win)
     t.click(x + w - (4 + 10 + 18 + 42 * n) * t.s, y + h - (4 + 17) * t.s)
-    wait(lambda: not app_window(t, "dialog"), "ダイアログが閉じない")
+    wait(lambda: win.id not in client_list(t), "ダイアログが閉じない")      # 続けて別のものが開くことがある
     t.settle(0.3)
 
 
@@ -5144,6 +5145,7 @@ def files_paste(t):
         eq((os.listdir(to), len(os.listdir(src))), (["a.txt"], 2))
         own_clipboard(t, ("x-special/nautilus-clipboard\ncopy\n" + uris).encode())
         t.key("Control_L", "v")
+        dialog_button(t, 1)                             # ほかのアプリから来たものは、確かめてから写す
         wait(lambda: len(os.listdir(to)) == 4, "コピーしない")
         t.settle(0.5)
         def read(name):
@@ -5253,19 +5255,39 @@ def files_from_other_drive(t):
         file_home(t, tmp)
         with open(far + "/a.txt", "w") as f:
             f.write("a")
+        with open(tmp + "/cp", "w") as f:               # 写している間に、元のものが変わる
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\n[ -e '{tmp}/calm' ] || echo more >> '{far}/a.txt'\n")
+        os.chmod(tmp + "/cp", 0o755)
         t.run(t.wm_path, "-scale", "1", "-app", "files", far)
         wait(lambda: app_window(t, "files"), "開かない")
         t.settle(0.4)
+        trash = tmp + "/data/Trash"
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)
+        eq((os.listdir(far), os.listdir(trash + "/files"), os.listdir(trash + "/info"), len(os.listdir(trash))),
+           (["a.txt"], [], [], 2))
+        open(tmp + "/calm", "w").close()
+        time.sleep(1.3)
         t.key("Control_L", "a")
         t.key("Delete")
         wait(lambda: not os.listdir(far), "移さない")
         t.settle(0.4)
-        trash = tmp + "/data/Trash"
         eq((os.listdir(trash + "/files"), os.listdir(trash + "/info"), sorted(os.listdir(trash))),
            (["a.txt"], ["a.txt.trashinfo"], ["files", "info"]))
+        with open(tmp + "/mounts", "w") as f:           # 中に別のものがマウントしてあれば、消さない
+            f.write(f"9 1 8:1 / {trash}/files/a.txt/in rw - ext4 /dev/sda1 rw\n")
+        win = open_app(t, "trash")
+        file_menu(t, item_at(t, win, 0), 3)
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        eq(os.listdir(trash + "/files"), ["a.txt"])
+        t.key("Escape")
+        wait(lambda: not app_window(t, "trash"), "閉じない")
+        os.remove(tmp + "/mounts")
         with open(far + "/b", "w") as f:
             f.write("b")
-        time.sleep(1.3)
+        time.sleep(2)
         t.key("Control_L", "a")
         t.key("F2")
         wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
