@@ -4859,6 +4859,47 @@ time.sleep(100)
 
 
 @test()
+def session_unmaximized_venv(t):
+    """最大化して開くアプリを戻して登録すると、戻した大きさで開く。仮想環境の Python は、そこにあるもので開き直す"""
+    code = """import time
+from Xlib import X, Xatom, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 200, 100, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.change_property(d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32,
+                  [d.intern_atom("_NET_WM_STATE_MAXIMIZED_VERT"), d.intern_atom("_NET_WM_STATE_MAXIMIZED_HORZ")])
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(tmp + "/s-x-window")
+        os.mkdir(tmp + "/bin")
+        os.symlink(shutil.which("python3"), tmp + "/bin/python3")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        t.procs.append(subprocess.Popen(["python3", tmp + "/app.py"], executable=tmp + "/bin/python3",
+                                        env=dict(t.env(), PATH=tmp + "/bin:" + t.env()["PATH"])))
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        win = client_windows(t)[0]
+        assert t.frame(win)[2] > 500
+        change_state(t, win, 0, *MAX)
+        at = t.frame(win)
+        stop_wm(t)
+        assert f"exec '{tmp}/bin/python3' " in saved_screen(tmp)[0][3], saved_screen(tmp)
+        win.kill_client()
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.5)
+        eq(t.frame(client_windows(t)[0]), at)
+
+
+@test()
 def session_forwarded(t):
     """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
     code = """import time
