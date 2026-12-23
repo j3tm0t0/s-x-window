@@ -4507,42 +4507,48 @@ def clipboard_app(t):
         t.grab()
         return [i for i in range(7) if any(t.px(x + a * s, y + (37 + 14 * i + b) * s) == K
                                            for a in range(4, 230) for b in range(12))]
-    eq(lines(), [])                                     # 空のときの文は、薄い色で描く
+
+    def shows(want):
+        """返事が 1 秒より遅れると、次に尋ねるのは 5 秒後になるので、違っていれば見直す"""
+        for _ in range(6):
+            if lines() == want: return
+        eq(lines(), want)
+    shows([])                                           # 空のときの文は、薄い色で描く
     t.check(x, y, [(K, 22, 20, 52, 20), (D, 24, 22, 51, 26), (K, 98, 20, 101, 21), (W, 0, 31, 255, 31),
                    (K, 0, 32, 255, 32), (W, 238, 34, 253, 34), (K, 254, 36, 255, 142)])
     own_clipboard(t, "一\n\n三".encode())
-    eq(lines(), [0, 2])
+    shows([0, 2])
     own_clipboard(t, b"x" * 38 + b"yy")                 # 1 行に入るのは 37 文字
-    eq(lines(), [0, 1])
+    shows([0, 1])
     t.click(x + 180 * s, y + 24 * s)                    # 16 進表示。40 バイトは 5 行
-    eq(lines(), [0, 1, 2, 3, 4])
+    shows([0, 1, 2, 3, 4])
     t.click(x + 36 * s, y + 24 * s)                     # リスト表示。TARGETS と UTF8_STRING
-    eq(lines(), [0, 1])
+    shows([0, 1])
     t.key("Tab")                                        # 内容表示
     own_clipboard(t, b"\x89PNG", "image/png")
-    eq(lines(), [])
+    shows([])
     own_clipboard(t, b"caf\xe9", "STRING")               # UTF8_STRING を渡せない持ち主
-    eq(lines(), [0])
+    shows([0])
     p = own_clipboard(t, b"abc")
-    eq(lines(), [0])
+    shows([0])
     p.send_signal(signal.SIGSTOP)                       # 持ち主が返事をしなければ、そのことを出す
     t.key("Tab")
     time.sleep(1.2)
-    eq(lines(), [])
+    shows([])
     t.key("Tab")
     p.send_signal(signal.SIGCONT)
     t.key("Tab")
     own_clipboard(t, b"\n" * 30 + b"z")
-    eq(lines(), [])
+    shows([])
     t.key("End")
-    eq(lines(), [6])
+    shows([6])
     win.configure(width=400 * s, height=250 * s)        # 大きくすると、入る分だけ戻る
     t.settle(0.4)
     x, y, w, h = t.frame(win)
     eq((w, h), (402 * s, (250 + 41) * s))
     x, y = x + s, y + 22 * s
     t.check(x, y, [(W, 382, 34, 397, 34), (K, 398, 36, 399, 249)])
-    eq(lines(), [])
+    shows([])
     win.configure(width=10, height=10)                  # 小さくしすぎない
     t.settle(0.4)
     eq(t.frame(win)[2:], (252 * s, (110 + 41) * s))
