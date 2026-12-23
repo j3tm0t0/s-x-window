@@ -225,8 +225,7 @@ static FetchStatus fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     if (got != -2) return got == -3 ? FETCH_BIG : FETCH_REFUSED;
     FetchStatus r = FETCH_TIMEOUT;
     bool big = false;
-    long long until = now_ms() + 1000;
-    while (await(w, PropertyNotify, &e, until)) {
+    while (await(w, PropertyNotify, &e, limit)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
         long n = receive(w, prop, max, f);
         if (!n && !big) return FETCH_OK;
@@ -238,7 +237,6 @@ static FetchStatus fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
             break;
         }
         if (big) f->len = 0;
-        until = now_ms() + 1000 < limit ? now_ms() + 1000 : limit;
     }
     free(f->data);
     f->data = NULL;
@@ -290,8 +288,8 @@ FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
 char *app_paste(Window w, Time t)
 {
     Fetched f;
-    /* 自分に求めると、答えられずに待つ */
-    if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == w) return strdup(copied);
+    /* 自分に求めると、答えられずに待つ。w がダイアログで、親のウィンドウが持っていることもある */
+    if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == copied_by) return strdup(copied);
     if (app_fetch_text(w, PASTE_MAX, t, &f) == FETCH_OK &&
         !memchr(f.data, 0, f.len))  /* 途中に 0 があると、続きを見落とす */
         return f.data;

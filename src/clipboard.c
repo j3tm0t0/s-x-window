@@ -119,10 +119,13 @@ static bool check(Window w, bool force)
     }
     long at = 0;
     Fetched f = {0};
-    FetchStatus r = now == None ? FETCH_REFUSED : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
+    static bool timeless;  /* TIMESTAMP に返事をしない持ち主。中身だけを求める */
+    if (now != owner) timeless = false;
+    FetchStatus r = now == None || timeless ? FETCH_REFUSED
+                    : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
+    if (r == FETCH_TIMEOUT) timeless = true;
     if (r == FETCH_OK && f.type == XA_INTEGER && f.format == 32 && f.len == sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
-    const bool silent = r == FETCH_TIMEOUT;  /* 何を求めても返事がない */
     if (!force && !failed[k] && now == owner && at == stamp && (at || now == None)) return false;
     if (now != owner || at != stamp) big[0] = big[1] = 0, failed[0] = failed[1] = false;
     owner = now;
@@ -133,16 +136,14 @@ static bool check(Window w, bool force)
     const char *why = mode == LIST ? "種類が分からない" : "文字列ではない";
     f = (Fetched){0};
     if (now == None) why = "何も入っていない";
-    else if (r != FETCH_TIMEOUT && now_ms() < big[mode == LIST]) r = FETCH_BIG;
-    else if (r != FETCH_TIMEOUT)
+    else if (now_ms() < big[mode == LIST]) r = FETCH_BIG;
+    else
         r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 65536 * sizeof(Atom), CurrentTime, &f)
                          : app_fetch_text(w, LIMIT, CurrentTime, &f);
     failed[k] = r == FETCH_TIMEOUT;
-    if (silent) failed[!k] = true;
     if (failed[k]) {
         why = "返事がない";
         rest[k] = now_ms() + 5000;
-        if (silent) rest[!k] = rest[k];
     }
     if (r == FETCH_BIG && now_ms() >= big[mode == LIST]) big[mode == LIST] = now_ms() + 5000;
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
@@ -156,8 +157,8 @@ static bool check(Window w, bool force)
             char *name[64] = {0};
             const int k = count - at < 64 ? count - at : 64;
             trap_errors();
-            if (!XGetAtomNames(dpy, (Atom *)f.data + at, k, name))  /* 正しくないものが混ざると、どれも受け取れない */
-                for (int i = 0; i < k; i++) name[i] = XGetAtomName(dpy, ((Atom *)f.data)[at + i]);
+            if (!XGetAtomNames(dpy, (Atom *)f.data + at, k, name))  /* 正しくないものが混ざると、途中までになることがある */
+                for (int i = 0; i < k; i++) if (!name[i]) name[i] = XGetAtomName(dpy, ((Atom *)f.data)[at + i]);
             untrap_errors();
             for (int i = 0; i < k; i++) {
                 if (name[i]) fprintf(m, "%s\n", name[i]);

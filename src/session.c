@@ -4,6 +4,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XRes.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -130,17 +131,24 @@ static bool link_of(long pid, const char *file, char *s, size_t size)
     return n > 0 && n < (ssize_t)size - 1;
 }
 
+/* ふつうのファイルだけを、待たされずに開く */
+static FILE *open_file(const char *p)
+{
+    struct stat st;
+    const int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
+    if (fd >= 0 && !f) close(fd);
+    return f;
+}
+
 /* /proc/PID/file の中身。大きさを返す。読めないか、入りきらなければ 0 */
 static size_t contents(long pid, const char *file, char *s, size_t size)
 {
     char p[64];
     snprintf(p, sizeof p, "/proc/%ld/%s", pid, file);
-    struct stat st;
-    const int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);  /* コンテナの中のファイルは、名前つきパイプかもしれない */
-    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
+    FILE *f = open_file(p);  /* コンテナの中のファイルは、名前つきパイプかもしれない */
     size_t n = f ? fread(s, 1, size - 1, f) : 0;
     if (f) fclose(f);
-    else if (fd >= 0) close(fd);
     if (n == size - 1) n = 0;
     s[n] = 0;
     return n;
@@ -206,7 +214,15 @@ static bool program(long pid, const char *name, const char *cwd, char *path, siz
     } else if (strchr(name, '/')) {
         return snprintf(path, size, "%s/%s", cwd, name) < (int)size && SAME(path);
     } else if (*name) {
+        /* アプリの PATH で探す。Python の仮想環境のように、同じファイルへのリンクでも、場所によって動きが変わるものがある */
+        static char env[131072];
         const char *dirs = getenv("PATH");
+        const size_t n = contents(pid, "environ", env, sizeof env);
+        for (const char *e = env; e < env + n; e += strlen(e) + 1)
+            if (!strncmp(e, "PATH=", 5)) {
+                dirs = e + 5;
+                break;
+            }
         for (const char *p = dirs ? dirs : ""; *p; p += *p == ':') {
             const size_t l = strcspn(p, ":");
             struct stat first;
@@ -238,6 +254,7 @@ static bool interpreter(const char *name)
    ウィンドウごとのコマンドが要ると分かるように、環境変数にプロセスの番号を入れておく。番号が違えば、そのアプリが
    実行したほかのアプリが、引き継いだだけ */
 #define EACH "SXW_EACH"
+#define OPENED "SXW_OPENED"  /* 登録した画面のために実行したプロセスの番号 */
 static bool has_env(long pid, const char *want)
 {
     char env[131072];
@@ -315,19 +332,20 @@ static bool command_of(FILE *out, long pid, bool *each)
         return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
-    char *second = arg + strlen(arg) + 1;
-    /* 相対パスのフォルダが見つからなければ、後でディレクトリを変えている。ファイルは、まだ保存していないだけかもしれない */
-    if (!interpreter(arg) && second < arg + n && *second != '-' && *second != '/' && !strstr(second, "://")) {
-        char at[4096];
-        const char *slash = strrchr(second, '/');
-        if (slash && (snprintf(at, sizeof at, "%.*s", (int)(slash - second), second) >= (int)sizeof at || !found_at(cwd, at)))
-            return false;
-    }
+    char *second = arg + strlen(arg) + 1, exe[4096];
+    link_of(pid, "exe", exe, sizeof exe);
+    const bool runs_script = interpreter(arg) || interpreter(exe);  /* 別名で実行していることもある */
     const char *body = arg;
-    if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
-    /* 同じ名前の別のスクリプトを実行しないように、相対パスなら、どこのものか分かるときだけ登録する。python3 の -c と -m も、
-       作業ディレクトリにあるファイルを読み込む */
-    if (body != arg && *body != '/' && !never_moved(pid, &own)) return false;
+    if (runs_script && !(body = script_in(arg, arg + n, cwd))) return false;
+    /* 作業ディレクトリが変わっていると、同じ名前の別のファイルを実行することがある。1 つ目の引数が絶対パスのスクリプトなら
+       関係ない。オプションの後ろは、どれがスクリプトかを決められない (perl -I /opt/lib app.pl など) */
+    bool here = runs_script && second < arg + n && *second != '/';
+    /* ほかのアプリでも、引数に相対パスらしいものがあれば、同じように確かめる */
+    for (const char *a = second; !runs_script && a < arg + n; a += strlen(a) + 1) {
+        const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
+        here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v));
+    }
+    if (here && !never_moved(pid, &own)) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
     if (strlen(subj) < sizeof subject) strcpy(subject, subj);  /* 長いものは、ファイルの名前ではなくプログラムの文 */
@@ -585,9 +603,9 @@ static bool exec_of(const char *name, char *out, size_t size)
     snprintf(dirs, sizeof dirs, "%s%s:%s", own && *own ? own : home ? home : "", own && *own ? "" : "/.local/share",
              all && *all ? all : "/usr/local/share:/usr/share");
     FILE *f = NULL;
-    if (strchr(name, '/')) f = fopen(name, "re");
+    if (strchr(name, '/')) f = open_file(name);
     for (char *rest = dirs, *d; !strchr(name, '/') && !f && (d = strsep(&rest, ":"));)
-        if (*d && snprintf(at, sizeof at, "%s/applications/%s%s", d, name, ext) < (int)sizeof at) f = fopen(at, "re");
+        if (*d && snprintf(at, sizeof at, "%s/applications/%s%s", d, name, ext) < (int)sizeof at) f = open_file(at);
     bool in = false, ok = false;
     while (f && !ok && fgets(line, sizeof line, f)) {
         if (*line == '[') in = !strncmp(line, "[Desktop Entry]", 15);
@@ -605,7 +623,7 @@ static bool runs(const char *cmd, const char *word, bool entry)
 {
     const size_t l = strlen(word);
     bool program = true, after = false;  /* 次の語が、引数ではなくプログラム。ほかのプログラムを実行するものの後ろ */
-    bool launch = false;                 /* 次の語が、.desktop ファイル */
+    bool launch = false, gio = false;    /* 次の語が、.desktop ファイル。gio の後ろ */
     for (const char *s = cmd; *s;) {
         char w[1024], real[PATH_MAX], exec[4096];
         const size_t n = strcspn(s, " \t'\";&|()");
@@ -614,7 +632,10 @@ static bool runs(const char *cmd, const char *word, bool entry)
             w[n] = 0;
             const char *base = strrchr(w, '/');
             base = base ? base + 1 : w;
-            if (launch && *w != '-' && strcmp(w, "launch")) {
+            if (gio) {
+                gio = false;
+                launch = !strcmp(w, "launch");
+            } else if (launch && *w != '-') {
                 launch = false;
                 if (!entry && exec_of(w, exec, sizeof exec) && runs(exec, word, true)) return true;
             } else if (program) {
@@ -628,12 +649,13 @@ static bool runs(const char *cmd, const char *word, bool entry)
                 for (size_t k = 0; k < sizeof pass / sizeof *pass; k++)
                     if (!strcmp(base, pass[k])) runner = true;
                 after |= runner;
-                launch = !strcmp(base, "gtk-launch") || !strcmp(base, "gio");
-                program = !launch && (runner || *w == '-' || strchr(w, '=') || (after && !found));
+                launch = !strcmp(base, "gtk-launch");
+                gio = !strcmp(base, "gio");
+                program = !launch && !gio && (runner || *w == '-' || strchr(w, '=') || (after && !found));
             }
         }
         s += n;
-        if (*s && strchr(";&|(", *s)) program = true, after = launch = false;
+        if (*s && strchr(";&|(", *s)) program = true, after = launch = gio = false;
         if (*s) s++;
     }
     return false;
@@ -648,6 +670,13 @@ static bool named_in_startup(void)
     return false;
 }
 
+static bool running(pid_t pid)
+{
+    char s[1024];
+    const char *p = contents(pid, "stat", s, sizeof s) ? strrchr(s, ')') : NULL;
+    return p && p[1] == ' ' && p[2] != 'Z' && p[2] != 'X';
+}
+
 /* 1 つのウィンドウを 1 行で書く。x y 幅 高さ 最大化 プロセスの番号、名前、クラス、コマンド */
 static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 {
@@ -656,6 +685,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     char *cmd = NULL;
     size_t n = 0;
     int group = 0;
+    const int before = *npids;
     FILE *f = open_memstream(&cmd, &n);
     if (!f) return;
     trap_errors();
@@ -664,8 +694,9 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
-    if (n >= 128 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
+    if (n >= 127 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
     if (ok && !group && *cmd && named_in_startup()) ok = false;
+    if (!ok) *npids = before;  /* 同じプロセスのほかのウィンドウに、コマンドを書けるように */
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
@@ -716,6 +747,7 @@ bool session_save(void)
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
+            if (s->owner && !running(s->owner)) continue;  /* 残りを開く前に、アプリが終わった */
             /* 同じプロセスのほかのウィンドウを登録していれば、コマンドはそちらに書いてある。番号は、どのプロセスも
                まだ開いていなければ、読んだときに振った負の番号のまま */
             const char *cmd = s->owner ? s->opener : s->cmd;
@@ -859,6 +891,44 @@ static bool owns(pid_t pid)
 
 /* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
    同じ group のほかのウィンドウを開いたプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
+/* spawn で実行したプロセス pid か、そこから起動したものが、まだ動いているか */
+static bool any_left(pid_t pid)
+{
+    char mark[64];
+    bool found = false;
+    snprintf(mark, sizeof mark, OPENED "=%d", (int)pid);
+    DIR *d = opendir("/proc");
+    for (struct dirent *e; d && !found && (e = readdir(d));) {
+        const pid_t p = atoi(e->d_name);
+        found = p > 0 && running(p) && (getsid(p) == pid || has_env(p, mark));
+    }
+    if (d) closedir(d);
+    return found;
+}
+
+/* 開いているウィンドウを g の登録と照らし合わせた、合い方。合うものが多く、足りないものが少ないほど大きい */
+static int likeness(int g, long pid)
+{
+    int score = 0;
+    for (int i = 0; i < nwaiting; i++) {
+        if (waiting[i].group != g) continue;
+        int nth = 0;  /* 同じ種類の何番目か */
+        for (int j = 0; j < i; j++)
+            nth += waiting[j].group == g && !strcmp(waiting[j].name, waiting[i].name) && !strcmp(waiting[j].class, waiting[i].class);
+        bool open = false;
+        for (Client *c = clients; c && !open; c = c->next) {
+            XClassHint ch = {0};
+            if (c->unmanaged_type || c->dialog || c->transient_for || pid_of(c->win) != pid) continue;
+            open = XGetClassHint(dpy, c->win, &ch) && ch.res_name && ch.res_class && !strcmp(ch.res_name, waiting[i].name) &&
+                   !strcmp(ch.res_class, waiting[i].class) && !nth--;
+            if (ch.res_name) XFree(ch.res_name);
+            if (ch.res_class) XFree(ch.res_class);
+        }
+        score += open ? 100 : -1;
+    }
+    return score;
+}
+
 static bool take(Window w, Place *p)
 {
     XClassHint ch = {0};
@@ -879,9 +949,18 @@ static bool take(Window w, Place *p)
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
         /* 1 つのプロセスのウィンドウは、1 つの group に入っている。ほかの group の分まで取らない */
         if (s->group && s->owner != pid && owns(pid)) continue;
-        int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
+        char mark[64];
+        snprintf(mark, sizeof mark, OPENED "=%d", (int)s->pid);
+        int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && (s->pid == leader || has_env(pid, mark)) ? 2
                   : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
+        /* 登録した画面のために実行したものが残っていれば、それが開くのを待つ。何も残っていなければ、前から動いている
+           プロセスに頼んで終わったのかもしれない。D-Bus から起動されるものは、ほかのプロセスが開くので待たない */
+        if (fit == 1 && s->group && s->pid > 0 && any_left(s->pid)) continue;
         if (fit > best) best = fit, found = i;
+        /* 同じコマンドのプロセスがいくつもあれば、開いているウィンドウがいちばん合うものにする */
+        else if (fit == 1 && best == 1 && s->group && s->group != waiting[found].group &&
+                 likeness(s->group, pid) > likeness(waiting[found].group, pid))
+            found = i;
     }
     if (found >= 0) {
         *p = waiting[found].place;
@@ -951,7 +1030,11 @@ void session_restore(void)
         if (!c->unmanaged_type && !c->dialog && !c->transient_for) take(c->win, &unused);
     for (int i = 0; i < nwaiting; i++) {
         if (!*waiting[i].cmd || waiting[i].owner) continue;
-        pid_t pid = waiting[i].pid = spawn(waiting[i].cmd);
+        /* 起動した後でセッションを分けるアプリもあるので、環境変数でも見分ける */
+        char *cmd = NULL;
+        if (asprintf(&cmd, "export " OPENED "=$$; %s", waiting[i].cmd) < 0) continue;
+        pid_t pid = waiting[i].pid = spawn(cmd);
+        free(cmd);
         for (int j = 0; j < nwaiting; j++)
             if (waiting[i].group && waiting[j].group == waiting[i].group) waiting[j].pid = pid;
     }
