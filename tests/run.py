@@ -6544,6 +6544,30 @@ def frame_off_while_maximized(t):
 
 
 @test()
+def move_across_stacked(t):
+    """上下に並んだモニターの境目を、キーボードの移動で越えられる。画面の端では止まる"""
+    for name, y, out in (("T", 0, "screen"), ("B", 256, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"768/200x256/65+0+{y}", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    t.settle(0.5)
+    win = t.window(200, 60, "w", pos=(300, 256))
+    eq(t.frame(win)[1], 256)
+    for keys, want in ((["Up"], 240), (["Down"], 256), (["Shift_L", "Up"], 240), (["Shift_L", "Down"], 256)):
+        t.key("Alt_L", "F7")
+        t.key(*keys)
+        t.key("Return")
+        eq((keys, t.frame(win)[:2]), (keys, (300, want)))
+    win.configure(y=0)
+    t.settle()
+    t.key("Alt_L", "F7")
+    for _ in range(3):
+        t.key("Up")
+    t.key("Down")
+    t.key("Return")
+    eq(t.frame(win)[:2], (300, 8))
+
+
+@test()
 def filled_after_mirror(t):
     """ミラー表示を経ても、広げたウィンドウは元のモニターに戻る"""
     def monitors(*places):

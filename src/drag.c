@@ -160,6 +160,12 @@ bool drag_key(KeySym k, unsigned int state)
     d.moved = true;
     const Rect old = d.r;
     drag_motion(d.kx, d.ky);
+    if (d.part == PART_TITLE && d.r.x == old.x && d.r.y == old.y) {
+        /* 上下に並んだモニターの境目では、タイトルバーが見えるところまで一度に移る。その先がなければ動かない */
+        const int gap = 16 * scale, sx = (d.kx > kx) - (d.kx < kx), sy = (d.ky > ky) - (d.ky < ky);
+        drag_motion(kx + sx * gap, ky + sy * gap);
+        if ((d.r.x - old.x) * sx <= 0 && (d.r.y - old.y) * sy <= 0) drag_motion(kx, ky);
+    }
     if (d.part == PART_TITLE) {  /* 画面の端で止まった分を数えると、逆の向きに同じ回数だけ押すまで動かなくなる */
         d.kx = d.r.x - d.from.x;
         d.ky = d.r.y - d.from.y;
