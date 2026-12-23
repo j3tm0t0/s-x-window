@@ -4978,6 +4978,9 @@ time.sleep(100)
             os.chmod(at + "/run", 0o755)
         os.symlink(shared + "/app.py", tmp + "/link.py")
         os.symlink(shared + "/gone", tmp + "/dangling")
+        open(shared + "/a b.txt", "w").close()              # 実行しない文書
+        os.symlink(tmp + "/app.py", shared + "/middle")     # リンクの途中だけが、書き換えられるところにある
+        os.symlink(shared + "/middle", tmp + "/twice.py")
         os.mkdir(tmp + "/open")
         shutil.copy(tmp + "/app.py", tmp + "/open")
         os.chmod(tmp + "/open", 0o777)
@@ -4988,19 +4991,23 @@ time.sleep(100)
         if not os.getuid():
             os.chown(tmp + "/team", 0, 100)             # 利用者のいるグループ (users)
             subprocess.run(["useradd", "-M", "-g", "100", "sxw-other"], check=False, capture_output=True)
-        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
-                          ((tmp + "/team/app.py", "g" if not os.getuid() else "ok4"), tmp),
+        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sleep 1 2>/dev/null; cd /usr/bin"), tmp),
+                          ((tmp + "/app.py", "m", "cd " + shared + " && ./run"), tmp),
+                          ((tmp + "/app.py", "ok5", "--log=" + shared + "/a b.txt", shared + "/a b.txt"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
+                          ((tmp + "/team/app.py", "g" if not os.getuid() else "ok6"), tmp),
                           ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp),
-                          ((tmp + "/app.py", "i", "-e", tmp + "/dangling"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
+                          ((tmp + "/app.py", "i", "-e", tmp + "/dangling"), tmp),
+                          ((tmp + "/twice.py", "j"), tmp), ((tmp + "/app.py", "k", "sh", "gone"), shared),
+                          ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
                           ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 12, "開かない")
+        wait(lambda: len(client_list(t)) == 18, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3"] + ["ok4"] * bool(os.getuid()))
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()))
 
 
 @test()
