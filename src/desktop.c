@@ -170,7 +170,7 @@ static void add_own(Menu *m, const char *label, const char *name)
 
 static void add_default_apps(void)
 {
-    add_app("文書編集", CMDS("gnome-text-editor --standalone", "mousepad", "gedit", "featherpad", "kate", "xedit"));
+    add_own(&menu_machine, "文書編集", "edit");
     /* ptyxis は、外側のデスクトップで動いていると、そちらにウィンドウを開いてしまう */
     char *term = realpath("/usr/bin/x-terminal-emulator", NULL);
     bool ptyxis = term && strstr(term, "/ptyxis");

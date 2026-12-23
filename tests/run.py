@@ -4609,6 +4609,128 @@ def desktop_shortcuts(t):
         eq(t.px(20 * s, (512 - 90 + 15) * s), t.px(400 * s, 300 * s))
 
 
+@test(1, 2)
+def edit_app(t):
+    """文書編集: 入力、選択、取り消し、保存、文字コード"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        name = tmp + "/home/メモ.txt"
+        with open(name, "wb") as f:
+            f.write("日本\r\nab\r\n".encode("cp932"))
+        os.chmod(name, 0o600)
+        t.run(t.wm_path, "-scale", str(s), "-app", "edit", name)
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        win = app_window(t, "edit")
+        title = t.d.intern_atom("_NET_WM_NAME")
+        eq(win.get_full_text_property(title), "文書編集 メモ.txt")
+        x, y, w, h = t.frame(win)
+        eq((w, h), (570 * s, (233 + 41) * s))
+        x, y = x + s, y + 22 * s
+
+        def saved():
+            t.key("Control_L", "s")
+            t.settle(0.4)
+            with open(name, "rb") as f:
+                return f.read()
+        t.key("Down")
+        t.key("End")
+        for k in ("c", "Return", "d"):
+            t.key(k)
+        eq(saved(), "日本\r\nabc\r\nd\r\n".encode("cp932"))        # 文字コードと改行は変えない
+        eq(os.stat(name).st_mode & 0o777, 0o600)
+        eq([n for n in os.listdir(tmp + "/home") if n.startswith("メモ")], ["メモ.txt"])
+        for _ in range(3):
+            t.key("Control_L", "z")
+        eq(saved(), "日本\r\nab\r\n".encode("cp932"))
+        for _ in range(3):
+            t.key("Control_L", "y")
+        eq(saved(), "日本\r\nabc\r\nd\r\n".encode("cp932"))
+        t.click(x + (6 + 13) * s, y + 32 * s)                      # 「本」の前。幅は 12
+        t.key("BackSpace")
+        eq(saved(), "本\r\nabc\r\nd\r\n".encode("cp932"))
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")
+        eq(clipboard(t), "本\nabc\nd\n")
+        t.move(x + 6 * s, y + 46 * s)                               # なぞって「ab」を選び、切り取って末尾に貼る
+        t.press()
+        t.move(x + (6 + 12) * s, y + 46 * s)
+        t.settle(0.1)
+        t.release()
+        t.key("Control_L", "x")
+        t.key("Control_L", "End")
+        t.key("Control_L", "v")
+        eq(saved(), "本\r\nc\r\nd\r\nab".encode("cp932"))
+        own_clipboard(t, "é".encode(), "UTF8_STRING")
+        t.key("Control_L", "v")
+        t.key("Control_L", "s")                                     # シフト JIS にない文字
+        wait(lambda: app_window(t, "dialog"), "保存できないと知らせない")
+        t.settle(0.3)
+        t.key("Return")
+        t.settle(0.3)
+        with open(name, "rb") as f:
+            eq(f.read(), "本\r\nc\r\nd\r\nab".encode("cp932"))
+        t.key("Alt_L", "F4")                                      # 保存していないので尋ねる
+        dialog_button(t, 0)                                         # 取消
+        assert app_window(t, "edit"), "取り消したのに閉じた"
+        t.key("Control_L", "z")
+        t.key("Alt_L", "F4")
+        wait(lambda: not app_window(t, "edit"), "閉じない")
+
+
+@test()
+def edit_files(t):
+    """文書編集: 新しい文書、別名保存、書き換えの衝突、開けないもの、検索"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        home = tmp + "/home"
+        t.press_menu(22, 45, MACHINE["文書編集"])
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        win = app_window(t, "edit")
+
+        def answer(text=None, key="Return"):
+            wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
+            t.settle(0.3)
+            if text is not None:
+                t.key("Control_L", "a")
+                for c in text:
+                    t.key({"/": "slash", ".": "period"}.get(c, c))
+            t.key(key)
+            wait(lambda: not app_window(t, "dialog"), "ダイアログが閉じない")
+            t.settle(0.3)
+        for k in ("a", "b", "space", "a", "b"):
+            t.key(k)
+        t.key("Control_L", "s")                                     # 名前がないので尋ねる
+        answer("new.txt")
+        new = [os.path.join(a, "new.txt") for a in (home, os.getcwd()) if os.path.exists(os.path.join(a, "new.txt"))]
+        eq(len(new), 1)
+        with open(new[0]) as f:
+            eq(f.read(), "ab ab")
+        with open(new[0], "w") as f:
+            f.write("other")
+        os.utime(new[0], (1, 1))
+        t.key("c")
+        t.key("Control_L", "s")                                     # ほかで書き換えられた
+        dialog_button(t, 0)
+        with open(new[0]) as f:
+            eq(f.read(), "other")
+        t.key("Control_L", "Home")
+        t.key("Control_L", "f")
+        answer("ab")
+        t.key("F3")                                                 # 2 つ目を x に替える
+        t.key("x")
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")
+        eq(clipboard(t), "ab xc")
+        os.unlink(new[0])
+        with open(home + "/bin", "wb") as f:
+            f.write(b"a\0b")
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/bin")
+        wait(lambda: app_window(t, "dialog"), "開けないと知らせない")
+
+
 @test()
 def unknown_app(t):
     p = subprocess.run([t.wm_path, "-app", "none"], env=t.env(), capture_output=True, text=True)

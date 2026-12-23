@@ -337,6 +337,9 @@ bool field_key(Field *f, Window w, const XEvent *e);
 void field_draw(Canvas *v, const Rect *r, const Field *f, bool focus);
 void field_press(Field *f, const Rect *r, int px);
 
+/* edit.c */
+int edit_main(const char *path);
+
 /* files.c */
 void draw_home(Canvas *v, int x, int y);
 void draw_cleaner(Canvas *v, int x, int y);
