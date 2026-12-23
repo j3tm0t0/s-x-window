@@ -3916,6 +3916,40 @@ def clipboard(t):
     return bytes(p.value).decode() if p else None
 
 
+def own_clipboard(t, data, kind="UTF8_STRING"):
+    """クリップボードに data を置く。別のプロセスで動かす"""
+    code = f"""
+import sys
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+a = d.intern_atom
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionClear:
+        break
+    if e.type != X.SelectionRequest:
+        continue
+    prop = e.property
+    if e.target == a("TARGETS"):
+        e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r})])
+    elif e.target == a({kind!r}):
+        e.requestor.change_property(prop, a({kind!r}), 8, {data!r})
+    else:
+        prop = X.NONE
+    e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                 target=e.target, property=prop))
+    d.flush()
+"""
+    p = subprocess.Popen([sys.executable, "-c", code], env=t.env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+
+
 @test()
 def calc_app(t):
     """電卓: 計算の結果を、クリップボードに写して確かめる"""
@@ -3986,8 +4020,29 @@ def calc_app(t):
     calc("ffffffff")
     t.click(x + 106, y + 51)                            # ±
     eq(calc(""), "1")
+    eq(calc("+ffffffff="), "0")                         # 32 ビットを超えた分は捨てる
+    eq(calc("ffffffff/2="), "7FFFFFFF")
+    eq(calc("ffffffff*ffffffff="), "1")
+    eq(calc("0-1=+hh1="), "0")                          # 演算の途中で切り替えても、表示どおりに計算する
+    eq(calc("0-1=+h1="), "4294967296")
+    t.key("Escape")
+    eq(calc("5000000000-5000000000=h"), "0")
     t.key("h")
     t.key("Escape")
+    own_clipboard(t, b"information")                    # 数でない文は貼らない
+    t.key("7")
+    t.key("Control_L", "v")
+    t.settle(0.2)
+    eq(calc("+1="), "8")
+    atom = t.d.intern_atom                              # いくつかの種類を 1 度に求める
+    req = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+    req.change_property(atom("PAIRS"), atom("ATOM_PAIR"), 32,
+                        [atom("UTF8_STRING"), atom("A1"), atom("image/png"), atom("A2")])
+    req.convert_selection(atom("CLIPBOARD"), atom("MULTIPLE"), atom("PAIRS"), X.CurrentTime)
+    wait(lambda: req.get_full_property(atom("A1"), X.AnyPropertyType), "MULTIPLE に応えない")
+    t.settle(0.1)
+    eq(bytes(req.get_full_property(atom("A1"), X.AnyPropertyType).value), b"8")
+    eq(req.get_full_property(atom("PAIRS"), X.AnyPropertyType).value[3], X.NONE)
     for kx, ky in ((66, 71), (126, 111), (66, 71), (106, 51), (126, 131)):     # 7 + 7 ± =
         t.click(x + kx, y + ky)
     eq(calc(""), "0")

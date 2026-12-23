@@ -165,6 +165,37 @@ char *app_pasted(const XEvent *e)
     return s;
 }
 
+/* 文字列を target の種類に直し、w の prop に入れる。できなければ false */
+static bool convert(Window w, Atom target, Atom prop)
+{
+    Atom targets = XInternAtom(dpy, "TARGETS", False), stamp = XInternAtom(dpy, "TIMESTAMP", False);
+    if (!copied || prop == None) return false;
+    if (target == targets) {
+        Atom list[] = {targets, stamp, XInternAtom(dpy, "MULTIPLE", False), UTF8_STRING};
+        XChangeProperty(dpy, w, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)list, 4);
+    } else if (target == stamp) {
+        long at = copied_at;
+        XChangeProperty(dpy, w, prop, XA_INTEGER, 32, PropModeReplace, (unsigned char *)&at, 1);
+    } else if (target == UTF8_STRING)
+        XChangeProperty(dpy, w, prop, UTF8_STRING, 8, PropModeReplace, (unsigned char *)copied, strlen(copied));
+    else return false;
+    return true;
+}
+
+/* 種類とプロパティの組が並んだプロパティを渡される。できなかったものは、プロパティを None にして返す */
+static bool convert_many(Window w, Atom prop)
+{
+    unsigned long n = 0;
+    Atom pair = XInternAtom(dpy, "ATOM_PAIR", False);
+    long *p = prop != None ? get_prop(w, prop, pair, &n) : NULL;
+    if (!p) return false;
+    for (unsigned long i = 0; i + 1 < n; i += 2)
+        if (!convert(w, p[i], p[i + 1])) p[i + 1] = None;
+    XChangeProperty(dpy, w, prop, pair, 32, PropModeReplace, (unsigned char *)p, n);
+    XFree(p);
+    return true;
+}
+
 /* クリップボードの持ち主としての仕事。そのイベントなら true */
 bool app_clipboard(const XEvent *e)
 {
@@ -175,23 +206,12 @@ bool app_clipboard(const XEvent *e)
     }
     if (e->type != SelectionRequest) return false;
     const XSelectionRequestEvent *q = &e->xselectionrequest;
-    Atom targets = XInternAtom(dpy, "TARGETS", False), stamp = XInternAtom(dpy, "TIMESTAMP", False);
-    Atom prop = q->property != None ? q->property : q->target;  /* 古い書き方のアプリ */
-    XEvent r = {.xselection = {.type = SelectionNotify, .requestor = q->requestor, .selection = q->selection,
-                               .target = q->target, .property = None, .time = q->time}};
+    bool many = q->target == XInternAtom(dpy, "MULTIPLE", False);
+    Atom prop = q->property != None || many ? q->property : q->target;  /* 古い書き方のアプリは None を渡す */
     trap_errors();  /* 求めた側のウィンドウは、もうないかもしれない */
-    if (copied && q->target == targets) {
-        Atom list[] = {targets, stamp, UTF8_STRING};
-        XChangeProperty(dpy, q->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)list, 3);
-        r.xselection.property = prop;
-    } else if (copied && q->target == stamp) {
-        long at = copied_at;
-        XChangeProperty(dpy, q->requestor, prop, XA_INTEGER, 32, PropModeReplace, (unsigned char *)&at, 1);
-        r.xselection.property = prop;
-    } else if (copied && q->target == UTF8_STRING) {
-        XChangeProperty(dpy, q->requestor, prop, UTF8_STRING, 8, PropModeReplace, (unsigned char *)copied, strlen(copied));
-        r.xselection.property = prop;
-    }
+    if (!(many ? convert_many(q->requestor, prop) : convert(q->requestor, q->target, prop))) prop = None;
+    XEvent r = {.xselection = {.type = SelectionNotify, .requestor = q->requestor, .selection = q->selection,
+                               .target = q->target, .property = prop, .time = q->time}};
     XSendEvent(dpy, q->requestor, False, NoEventMask, &r);
     untrap_errors();
     return true;
