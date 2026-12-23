@@ -132,7 +132,10 @@ void keys_grab(void)
     power_grabbed = false;
     memset(power_taken, 0, sizeof power_taken);
     int plain = pk ? lookup(0, pk) : -1;
-    for (unsigned int m = 0; pk && m < 256; m++) {
+    /* 修飾なしが none なら、logind の処理を止めない。logind は修飾キーを見ずに処理するので、修飾付きの割り当ても
+       使わず、ほかのプログラムがグラブできるようにする */
+    const bool leave = plain < 0 || bind[plain].act == KEY_NONE;
+    for (unsigned int m = 0; pk && m < 256 && !(leave && power_systemd()); m++) {
         int i = lookup(m & MODS, pk);
         if (i < 0) i = plain;
         if (i < 0 || bind[i].act == KEY_NONE) continue;

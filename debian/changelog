@@ -7,6 +7,7 @@ s-x-window (0.2.0) resolute; urgency=medium
   * Add a clock, a calculator, a character picker, a clipboard viewer and memory
     information that look like the ones of SX-Window.
   * Register the open windows, and open them again at the next login.
+  * Fix window placement, modal windows, scaling and menus in rare cases.
   * Suspend with the power button, and ask how to quit when quitting.
 
  -- j3tm0t0 <j3tm0t0@users.noreply.github.com>  Wed, 23 Dec 2026 02:00:00 +0900

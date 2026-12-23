@@ -3099,6 +3099,7 @@ BITMAP
     with_config("""# 試験
 color black #ff0000
 font @/a.bdf
+font @/b.bdf
 startup touch @/started
 bind Ctrl+F5 exec touch @/key
 bind Alt+F4 none
@@ -3106,7 +3107,7 @@ bind Alt+Shift+ISO_Left_Tab none
 maximize-beside-icons yes
 menu apps "試験 1" touch @/menu
 menu desktop 試験2 touch @/desk
-""", body, files={"a.bdf": bdf})
+""", body, files={"a.bdf": bdf, "b.bdf": bdf.replace("FC\n", "00\n")})  # 先に書いたフォントを使う
 
 
 @test()
@@ -3127,7 +3128,7 @@ def config_errors(t):
     """書き方の違う行は、場所と理由を出して読み飛ばす"""
     with tempfile.NamedTemporaryFile("w", suffix=".conf") as f:
         f.write("nothing 1\ncolor red #112233\ncolor black #-1-1-1\nbind Alt+Foo next\nbind Alt+x fly\nscale 9\n"
-                "menu apps\nfont /nonexistent\nbind Alt+x exec\nstartup\nscale 2 3\nbind Alt+F4 none x\n\n")
+                "menu apps\nfont /nonexistent\nbind Alt+x exec\nstartup\nscale 2 3\nbind Alt+F4 none x\ncolor black \"#112233\n\n")
         f.flush()
         p = subprocess.run([t.wm_path, "-config", f.name, "-app", "about"], env=dict(t.env(), DISPLAY=":none"),
                            capture_output=True, text=True)
@@ -3142,7 +3143,7 @@ def config_errors(t):
             err.seek(0)
             lines = err.read().splitlines()
         os.remove(f.name + ".err")
-    eq([l.split(":")[2] for l in lines if f.name in l], [str(i) for i in range(1, 13)])
+    eq([l.split(":")[2] for l in lines if f.name in l], [str(i) for i in range(1, 14)])
     t.start_wm()
 
 
@@ -3218,9 +3219,271 @@ def scale_follows_monitor(t):
         subprocess.run(["xrandr", "--delmonitor", "eDP-1"], env=u.env(), check=True)
         monitor(220)
         wait(lambda: win.query_tree().parent != u.root and u.frame(win)[2] == 204, "倍率が変わらない")
-        eq(u.wm.poll(), None)
+        eq((u.wm.poll(), xsettings(u)["Gdk/WindowScalingFactor"]), (None, 2))
+        subprocess.run(["xrandr", "--delmonitor", "eDP-1"], env=u.env(), check=True)
+        monitor(96)
+        wait(lambda: win.query_tree().parent != u.root and u.frame(win)[2] == 202, "倍率が戻らない")
+        u.settle(0.5)                                   # GTK は、知らせがなくなっても前の倍率のままにする
+        eq(xsettings(u)["Gdk/WindowScalingFactor"], 1)
+        assert not u.root.get_full_property(u.d.intern_atom("RESOURCE_MANAGER"), Xatom.STRING)
     finally:
         u.close()
+
+
+@test()
+def scale_floor_on_primary(t):
+    """倍率の上限は、画面全体ではなく、主なモニターの幅で決める"""
+    u = Session(scale=0, size="1920x1280", start=False)
+    subprocess.run(["xrandr", "--setmonitor", "*P", "1000/264x1280/338+0+0", "screen"], env=u.env(), check=True,
+                   stdout=subprocess.DEVNULL)
+    u.root.change_property(u.d.intern_atom("RESOURCE_MANAGER"), Xatom.STRING, 8, b"Xft.dpi:\t192\n")
+    u.settle()
+    try:
+        u.start_wm()
+        eq(u.frame(u.window(200, 100))[2], 202)
+    finally:
+        u.close()
+
+
+@test(2)
+def dpi_after_merge(t):
+    """xrdb -merge で目印の行が消えても、書き足した Xft.dpi を取り除く"""
+    rm = t.d.intern_atom("RESOURCE_MANAGER")
+    t.root.change_property(rm, Xatom.STRING, 8, b"XTerm*foo:\t1\nXft.dpi:\t192\n")
+    t.settle()
+    t.wm.send_signal(signal.SIGTERM)
+    eq(t.wm.wait(10), 0)
+    t.settle()
+    eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), b"XTerm*foo:\t1\n")
+
+
+@test()
+def unmap_gravity(t):
+    """属性 win_gravity が UnmapGravity のウィンドウも、大きさを変えて消えない"""
+    win = toplevel(t, w=200, h=100, win_gravity=0)
+    win.configure(width=260, height=140)
+    t.settle()
+    eq((t.frame(win)[2:], win.get_attributes().map_state, client_list(t)), ((262, 181), X.IsViewable, [win.id]))
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 8, y + h - 8, x + w + 22, y + h + 12)
+    eq((t.frame(win)[2:], win.get_attributes().map_state), ((w + 30, h + 20), X.IsViewable))
+
+
+@test()
+def center_gravity_steps(t):
+    """中央を基準に 1 画素ずつ大きさを変えても、ずれがたまらない"""
+    win = t.window(100, 100, "c", pos=(300, 200), win_gravity=X.CenterGravity)
+    x, y, _, _ = t.frame(win)
+    for n in range(101, 121):
+        win.configure(width=n, height=n)
+        t.d.sync()
+    t.settle()
+    eq(t.frame(win)[:2], (x - 10, y - 10))
+
+
+@test()
+def aspect_over_frame_minimum(t):
+    """枠の最小の幅と縦横比が両立しなければ、縦横比を守る"""
+    win = t.root.create_window(200, 20, 40, 400, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PMaxSize, max_width=500, max_height=400,
+                            min_aspect={"num": 1, "denum": 10}, max_aspect={"num": 1, "denum": 10})
+    win.map()
+    t.settle()
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 8, y + h - 8, x + w - 8, y + h - 108)
+    g = win.get_geometry()
+    eq((g.width * 10, g.height < 400), (g.height, True))
+
+
+@test()
+def modals_in_a_circle(t):
+    """互いに遮り合っているモーダルなウィンドウは、どれも操作できる"""
+    def make(x, group, parent=None):
+        w = t.root.create_window(x, 100, 100, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=group)
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if parent:
+            w.set_wm_transient_for(parent)
+        w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    g = make(50, 1000)
+    c = make(200, 1001, g)
+    m = make(350, 1001)
+    k = make(500, 1000, m)
+    for w in (g, c, m, k, g):
+        x, y, _, _ = t.frame(w)
+        t.click(x + 50, y + 60)
+        eq(t.focus(), w.id)
+
+
+@test()
+def frame_menu_as_shown(t):
+    """枠のメニューを開いている間に、アプリが自分で最大化しても、表示した項目のとおりにする"""
+    win = t.window(200, 100, "w", pos=(200, 100))
+    t.click(300, 110, 3)
+    mx, my, _, _ = menu_rect(t)
+    change_state(t, win, 1, *MAX)
+    if menu_rect(t)[:2] == (mx, my):
+        t.click(mx + 20, my + 10)                       # 「画面全体に広げる」
+    eq(t.frame(win), (0, 0, 768, 512))
+
+
+@test()
+def wheel_keeps_switch(t):
+    """Alt+Tab の途中で、一覧の外でホイールを回しても、キーで選んだウィンドウは変わらない"""
+    wins = [t.window(60, 40, str(i), pos=(60 + i * 5, 40 + i * 5)) for i in range(35)]
+    t.move(760, 500)
+    def wheel():
+        t.press(5)
+        t.release(5)
+    t.key("Alt_L", "Tab", hold=wheel)
+    eq(t.focus(), wins[-2].id)
+
+
+@test()
+def switch_with_two_modifiers(t):
+    """修飾キーが 2 つの割り当てでは、両方を離すまで決まらない"""
+    def body(u, tmp):
+        a, b, c = (u.window(150, 80, n, pos=(60 + i * 200, 300)) for i, n in enumerate("abc"))
+        def rest():
+            xtest.fake_input(u.d, X.KeyRelease, u.d.keysym_to_keycode(XK.string_to_keysym("Control_L")))
+            u.settle()
+            eq(u.focus(), c.id)
+        u.key("Control_L", "Alt_L", "Tab", hold=rest)
+        eq(u.focus(), b.id)
+    with_config("bind Ctrl+Alt+Tab next\n", body)
+
+
+@test()
+def press_beside_launcher(t):
+    """左端のアイコンでボタンを押したまま外に出て、ほかのボタンを押しても、メニューは開かない"""
+    t.move(22, 15)
+    t.press(2)
+    t.move(400, 15)
+    n = len(t.root.query_tree().children)
+    t.press(3)
+    eq(len(t.root.query_tree().children), n)
+    t.release(3)
+    t.release(2)
+
+
+@test()
+def moveresize_out_of_range(t):
+    win = t.window(200, 100, "w", pos=(200, 200), motif=0)
+    at = t.frame(win)
+    t.move(300, 210)
+    xtest.fake_input(t.d, X.ButtonPress, 1)
+    t.settle()
+    t.d.ungrab_pointer(X.CurrentTime)
+    for p in (0x7fffffff, 0x80000000):
+        message(t, win, "_NET_WM_MOVERESIZE", p, p, 8, 1, 1)
+    t.move(330, 230)
+    t.release()
+    eq((t.wm.poll(), t.frame(win)), (None, at))
+
+
+@test()
+def order_over_restart(t):
+    """再起動しても、_NET_CLIENT_LIST は開いた順のまま"""
+    wins = [t.window(150, 80, n, pos=(60 + i * 200, 300)) for i, n in enumerate("abc")]
+    t.click(100, 360)
+    t.press_menu(22, 15, LOGO["再起動"])
+    time.sleep(0.7)
+    d = t.window(150, 80, "d", pos=(300, 100))
+    eq(client_list(t), [w.id for w in (*wins, d)])
+    assert root_prop(t, "_SXW_ORDER") is None
+
+
+@test()
+def many_states(t):
+    """長い _NET_WM_STATE も、最後まで読む"""
+    win = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+    a = t.d.intern_atom("_NET_WM_STATE")
+    win.change_property(a, Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_STICKY")] * 1500 +
+                        [t.d.intern_atom("_NET_WM_STATE_FULLSCREEN")])
+    win.map()
+    t.settle()
+    eq(t.frame(win), (0, 0, 768, 512))
+
+
+@test()
+def border_width_then_exit(t):
+    """起動した後で境界線の幅を変えても、終了したときに外側の左上は動かない"""
+    def prepare():
+        win = t.root.create_window(300, 200, 200, 100, 0, X.CopyFromParent)
+        win.map()
+        return win
+    win = restart_around(t, prepare)
+    win.configure(border_width=7)
+    t.settle()
+    stop_wm(t)
+    g = win.get_geometry()
+    eq((g.x, g.y, g.border_width), (300, 200, 7))
+    t.start_wm()
+
+
+@test()
+def hidden_while_filled(t):
+    """最大化や全画面表示のまま隠して開き直しても、元の大きさに戻せる"""
+    for state_names in (MAX, ("FULLSCREEN",), (*MAX, "FULLSCREEN")):
+        win = t.window(200, 100, "w", pos=(200, 100))
+        change_state(t, win, 1, *state_names)
+        win.unmap()
+        t.settle()
+        win.map()
+        t.settle()
+        eq(t.frame(win)[2:], (202, 141))
+        win.destroy()
+        t.settle()
+
+
+@test()
+def hidden_at_exit(t):
+    """終わる直前にアプリが隠したウィンドウは、隠したことにする"""
+    win = t.window(200, 100, "w", pos=(200, 100))
+    os.kill(t.wm.pid, signal.SIGSTOP)
+    win.unmap()
+    t.d.sync()
+    t.wm.send_signal(signal.SIGTERM)
+    os.kill(t.wm.pid, signal.SIGCONT)
+    eq(t.wm.wait(10), 0)
+    p = win.get_full_property(t.d.intern_atom("WM_STATE"), X.AnyPropertyType)
+    eq((p is None or p.value[0] == 0, win.get_attributes().map_state), (True, X.IsUnmapped))
+    t.start_wm()
+
+
+@test()
+def moved_max_on_smaller_screen(t):
+    """最大化してから動かしたウィンドウも、画面が小さくなったら、画面より大きいままにしない"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    change_state(t, win, 1, *MAX)
+    t.drag(400, 10, 420, 60)
+    for args in (["--newmode", "small", "25", "640", "656", "752", "800", "400", "401", "404", "420"],
+                 ["--addmode", "screen", "small"], ["--output", "screen", "--mode", "small"]):
+        subprocess.run(["xrandr", *args], env=t.env(), check=True)
+    t.settle(0.5)
+    eq(t.frame(win)[2:], (640, 400))
+
+
+@test()
+def power_menu_held(t):
+    """電源ボタンにメニューを割り当てて押し続けても、開いたメニューは閉じない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp, "bind XF86PowerOff system-menu\n")
+        code = t.d.keysym_to_keycode(XF86_POWER)
+        n = len(t.root.query_tree().children)
+        xtest.fake_input(t.d, X.KeyPress, code)
+        t.settle(1.5)
+        got = len(t.root.query_tree().children)
+        xtest.fake_input(t.d, X.KeyRelease, code)
+        t.settle()
+        eq(got, n + 1)
+        t.key("Escape")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
 
 
 @test()
@@ -3242,14 +3505,14 @@ def quick_menu_on_inactive(t):
 @test()
 def menu_needs_own_press(t):
     """メニューを開く前から押していた左ボタンを、項目の上で離しても選ばれない"""
-    t.move(600, 400)
+    t.move(22, 15)
     t.press(1)
-    xtest.fake_input(t.d, X.MotionNotify, x=22, y=15)
     xtest.fake_input(t.d, X.ButtonPress, 3)
     xtest.fake_input(t.d, X.ButtonRelease, 3)
     t.settle()
     n = len(t.root.query_tree().children)
-    mx, my, _, _ = menu_rect(t)
+    mx, my, _, mh = menu_rect(t)
+    eq(mh, len(LOGO) * 16 + 4)                          # メニューが開いている
     t.move(mx + 20, my + LOGO["終了"])                   # 終了
     t.release(1)
     eq((t.wm.poll(), len(t.root.query_tree().children)), (None, n))

@@ -41,8 +41,10 @@ jobs:
       - name: Install packages
         run: |
           apt-get update -qq
-          apt-get install -y -qq build-essential debhelper lintian libx11-dev libxext-dev libxrandr-dev libxres-dev pkgconf python3
+          apt-get install -y -qq build-essential debhelper lintian python3-debian libx11-dev libxext-dev libxrandr-dev libxres-dev pkgconf python3
       - uses: actions/checkout@v7
+      - name: Check debian/copyright
+        run: python3 -c "from debian.copyright import Copyright; Copyright(open('debian/copyright', encoding='utf-8'), strict=True)"
       - name: Build the package
         run: |
           dpkg-buildpackage -us -uc -b
