@@ -4750,6 +4750,53 @@ time.sleep(100)
 
 
 @test()
+def session_same_class_order(t):
+    """同じプロセスが開いた同じ種類のウィンドウは、重なり順が変わっていても、開いた順に登録する。値を取るオプションがあってもよい"""
+    code = """import time
+from Xlib import X, display
+d = display.Display()
+for i in range(2):
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class("a", "A")
+    w.set_wm_name(str(i))
+    w.map()
+    d.sync()
+    time.sleep(0.2)
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        t.procs.append(subprocess.Popen(["python3", "-W", "ignore", tmp + "/app.py"], env=t.env()))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+
+        def places():
+            return {w.get_wm_name(): t.frame(w)[:2] for w in client_windows(t)}
+        for w in client_windows(t):
+            w.configure(x=100 + 300 * int(w.get_wm_name()), y=200)
+        t.settle()
+        for w in client_windows(t):
+            if w.get_wm_name() == "0":                  # 先に開いたほうを前に出す
+                x, y, _, _ = t.frame(w)
+                t.click(x + 60, y + 8)
+        at = places()
+        stop_wm(t)
+        eq(len(saved_screen(tmp)), 2)
+        for p in t.procs:
+            p.terminate()
+        t.settle(0.5)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.5)
+        eq(places(), at)
+
+
+@test()
 def session_forwarded(t):
     """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
     code = """import time

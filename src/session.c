@@ -251,6 +251,28 @@ static bool opened_each(long pid)
     return has_env(pid, want);
 }
 
+static bool found_at(const char *cwd, const char *path)
+{
+    char at[8192];
+    if (*path == '/') return !access(path, F_OK);
+    return snprintf(at, sizeof at, "%s/%s", cwd, path) < (int)sizeof at && !access(at, F_OK);
+}
+
+/* python3 などの引数 (arg から end まで) のうち、実行しているスクリプト。-c の後のプログラムの文と、-m の後のモジュールの
+   名前も含む。引数がなければ arg、スクリプトが見つからなければ NULL */
+static const char *script_in(const char *arg, const char *end, const char *cwd)
+{
+    const char *before = arg, *found = arg;
+    for (const char *a = arg + strlen(arg) + 1; a < end; before = a, a += strlen(a) + 1) {
+        if (!strcmp(before, "-c") || !strcmp(before, "-e") || !strcmp(before, "-m")) return a;
+        if (*a == '-') continue;
+        if (found_at(cwd, a)) return a;
+        if (*before != '-') return NULL;
+        found = NULL;  /* -W ignore のように、値を取るオプションの値かもしれない。続きを調べる */
+    }
+    return found;
+}
+
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
 
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
@@ -273,25 +295,22 @@ static bool command_of(FILE *out, long pid, bool *each)
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
-    /* python3 などが実行しているスクリプトは、オプションの後に入る。相対パスで見つからなければ、後でディレクトリを変えている */
-    const bool runs = interpreter(arg);
-    char *next = arg + strlen(arg) + 1;
-    bool text = false;  /* -c の後はプログラムの文、-m の後はモジュールの名前。gjs では -m の後もファイル */
-    for (; runs && next < arg + n && *next == '-'; next += strlen(next) + 1)
-        if (!strcmp(next, "-c") || !strcmp(next, "-e") || !strcmp(next, "-m")) text = true;
-    const char *script = text && *next != '/' ? arg + n : next;
-    if (script < arg + n && *script != '/' && *script != '-' && !strstr(script, "://") && (strchr(script, '/') || runs)) {
-        char at[sizeof cwd + 1024];
-        if (snprintf(at, sizeof at, "%s/%s", cwd, script) >= (int)sizeof at || access(at, F_OK)) return false;
-    }
-    const char *subj = runs && script < arg + n ? script : arg, *slash = strrchr(subj, '/');
+    char *second = arg + strlen(arg) + 1;
+    /* 相対パスで見つからなければ、後でディレクトリを変えている */
+    if (!interpreter(arg) && second < arg + n && *second != '-' && strchr(second, '/') && !strstr(second, "://") &&
+        !found_at(cwd, second))
+        return false;
+    const char *body = arg;
+    if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
+    const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
     if (strlen(subj) >= sizeof subject) return false;  /* ファイルの名前は 255 バイトまで */
     strcpy(subject, subj);
     /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
        「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
-    const char *service = NULL, *last = runs && next < arg + n ? next + strlen(next) + 1 : next;
-    if (last < arg + n && !strcmp(last, "--gapplication-service") && last + strlen(last) + 1 >= arg + n) service = last;
+    const char *last = body + strlen(body) + 1;
+    const char *service = last + strlen("--gapplication-service") + 1 == arg + n && !strcmp(last, "--gapplication-service")
+                          ? last : NULL;
     *each = service || opened_each(pid);
     fputs("cd ", out);
     quote(out, cwd);
@@ -586,6 +605,25 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     free(cmd);
 }
 
+/* 同じプロセスのウィンドウどうしは、開いた順に書く。次も同じ順に開くので、位置を取り違えない。開いた順は、アプリが
+   ウィンドウに振る番号の順で分かる。list は、書く順と逆に並んでいる */
+static void order_by_opening(const Client **list, int n)
+{
+    long *pid = malloc((n + 1) * sizeof *pid);
+    if (!pid) return;
+    trap_errors();
+    for (int i = 0; i < n; i++) pid[i] = reported_pid(list[i]->win);
+    untrap_errors();
+    for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++)
+            if (pid[i] && pid[i] == pid[j] && list[i]->win < list[j]->win) {
+                const Client *c = list[i];
+                list[i] = list[j];
+                list[j] = c;
+            }
+    free(pid);
+}
+
 bool session_save(void)
 {
     if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
@@ -604,6 +642,7 @@ bool session_save(void)
     if (list && pids && f) {
         int i = 0;
         for (Client *c = clients; c; c = c->next) list[i++] = c;
+        order_by_opening(list, n);
         while (i-- > 0) write_client(f, list[i], pids, &npids);  /* 後ろのものから開き直す */
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
