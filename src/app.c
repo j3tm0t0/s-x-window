@@ -287,8 +287,8 @@ FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
 char *app_paste(Window w, Time t)
 {
     Fetched f;
-    /* 自分に求めると、答えられずに待つ */
-    if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == w) return strdup(copied);
+    /* 自分に求めると、答えられずに待つ。w がダイアログで、親のウィンドウが持っていることもある */
+    if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == copied_by) return strdup(copied);
     if (app_fetch_text(w, PASTE_MAX, t, &f) == FETCH_OK &&
         !memchr(f.data, 0, f.len))  /* 途中に 0 があると、続きを見落とす */
         return f.data;

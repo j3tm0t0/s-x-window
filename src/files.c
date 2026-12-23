@@ -522,6 +522,7 @@ typedef struct {
     char *from, *to;
     char *info;      /* 終わったら消す、ごみ箱の記録 */
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
+    Id record;       /* info か undo の、決めたときのもの */
     Id was;          /* 選んだときのもの。確かめないなら 0 */
     Look seen;       /* 消すと決めたときの中身 */
     bool same;       /* 消し始めたとき、それから変わっていなかった */
@@ -535,7 +536,21 @@ static Move *plan(const char *from, const char *to, const char *info)
     if (!p) return NULL;
     todo = p;
     todo[ntodo] = (Move){.from = strdup(from), .to = to ? strdup(to) : NULL, .info = info ? strdup(info) : NULL};
+    if (info) identify(AT_FDCWD, info, &todo[ntodo].record);
     return &todo[ntodo++];
+}
+
+/* ごみ箱の記録を消す。フォルダごと別のものに替わっていれば、ほかの記録を消さないように、何もしない */
+static void drop_record(const char *path, const Id *was)
+{
+    char dir[8192];
+    const char *name = strrchr(path, '/');
+    Id now;
+    if (!name || snprintf(dir, sizeof dir, "%.*s", (int)(name - path), path) >= (int)sizeof dir) return;
+    const int fd = open(dir, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    if (was->ino && identify(fd, name + 1, &now) && same_id(&now, was)) unlinkat(fd, name + 1, 0);
+    close(fd);
 }
 
 static bool exists(const char *p)
@@ -672,6 +687,37 @@ static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
     return true;
 }
 
+/* path か、その下のファイルを、書き込むために開いているプロセスがあるか。隠した後でも、開いてあれば書き込める */
+static bool being_written(const char *path)
+{
+    char real[PATH_MAX], at[PATH_MAX + 64], line[256];
+    bool found = false;
+    if (!realpath(path, real)) return true;
+    const size_t n = strlen(real);
+    DIR *procs = opendir("/proc");
+    for (struct dirent *p; procs && !found && (p = readdir(procs));) {
+        if (!isdigit((unsigned char)*p->d_name)) continue;
+        snprintf(at, sizeof at, "/proc/%s/fd", p->d_name);
+        DIR *fds = opendir(at);  /* ほかの利用者のプロセスは、調べられない */
+        for (struct dirent *e; fds && !found && (e = readdir(fds));) {
+            char link[PATH_MAX];
+            const ssize_t l = readlinkat(dirfd(fds), e->d_name, link, sizeof link - 1);
+            if (l < (ssize_t)n) continue;
+            link[l] = 0;
+            if (strncmp(link, real, n) || (link[n] && link[n] != '/')) continue;
+            snprintf(at, sizeof at, "/proc/%s/fdinfo/%s", p->d_name, e->d_name);
+            FILE *f = fopen(at, "re");
+            unsigned flags = 0;
+            while (f && !found && fgets(line, sizeof line, f))
+                found = sscanf(line, "flags: %o", &flags) == 1 && (flags & O_ACCMODE) != O_RDONLY;
+            if (f) fclose(f);
+        }
+        if (fds) closedir(fds);
+    }
+    if (procs) closedir(procs);
+    return found;
+}
+
 /* was を調べたときから中身が変わっていなければ、消す。先に unchanged で確かめておく。調べている間に保存されたものを消さないように、先に隠して、
    ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す */
 static bool dispose(const char *path, int up, const Look *was, const char *from, const char *to)
@@ -681,7 +727,7 @@ static bool dispose(const char *path, int up, const Look *was, const char *from,
     if (mounted_below(path) || !hide_place(path, up, dir, in, sizeof dir)) return false;
     bool ok = !rename_new(path, in);
     if (ok) {
-        ok = measure(in, &now) && now.sum == was->sum && (!to || !rename_new(from, to)) && perform('r', in, NULL);
+        ok = !(to && being_written(in)) && measure(in, &now) && now.sum == was->sum && (!to || !rename_new(from, to)) && perform('r', in, NULL);
         if (!ok) rename_new(in, path);  /* 権限がなくて消せなかったものも、見えるところに戻す */
     }
     rmdir(dir);  /* 戻せなかったときは、中に残っている */
@@ -696,8 +742,8 @@ static bool move(const Move *m)
     Look before;
     if (!rename_new(m->from, m->to)) return true;
     if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before) || before.locked) return false;
-    if (!hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage)) return false;  /* ごみ箱へは、files ではなく Trash の中 */
-    const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, 1, &before, in, m->to);
+    if (!hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage)) return false;  /* ごみ箱との間では、files ではなく Trash の中 */
+    const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, m->info ? 2 : 1, &before, in, m->to);
     perform('r', stage, NULL);
     return ok;
 }
@@ -726,13 +772,13 @@ static void start(const char *op, const char *name)
         for (int i = 0; *op == 'r' && i < ntodo; i++) todo[i].same = unchanged(todo[i].from, &todo[i].seen);
         for (int i = 0; i < ntodo; i++) {
             if (todo[i].to && exists(todo[i].to)) {  /* 名前を決めた後でできた。上書きしない */
-                if (todo[i].undo) unlink(todo[i].undo);
+                if (todo[i].undo) drop_record(todo[i].undo, &todo[i].record);
                 bad = 1;
                 continue;
             }
             /* 確かめてから、ほかのアプリが同じ名前の別のものに替えていれば、消したり動かしたりしない */
             if (((*op == 'r' || todo[i].was.ino) && !still(todo[i].from, &todo[i].was)) || (*op == 'r' && !todo[i].same)) {
-                if (todo[i].undo) unlink(todo[i].undo);
+                if (todo[i].undo) drop_record(todo[i].undo, &todo[i].record);
                 bad = 1;
                 continue;
             }
@@ -740,8 +786,8 @@ static void start(const char *op, const char *name)
             const bool ok = *op == 'm' ? move(&todo[i])
                             : *op == 'r' ? dispose(todo[i].from, 2, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
                             : perform('c', todo[i].from, todo[i].to);
-            if (ok && todo[i].info) unlink(todo[i].info);
-            if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) unlink(todo[i].undo);
+            if (ok && todo[i].info) drop_record(todo[i].info, &todo[i].record);
+            if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) drop_record(todo[i].undo, &todo[i].record);
             bad |= !ok;
         }
         _exit(bad);
@@ -750,7 +796,7 @@ static void start(const char *op, const char *name)
     if (failed) {
         job = 0;
         for (int i = 0; i < ntodo; i++)
-            if (todo[i].undo) unlink(todo[i].undo);
+            if (todo[i].undo) drop_record(todo[i].undo, &todo[i].record);
     }
     forget();
     if (failed) tell("ファイル窓", "%sできない。プログラムを実行できない", name);
@@ -961,7 +1007,7 @@ static void throw_away(void)
         else if (!rename_new(p, to)) continue;
         else if (errno == EXDEV) {  /* 別のドライブからは、写してから消す */
             Move *m = plan(p, to, NULL);
-            if (m) m->undo = strdup(info), m->was = item[i].id;
+            if (m) m->undo = strdup(info), m->was = item[i].id, identify(AT_FDCWD, info, &m->record);
         }
         else {
             unlink(info);

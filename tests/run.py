@@ -5509,6 +5509,12 @@ def files_from_other_drive(t):
         eq((os.listdir(far), os.listdir(trash + "/files"), os.listdir(trash + "/info"), len(os.listdir(trash))),
            (["a.txt"], [], [], 2))
         open(tmp + "/calm", "w").close()
+        with open(far + "/a.txt", "a"):                 # 書き込むために開いている間は、移さない
+            time.sleep(1.3)
+            t.key("Control_L", "a")
+            t.key("Delete")
+            dialog_button(t, 0)
+            eq((os.listdir(far), os.listdir(trash + "/files"), os.listdir(trash + "/info")), (["a.txt"], [], []))
         time.sleep(1.3)
         t.key("Control_L", "a")
         t.key("Delete")
@@ -5533,6 +5539,9 @@ def files_from_other_drive(t):
         t.key("F2")
         wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
         t.settle(0.3)
+        t.key("Control_L", "c")
+        t.key("Control_L", "v")
+        t.key("Control_L", "a")
         t.key("Control_L", "c")                         # 閉じた後も貼り付けられる
         t.key("Escape")
         wait(lambda: not app_window(t, "dialog"), "閉じない")
