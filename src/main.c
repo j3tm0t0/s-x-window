@@ -724,8 +724,11 @@ int main(int argc, char **argv)
     session_carry(false);
     manage_existing();
     if (!getenv("SXW_RESTARTED") && !took_over) session_restore();
-    if (!getenv("SXW_RESTARTED"))
+    if (!getenv("SXW_RESTARTED")) {
+        setenv(SESSION_FROM, "1", 1);
         for (int i = 0; i < conf.startup.n; i++) session_startup(spawn(conf.startup.item[i].cmd));
+    }
+    unsetenv(SESSION_FROM);
     unsetenv("SXW_RESTARTED");
 
     struct pollfd fds[3] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN},

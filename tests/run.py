@@ -4678,6 +4678,25 @@ time.sleep(100 if count else 0)
 
 
 @test()
+def session_startup_setsid(t):
+    """startup から別のセッションで起動したものも登録しない。同じ環境変数を引き継いだほかのアプリは登録する"""
+    def body(u, tmp):
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        stop_wm(u)
+        u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+        u.start_wm()
+        wait(lambda: len(client_list(u)) >= 1, "開かない")
+        u.procs.append(subprocess.Popen(["xterm"], env=dict(u.env(), SXW_FROM_STARTUP="1"), stderr=subprocess.DEVNULL))
+        wait(lambda: any(w.get_wm_class()[0] == "xterm" for w in client_windows(u)), "開かない")
+        u.settle(0.3)
+        stop_wm(u)
+        eq([r[1] for r in saved_screen(tmp)], ["xterm"])
+    with_config("startup setsid -f xclock\n", body)
+
+
+@test()
 def session_forwarded(t):
     """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
     code = """import time
