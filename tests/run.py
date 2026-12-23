@@ -3316,8 +3316,10 @@ def dpi_after_merge(t):
     assert b"Xft.dpi:\t192\n" in now, now
     t.root.change_property(rm, Xatom.STRING, 8, now.replace(b"192", b"288"))    # 利用者が値を変えたら残す
     t.settle()
-    stop_wm(t)
-    assert b"Xft.dpi:\t288\n" in bytes(t.root.get_full_property(rm, Xatom.STRING).value)
+    for _ in range(2):                                  # 次に起動した後も残す
+        stop_wm(t)
+        eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), b"XTerm*foo:\t1\nXft.dpi:\t288\n")
+        t.start_wm()
 
 
 @test()
@@ -3404,6 +3406,15 @@ def modals_in_a_circle(t):
         x, y, _, _ = t.frame(w)
         t.click(x + 50, y + 60)
         eq(t.focus(), w.id)
+    dock = t.root.create_window(0, 480, 768, 32, 0, X.CopyFromParent)
+    dock.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                         [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
+    dock.map()
+    t.settle()
+    change_state(t, k, 1, "FULLSCREEN")                 # 遮り合っていて g は k を遮らないので、k をパネルより前に出さない
+    eq(t.focus(), g.id)
+    order = [f.id for f in t.root.query_tree().children]
+    assert order.index(k.query_tree().parent.id) < order.index(dock.query_tree().parent.id)
 
 
 @test()

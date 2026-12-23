@@ -418,8 +418,7 @@ static bool app_places(const Client *c)
     return c->unmanaged_type && c->layer != LAYER_NORMAL;
 }
 
-static bool group_blocks(const Client *k, const Client *c);
-static bool blocks(const Client *k, const Client *c);
+static bool group_stops(const Client *k, const Client *c);
 static bool group_modal(const Client *k);
 static bool descends(const Client *c, const Client *a);
 
@@ -432,7 +431,7 @@ static void order_modals(void)
         Client *at = NULL, *m = NULL;
         for (Client *k = clients; k && !m; k = k->next)
             for (Client *j = k->next; j && !m; j = j->next)
-                if (group_blocks(j, k) && blocks(j, k)) m = j, at = k;
+                if (group_stops(j, k)) m = j, at = k;
         if (!m) return;
         Client *in = NULL, **it = &in, **p = &clients;
         bool behind = false;  /* すでに at より前にある子孫は、動かすと、間にあるほかのウィンドウの後ろに移ってしまう */
@@ -456,7 +455,7 @@ static bool full_front(const Client *f)
 {
     if (!f->fullscreen) return false;
     for (const Client *p = active; p; p = parent_of(p))
-        if (p == f || group_blocks(p, f)) return true;
+        if (p == f || group_stops(p, f)) return true;
     return false;
 }
 
@@ -469,7 +468,7 @@ static int type_layer(const Client *c)
     for (const Client *f = clients; f && l < LAYER_FULL; f = f->next) {
         if (!full_front(f)) continue;
         for (const Client *p = c; p; p = parent_of(p))
-            if (p == f || group_blocks(p, f)) l = LAYER_FULL;
+            if (p == f || group_stops(p, f)) l = LAYER_FULL;
     }
     return l;
 }
@@ -490,7 +489,7 @@ static void rank_all(void)
             const Client *p = parent_of(c);
             int l = p && p->rank > c->rank ? p->rank : c->rank;
             for (const Client *k = group_modal(c) ? clients : NULL; k; k = k->next)
-                if (k->rank > l && group_blocks(c, k)) l = k->rank;
+                if (k->rank > l && group_stops(c, k)) l = k->rank;
             if (l > c->rank) {
                 c->rank = l;
                 any = true;
@@ -628,6 +627,12 @@ static bool blocks(const Client *k, const Client *c)
             if (!j->order) find_circle(j);
     }
     return k->circle != c->circle;
+}
+
+/* k が、グループに対してモーダルなウィンドウとして c を遮るか。互いに遮り合っているものは除く */
+static bool group_stops(const Client *k, const Client *c)
+{
+    return group_blocks(k, c) && blocks(k, c);
 }
 
 /* c の代わりにアクティブにするモーダルなウィンドウ。なければ c */

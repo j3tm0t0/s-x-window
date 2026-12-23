@@ -71,27 +71,30 @@ static void set_wrote(long dpi)
     else XDeleteProperty(dpy, RootWindow(dpy, 0), wrote_atom());
 }
 
-/* 自分で書き足したものを取り除く。取り除いたら true。ほかのプログラムが後から書き足したものは残す */
+/* 自分で書き足したものを取り除く。中身を変えたら true。ほかのプログラムが後から書き足したものは残す */
 static bool strip(char *s)
 {
     const char key[] = "Xft.dpi:\t";
     char *nl = strstr(s, MARK_NL), *p = nl ? nl : strstr(s, MARK), *end = NULL;
+    const bool marked = p;
+    const long mine = wrote();
     if (p) {
         char *v = p + strlen(nl ? MARK_NL : MARK);
         long dpi = strncmp(v, key, sizeof key - 1) ? 0 : strtol(v + sizeof key - 1, &end, 10);
-        const long mine = wrote();
-        if (dpi <= 0 || dpi % 96 || (mine > 0 && dpi != mine) || *end != '\n') return false;  /* 書き換えられていれば、利用者の指定とみなす */
-        memmove(p, end + 1, strlen(end));
-        if (nl && !*p && p > s) p[-1] = 0;  /* 補った改行も取り除く */
-        return true;
+        if (dpi > 0 && dpi % 96 == 0 && (mine <= 0 || dpi == mine) && *end == '\n') {
+            memmove(p, end + 1, strlen(end));
+            if (nl && !*p && p > s) p[-1] = 0;  /* 補った改行も取り除く */
+            return true;
+        }
+        /* 書き換えられていれば、利用者の指定とみなす。次に起動したときに間違えないよう、目印だけを取り除く */
+        memmove(p, v, strlen(v) + 1);
     }
-    long mine = wrote();
     char line[64];
     snprintf(line, sizeof line, "%s%ld\n", key, mine);
-    if (mine <= 0) return false;
+    if (mine <= 0) return marked;
     p = strstr(s, line);
     while (p && p > s && p[-1] != '\n') p = strstr(p + 1, line);
-    if (!p) return false;
+    if (!p) return marked;
     memmove(p, p + strlen(line), strlen(p + strlen(line)) + 1);
     return true;
 }
