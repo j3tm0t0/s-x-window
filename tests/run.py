@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
+import fcntl
 import os
+import pty
 import select
 import shlex
 import shutil
@@ -8,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import traceback
 
@@ -4694,12 +4697,18 @@ def session_startup_setsid(t):
         u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
         u.start_wm()
         wait(lambda: len(client_list(u)) >= 1, "開かない")
-        u.procs.append(subprocess.Popen(["xterm"], env=dict(u.env(), SXW_FROM_STARTUP="1"), stderr=subprocess.DEVNULL))
+        master, slave = pty.openpty()                   # startup の端末から開いたもの
+        u.procs.append(subprocess.Popen(["xterm"], env=dict(u.env(), SXW_FROM_STARTUP="1"), stderr=subprocess.DEVNULL,
+                                        start_new_session=True, pass_fds=[slave],
+                                        preexec_fn=lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0)))
         wait(lambda: any(w.get_wm_class()[0] == "xterm" for w in client_windows(u)), "開かない")
         u.settle(0.3)
         stop_wm(u)
+        os.close(master)
+        os.close(slave)
         eq([r[1] for r in saved_screen(tmp)], ["xterm"])
-    with_config("startup setsid -f xclock\n", body)
+    for text in ("startup setsid -f xclock\n", "startup sh '@/launch.sh'\n"):
+        with_config(text, body, files={"launch.sh": "setsid xclock &\n"})
 
 
 @test()

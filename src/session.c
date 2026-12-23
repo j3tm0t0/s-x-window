@@ -448,9 +448,34 @@ void session_carry(bool out)
     unsetenv("SXW_STARTUP");
 }
 
+/* 親のプロセスと、制御端末 (なければ 0) */
+static bool status_of(pid_t pid, int *parent, int *tty)
+{
+    char s[1024], state;
+    if (pid <= 0 || !contents(pid, "stat", s, sizeof s)) return false;
+    const char *p = strrchr(s, ')');  /* 名前には括弧や空白も入る */
+    return p && sscanf(p + 1, " %c %d %*d %*d %d", &state, parent, tty) == 3;
+}
+
+/* leader のプロセスを、s-x-window が spawn で実行したか */
+static bool spawned(pid_t leader)
+{
+    int parent, tty;
+    return status_of(leader, &parent, &tty) && parent == getpid();
+}
+
+static bool has_terminal(pid_t pid)
+{
+    int parent, tty;
+    return status_of(pid, &parent, &tty) && tty;
+}
+
 static bool from_startup(Window w)
 {
-    const long pid = nstartup ? pid_of(w) : 0;
+    const long pid = pid_of(w);
+    /* setsid などでセッションを分けたものは、環境変数で見分ける。startup の端末から自分で開いたものにも引き継がれるが、
+       それには制御端末がある */
+    if (pid && has_env(pid, SESSION_FROM "=1") && !has_terminal(pid)) return true;
     const pid_t leader = pid ? getsid(pid) : -1;  /* spawn は、コマンドごとにセッションを分ける */
     for (int i = 0; leader > 0 && i < nstartup; i++)
         if (startup[i] == leader) return true;
@@ -541,12 +566,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
-    /* setsid などでセッションを分けたものは、環境変数で見分ける。startup の端末から自分で開いたものにも引き継がれるので、
-       名前も確かめる */
-    if (ok && *cmd && (!group || has_env(group, SESSION_FROM "=1")) && named_in_startup(cmd)) {
-        ok = false;
-        if (group) --*npids;  /* 同じプロセスの次のウィンドウでも、もう一度調べる */
-    }
+    if (ok && !group && *cmd && named_in_startup(cmd)) ok = false;
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
@@ -705,17 +725,6 @@ void session_exit(void)
 }
 
 /* ---- 開き直す ---- */
-
-/* leader のプロセスを、s-x-window が spawn で実行したか */
-static bool spawned(pid_t leader)
-{
-    char s[1024];
-    if (leader <= 0 || !contents(leader, "stat", s, sizeof s)) return false;
-    const char *p = strrchr(s, ')');  /* 名前には括弧や空白も入る */
-    char state;
-    int parent;
-    return p && sscanf(p + 1, " %c %d", &state, &parent) == 2 && parent == getpid();
-}
 
 /* もう group を割り当てたプロセス */
 static pid_t *owner;
