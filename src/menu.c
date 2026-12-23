@@ -137,8 +137,11 @@ static void scroll_menu(int dir)
     int s = item_at(u.px, u.py);
     if (s < 0 && u.keys && u.sel >= 0 &&
         (u.sel < top + (top > 0) || u.sel > top + u.rows - 1 - (top + u.rows < u.m->n))) {
-        u.top = old;  /* キーで選んだ項目が見えなくなるところまでは送らない */
-        return;
+        if (row_at(u.px, u.py) < 0) {
+            u.top = old;  /* ポインターが外にあれば、キーで選んだ項目が見えなくなるところまでは送らない */
+            return;
+        }
+        u.sel = -1;  /* ▲▼ を押していれば送る。見えない項目は実行しない */
     }
     if (s >= 0 || !u.keys) u.sel = s;  /* キーで選んだ項目は、ポインターが外にある間は残す */
     draw();
