@@ -4644,7 +4644,9 @@ int main(int n, char **v) {
             t.procs.append(subprocess.Popen(["python3", "app.py", name], cwd=tmp,
                                             env=dict(t.env(), PWD=tmp if name == "here" else "/")))
         t.procs.append(subprocess.Popen(["python3", "-mapp", "joined"], cwd=tmp, env=dict(t.env(), PWD="/")))
-        wait(lambda: len(client_list(t)) == 9, "開かない")
+        os.symlink(os.path.realpath(sys.executable), tmp + "/alias")
+        t.procs.append(subprocess.Popen([tmp + "/alias", "app.py", "alias"], cwd=tmp, env=dict(t.env(), PWD="/")))
+        wait(lambda: len(client_list(t)) == 10, "開かない")
         stop_wm(t)
         eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "-c", "app.py"]))
 
