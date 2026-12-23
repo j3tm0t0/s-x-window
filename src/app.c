@@ -14,7 +14,8 @@ int app_main(const char *name, const char *arg)
 {
     static const struct { const char *name; int (*run)(void); int (*run_with)(const char *arg); } app[] = {
         {"about", about_main, NULL}, {"calc", calc_main, NULL}, {"chars", chars_main, NULL},
-        {"clipboard", clipboard_main, NULL}, {"clock", clock_main, NULL}, {"drives", drives_main, NULL},
+        {"clipboard", clipboard_main, NULL}, {"clock", clock_main, NULL}, {"console", NULL, console_main},
+        {"drives", drives_main, NULL},
         {"edit", NULL, edit_main}, {"files", NULL, files_main}, {"meminfo", meminfo_main, NULL}, {"screenstate", screenstate_main, NULL},
         {"startscreen", startscreen_main, NULL}, {"trash", trash_main, NULL},
     };

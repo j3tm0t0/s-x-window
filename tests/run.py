@@ -4753,6 +4753,170 @@ def edit_files(t):
         wait(lambda: app_window(t, "dialog"), "開けないと知らせない")
 
 
+CONSOLE_CHILD = r"""
+import os, sys, tty, time
+tty.setraw(0)
+d = os.path.dirname(sys.argv[0])
+n = 0
+while True:                                             # 1 回分ずつ、in.N を画面に出し、届いた文字を out に足す
+    if os.path.exists(f"{d}/in.{n}"):
+        with open(f"{d}/in.{n}", "rb") as f:
+            os.write(1, f.read())
+        n += 1
+        open(f"{d}/done.{n}", "w").close()
+    r = __import__("select").select([0], [], [], 0.02)[0]
+    if r:
+        with open(d + "/out", "ab") as f:
+            f.write(os.read(0, 4096))
+"""
+
+
+class Console:
+    """中で動くプログラムを台本どおりに動かす"""
+    def __init__(self, t, tmp):
+        self.t, self.tmp, self.n = t, tmp, 0
+        t.env_old = t.env()
+        t.env = lambda: dict(t.env_old, LANG="C.UTF-8", LC_ALL="C.UTF-8", HOME=tmp, SHELL="/bin/sh")
+        with open(tmp + "/child.py", "w") as f:
+            f.write(CONSOLE_CHILD)
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "console", f"exec python3 {tmp}/child.py")
+        wait(lambda: app_window(t, "console"), "開かない")
+        self.win = app_window(t, "console")
+        t.settle(0.5)
+        self.place()
+
+    def place(self):
+        x, y, _, _ = self.t.frame(self.win)
+        self.x, self.y = x + 5 * self.t.s, y + 26 * self.t.s
+
+    def show(self, data):
+        with open(f"{self.tmp}/tmp", "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode())
+        os.rename(self.tmp + "/tmp", f"{self.tmp}/in.{self.n}")
+        self.n += 1
+        wait(lambda: os.path.exists(f"{self.tmp}/done.{self.n}"), "動いていない")
+        self.t.settle(0.2)
+
+    def typed(self):
+        time.sleep(0.2)
+        try:
+            with open(self.tmp + "/out", "rb") as f:
+                data = f.read()
+            os.unlink(self.tmp + "/out")
+            return data
+        except FileNotFoundError:
+            return b""
+
+    def text(self, rows=24, cols=80):
+        """画面をなぞって選び、コピーした文字列"""
+        t = self.t
+        t.move(self.x + 1, self.y + 3 * t.s)
+        t.press()
+        t.move(self.x + 100, self.y + 60)
+        t.move(self.x + (cols * 6 + 2) * t.s, self.y + ((rows - 1) * 14 + 3) * t.s)
+        t.settle(0.1)
+        t.release()
+        t.key("Control_L", "Shift_L", "c")
+        time.sleep(0.45)
+        t.settle(0.1)
+        return clipboard(t).rstrip("\n").split("\n")
+
+
+@test(1, 2)
+def console_app(t):
+    """コンソール: 文字と制御の並び"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Console(t, tmp)
+        eq(t.frame(c.win)[2:], ((8 + 480 + 18 + 2) * s, (8 + 24 * 14 + 41) * s))
+        c.show("abc\r\n日本語x\r\n\t8")
+        eq(c.text(), ["abc", "日本語x", "        8"])
+        c.show("\033[2J\033[H\033[7mab\033[m c")                 # 反転は W で書いた K の地
+        t.move(0, 0)
+        t.settle(0.1)
+        t.grab()
+        eq(t.px(c.x, c.y), K)
+        eq(t.px(c.x + 13 * s, c.y), L)
+        eq(t.px(c.x + (4 * 6 + 5) * s, c.y + 13 * s), K)            # カーソル (フォーカスがあるので塗りつぶす)
+        for data, want in (
+                ("a" * 79 + "日b", ["a" * 79 + "日b"]),               # 折り返した行は、つないでコピーする
+                ("a" * 80 + "\r\nb", ["a" * 80, "b"]),
+                ("12345\033[3D\033[2P", ["125"]),
+                ("12345\033[3D\033[2@", ["12  345"]),
+                ("12345\033[3D\033[2X", ["12  5"]),
+                ("日本\033[2G\033[K", [""]),                        # 全角の右半分から消すと、左も消える
+                ("日本\033[1Gx", ["x 本"]),
+                ("1\r\n2\r\n3\033[2;1H\033[L", ["1", "", "2", "3"]),
+                ("1\r\n2\r\n3\033[1;1H\033[M", ["2", "3"]),
+                ("1\r\n2\r\n3\r\n4\033[2;3r\033[3;1H\nx", ["1", "3", "x", "4"]),
+                ("1\r\n2\r\n3\033[1;2r\033[1;1H\033M0", ["0", "1", "3"]),
+                ("\033(0lqk\033(B", ["┌─┐"]),
+                ("x\0337\033[5;5Hy\0338z", ["xz", "", "", "", "    y"]),
+                ("main\033[?1049h\033[Hother\033[?1049l", ["main"]),
+                ("a\033]0;題名\007b\033Pzzz\033\\c\033[?2026h\033[>4;1md", ["abcd"]),
+                (b"\xe3\x81a\xff\xe6\x97\xa5", ["\ufffda\ufffd日"]),
+                ("ab\033[3b", ["abbbb"])):
+            c.show(b"\033[r\033[2J\033[H" + (data if isinstance(data, bytes) else data.encode()))
+            eq(c.text(), want)
+        eq(c.win.get_full_text_property(t.d.intern_atom("_NET_WM_NAME")), "題名")
+        c.typed()
+        c.show("\033[2J\033[3;4H\033[6n\033[5n\033[c")
+        eq(c.typed(), b"\033[3;4R\033[0n\033[?6c")
+        t.move(300 * s, 300 * s)
+        for k in (("a",), ("Return",), ("BackSpace",), ("Up",), ("Control_L", "c"), ("Alt_L", "x"), ("Control_L", "Left"),
+                  ("F1",), ("F5",), ("Delete",), ("Shift_L", "Tab")):
+            t.key(*k)
+        eq(c.typed(), b"a\r\x7f\033[A\x03\033x\033[1;5D\033OP\033[15~\033[3~\033[Z")
+        c.show("\033[?1h\033[?2004h")
+        t.key("Up")
+        own_clipboard(t, "一\n\033x".encode(), "UTF8_STRING")
+        t.key("Control_L", "Shift_L", "v")
+        eq(c.typed(), "\033OA\033[200~一\rx\033[201~".encode())
+        c.show("\033[?1000h\033[?1006h")
+        t.click(c.x + 9 * s, c.y + 20 * s)
+        eq(c.typed(), b"\033[<0;2;2M\033[<0;2;2m")
+        t.click(c.x + 9 * s, c.y + 20 * s, 4)
+        eq(c.typed()[:10], b"\033[<64;2;2M")
+
+
+@test()
+def console_history(t):
+    """コンソール: さかのぼる、大きさの変更、終わり方"""
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Console(t, tmp)
+        c.show("".join(f"{i}\r\n" for i in range(2500)))
+        eq(c.text()[0], "2477")
+        t.key("Shift_L", "Prior")
+        t.settle(0.2)
+        eq(c.text()[0], "2454")
+        c.show("new\r\n")                                         # 見ている行は動かない
+        eq(c.text()[0], "2454")
+        t.key("x")                                                  # 何か打つと、一番下に戻る
+        eq(c.text()[-1], "new")
+        c.win.configure(width=8 + 40 * 6 + 18, height=8 + 10 * 14)
+        t.settle(0.5)
+        c.place()
+        eq(c.text(10, 40), [str(i) for i in range(2492, 2500)] + ["new"])
+        c.show("\033[2J\033[H\033[999;999H\033[6n")
+        eq(c.typed()[-8:], b"\033[10;40R")
+        t.key("Alt_L", "F4")
+        wait(lambda: not app_window(t, "console"), "閉じない")
+        t.run(t.wm_path, "-scale", "1", "-app", "console", "exit 3")   # 中のプログラムが終わると閉じる
+        time.sleep(1)
+        assert not app_window(t, "console"), "残っている"
+        # 正しくない並びをたくさん受けても落ちない
+        c = Console(t, tmp + "/") if os.system(f"rm -f {tmp}/in.* {tmp}/done.* {tmp}/out") == 0 else None
+        rnd = __import__("random").Random(1)
+        parts = ["\033[", "\033]", "\033P", "\033", ";", "?", "1", "9", "99999999999", "日", "a", "\n", "\r", "\b", "\t",
+                 "\033[?1049h", "\033[?1049l", "\033[3;9r", "\033[4h", "\033[?6h", "\033[?7l", "\033c", "\033M",
+                 *(f"\033[{n}{f}" for f in "@ABCDEFGHIJKLMPSTXZ`abcdefghlmnrsu" for n in ("", "0", "3", "77", "5;200"))]
+        for _ in range(8):
+            c.show("".join(rnd.choice(parts) for _ in range(20000)))
+            c.win.configure(width=8 + rnd.randrange(20, 90) * 6 + 18, height=8 + rnd.randrange(8, 30) * 14)
+            t.settle(0.2)
+        assert app_window(t, "console"), "落ちた"
+
+
 @test()
 def unknown_app(t):
     p = subprocess.run([t.wm_path, "-app", "none"], env=t.env(), capture_output=True, text=True)

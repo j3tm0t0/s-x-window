@@ -337,6 +337,9 @@ bool field_key(Field *f, Window w, const XEvent *e);
 void field_draw(Canvas *v, const Rect *r, const Field *f, bool focus);
 void field_press(Field *f, const Rect *r, int px);
 
+/* console.c */
+int console_main(const char *command);
+
 /* edit.c */
 int edit_main(const char *path);
 
