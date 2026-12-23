@@ -3231,6 +3231,11 @@ def announce_scale(t):
 @test()
 def scale_follows_monitor(t):
     u = Session(scale=0, size="1920x1280", start=False)
+    def width():
+        try:
+            return win.query_tree().parent != u.root and u.frame(win)[2]
+        except (error.BadWindow, error.BadDrawable):    # 再起動の間に、枠がなくなった
+            return None
     def monitor(dpi):
         mm = round(1920 * 25.4 / dpi)
         subprocess.run(["xrandr", "--setmonitor", "eDP-1", f"1920/{mm}x1280/{mm * 2 // 3}+0+0", "screen"], env=u.env(),
@@ -3242,11 +3247,11 @@ def scale_follows_monitor(t):
         eq(u.frame(win)[2], 202)
         subprocess.run(["xrandr", "--delmonitor", "eDP-1"], env=u.env(), check=True)
         monitor(220)
-        wait(lambda: win.query_tree().parent != u.root and u.frame(win)[2] == 204, "倍率が変わらない")
+        wait(lambda: width() == 204, "倍率が変わらない")
         eq((u.wm.poll(), xsettings(u)["Gdk/WindowScalingFactor"]), (None, 2))
         subprocess.run(["xrandr", "--delmonitor", "eDP-1"], env=u.env(), check=True)
         monitor(96)
-        wait(lambda: win.query_tree().parent != u.root and u.frame(win)[2] == 202, "倍率が戻らない")
+        wait(lambda: width() == 202, "倍率が戻らない")
         u.settle(0.5)
         change_state(u, win, 1, *MAX)                   # 最大化してから動かしたものは、枠が太くなっても画面に収める
         u.drag(400, 10, 380, 60)

@@ -558,7 +558,7 @@ static void handle(XEvent *e)
         if (!c || c->win != e->xunmap.window) break;
         if (e->xunmap.from_configure && !e->xunmap.send_event) {
             /* 属性 win_gravity が UnmapGravity だと、枠の大きさを変えたときにサーバーが隠す */
-            if (e->xunmap.event == c->win) XMapWindow(dpy, c->win);
+            if (e->xunmap.event == c->win && !client_moved_away(c)) XMapWindow(dpy, c->win);
             break;
         }
         if (e->xunmap.send_event) {
