@@ -3497,7 +3497,7 @@ def moved_max_on_smaller_screen(t):
                  ["--addmode", "screen", "small"], ["--output", "screen", "--mode", "small"]):
         subprocess.run(["xrandr", *args], env=t.env(), check=True)
     t.settle(0.5)
-    eq(t.frame(win)[2:], (640, 400))
+    eq(t.frame(win), (0, 0, 640, 400))                  # サイズ変更ボタンまで見える
 
 
 @test()

@@ -1517,8 +1517,16 @@ static void shrink_moved(Client *c)
 {
     int w, h;
     if (!c->maximized) return;
-    fill_size(c, own_monitor(c), &w, &h);
-    if (w < c->w || h < c->h) client_place(c, c->x, c->y, w < c->w ? w : c->w, h < c->h ? h : c->h);
+    const Rect m = fill_size(c, own_monitor(c), &w, &h);
+    if (w >= c->w && h >= c->h) return;
+    if (w > c->w) w = c->w;
+    if (h > c->h) h = c->h;
+    /* 枠の右下まで、モニターに入れる */
+    const Extents e = frame_extents(c);
+    int x = c->x, y = c->y;
+    if (x > m.x + m.w - e.l - w - e.r) x = m.x + m.w - e.l - w - e.r;
+    if (y > m.y + m.h - e.t - h - e.b) y = m.y + m.h - e.t - h - e.b;
+    client_place(c, x < m.x ? m.x : x, y < m.y ? m.y : y, w, h);
 }
 
 void client_set_fullscreen(Client *c, bool on)
