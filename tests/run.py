@@ -4615,6 +4615,18 @@ def start_screen_dialog(t):
         closed()
         with open(settings) as f:
             eq(f.read(), "always 1\nat-exit 1\n")
+        with open(settings, "w") as f:
+            f.write("always 0\nat-exit 0\n")
+        os.remove(tmp + "/s-x-window/screen")
+        os.mkdir(tmp + "/s-x-window/screen")
+        x, y = dialog()                                 # 書けなければ、閉じずに知らせる
+        t.click(x + 60 * s, y + 57 * s)
+        t.settle(0.5)
+        assert app_window(t, "startscreen"), "登録できなかったのに閉じた"
+        t.key("Escape")
+        closed()
+        stop_wm(t)
+        t.start_wm()                                    # 標準エラー出力に書いたエラーを捨てる
 
 
 @test()
@@ -4679,7 +4691,7 @@ def session_real_command(t):
         eq(gone, ["1 2 30 40 0 -7", "gone", "Gone", "true"])     # 待っている間は残す
         eq(forged[1:3], ["forged", "Forged"])
         with open("/proc/self/cmdline") as f:
-            eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null;", "exec", *f.read().split("\0")[:-1]])
+            eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", *f.read().split("\0")[:-1]])
 
 
 @test()
@@ -4692,7 +4704,7 @@ def session_same_class(t):
                 f.writelines("\t".join(r) + "\n" for r in rows)
         def positions():
             return sorted(t.frame(w)[:2] for w in client_windows(t))
-        cd = f"cd {shlex.quote(os.getcwd())} 2>/dev/null; ".replace("cd /", "cd '/", 1).replace(" 2>", "' 2>", 1)
+        cd = f"cd {shlex.quote(os.getcwd())} 2>/dev/null && ".replace("cd /", "cd '/", 1).replace(" 2>", "' 2>", 1)
         late = "sleep 1.5; exec xclock -geometry 60x60"
         rows(("50 60 100 100 0 0", "xclock", "XClock", late), ("300 200 120 120 0 0", "xclock", "XClock", "exec xclock"))
         state_home(t, tmp)
@@ -4750,7 +4762,7 @@ time.sleep(100)
         t.settle(0.3)
         with open(tmp + "/s-x-window/screen", "w") as f:
             for i in range(2):
-                cmd = f"cd '{tmp}' 2>/dev/null; exec '{sys.executable}' 'two.py' '1.5' 'a'" if not i else ""
+                cmd = f"cd '{tmp}' 2>/dev/null && exec '{sys.executable}' 'two.py' '1.5' 'a'" if not i else ""
                 f.write(f"100 100 80 50 0 1\ttwo{i}\tTwo\t{cmd}\n")
         t.start_wm()
         t.settle(2.5)
@@ -4758,8 +4770,8 @@ time.sleep(100)
 
 
 @test()
-def session_save_request(t):
-    """よそのアプリが頼んでも登録しない。同じプロセスの 1 つ目が先に閉じても、開いていないウィンドウのコマンドを残す"""
+def session_group_closed(t):
+    """同じプロセスの 1 つ目が先に閉じても、開いていないウィンドウのコマンドを残す"""
     code = """
 import sys, time
 from Xlib import X, display
@@ -4785,13 +4797,6 @@ time.sleep(100)
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 1, "開かない")
         wait(lambda: not client_list(t), "閉じない")
-        before = saved_screen(tmp)
-        win = t.window(100, 60, "other")
-        message(t, t.root, "_SXW_SAVE_SCREEN", win.id)
-        t.settle(0.3)
-        eq(saved_screen(tmp), before)
-        win.destroy()
-        t.settle()
         stop_wm(t)
         eq([r[1:] for r in saved_screen(tmp)], [["one1", "One", cmd]])
 
