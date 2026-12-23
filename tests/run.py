@@ -4329,9 +4329,10 @@ def session_restore(t):
         x, y, _, _ = t.frame(calc)
         t.drag(x + 4, y + 100, x + 4 + 333, y + 100 + 77)
         before = {t.frame(w) for w in client_windows(t)}
-        here = socket.gethostname()
+        here, made = socket.gethostname(), []
         for name, machine in (("far", "far.example.com"), ("none", None), ("near", here), ("full", here + ".example.com")):
             win = t.window(100, 60, name)
+            made.append(win)
             win.set_wm_class(name, name)
             win.change_property(t.d.intern_atom("WM_COMMAND"), Xatom.STRING, 8, b"true\0")
             if machine:
@@ -4340,6 +4341,8 @@ def session_restore(t):
         stop_wm(t)
         rows = saved_screen(tmp)
         eq(sorted(r[1] for r in rows), ["calc", "clipboard", "full", "near", "xclock", "xterm"])  # よそのものは登録しない
+        for win in made:
+            win.destroy()
         assert "'it'\\''s'" in [r[3] for r in rows if r[1] == "xterm"][0], rows
         for p in t.procs:
             p.terminate()
