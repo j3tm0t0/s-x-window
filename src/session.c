@@ -206,7 +206,15 @@ static bool program(long pid, const char *name, const char *cwd, char *path, siz
     } else if (strchr(name, '/')) {
         return snprintf(path, size, "%s/%s", cwd, name) < (int)size && SAME(path);
     } else if (*name) {
+        /* アプリの PATH で探す。Python の仮想環境のように、同じファイルへのリンクでも、場所によって動きが変わるものがある */
+        static char env[131072];
         const char *dirs = getenv("PATH");
+        const size_t n = contents(pid, "environ", env, sizeof env);
+        for (const char *e = env; e < env + n; e += strlen(e) + 1)
+            if (!strncmp(e, "PATH=", 5)) {
+                dirs = e + 5;
+                break;
+            }
         for (const char *p = dirs ? dirs : ""; *p; p += *p == ':') {
             const size_t l = strcspn(p, ":");
             struct stat first;

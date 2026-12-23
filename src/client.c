@@ -1150,7 +1150,7 @@ static void manage(Window w, bool existing, const Place *back)
     set_extents(c);
     read_strut(c);
     restore_state(c);
-    if (back && back->maximized) client_set_maximized(c, true);
+    if (back) client_set_maximized(c, back->maximized);  /* 最大化して開くアプリも、登録したときの状態にする */
     ewmh_state(c);
     ewmh_actions(c);
     XMapWindow(dpy, w);
