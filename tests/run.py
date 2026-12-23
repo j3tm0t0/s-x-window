@@ -3821,7 +3821,7 @@ def browser_item(t):
         os.chmod(tmp + "/x-www-browser", 0o755)
         t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
         t.start_wm()
-        t.press_menu(22, 45, 16 * 6 + 10)
+        t.press_menu(22, 45, MACHINE["ブラウザ"])
         wait(lambda: os.path.exists(tmp + "/out"), "ブラウザが起動しない")
 
 
