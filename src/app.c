@@ -197,14 +197,20 @@ FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     if (got >= 0 && f->len <= max) return FETCH_OK;
     if (got == -1) return FETCH_REFUSED;
     FetchStatus r = got >= 0 ? FETCH_BIG : FETCH_TIMEOUT;
+    bool big = false;
     long long until = now_ms() + 1000, limit = now_ms() + 5000;  /* 少しずつ送り続けられても、5 秒でやめる */
     while (got < 0 && await(w, PropertyNotify, &e, until)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
         long n = receive(w, prop, f);
-        if (!n) return FETCH_OK;
-        if (n < 0 || f->len > max) {
-            r = n < 0 ? FETCH_REFUSED : FETCH_BIG;
+        if (!n && !big) return FETCH_OK;
+        if (n <= 0) {
+            if (!big) r = FETCH_REFUSED;
             break;
+        }
+        if (big || f->len > max) {  /* 途中でやめると、送る側が待ち続ける。残りも受け取って捨てる */
+            big = true;
+            r = FETCH_BIG;
+            f->len = 0;
         }
         until = now_ms() + 1000 < limit ? now_ms() + 1000 : limit;
     }

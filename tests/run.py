@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -3956,6 +3957,48 @@ while True:
 
 
 @test()
+def clipboard_drains_incr(t):
+    """分けて送られてきた中身が大きすぎても、最後まで受け取る。途中でやめると、送る側が待ち続ける"""
+    code = """
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+a = d.intern_atom
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+text, left, to = a("UTF8_STRING"), -1, None
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionRequest:
+        if e.target == a("TARGETS"):
+            e.requestor.change_property(e.property, Xatom.ATOM, 32, [a("TARGETS"), text])
+        elif e.target == text and left < 0:
+            to, left = (e.requestor.id, e.property), 30
+            e.requestor.change_attributes(event_mask=X.PropertyChangeMask)
+            e.requestor.change_property(e.property, a("INCR"), 32, [30 * 65536])
+        else:
+            e.property = X.NONE
+        e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                     target=e.target, property=e.property))
+    elif e.type == X.PropertyNotify and e.state == X.PropertyDelete and to == (e.window.id, e.atom):
+        if left:
+            left -= 1
+            e.window.change_property(e.atom, text, 8, b"x" * 65536 if left else b"")
+            if not left:
+                print("sent", flush=True)
+    d.flush()
+"""
+    p = subprocess.Popen([sys.executable, "-c", code], env=t.env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+    open_app(t, "clipboard")
+    assert select.select([p.stdout], [], [], 8)[0], "最後まで受け取らない"
+    eq(p.stdout.readline(), b"sent\n")
+
+
+@test()
 def calc_app(t):
     """電卓: 計算の結果を、クリップボードに写して確かめる"""
     win = open_app(t, "calc")
@@ -4367,11 +4410,44 @@ def session_real_command(t):
         win.change_property(t.d.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [t.wm.pid])
         t.d.sync()
         stop_wm(t)
-        gone, forged = saved_screen(tmp)
+        forged, gone = saved_screen(tmp)
         eq(gone, ["1 2 30 40 0", "gone", "Gone", "true"])     # 待っている間は残す
         eq(forged[1:3], ["forged", "Forged"])
         with open("/proc/self/cmdline") as f:
             eq(shlex.split(forged[3])[1:], f.read().split("\0")[:-1])
+
+
+@test()
+def session_after_failed_poweroff(t):
+    """電源を切れなかったら、その後の変化も登録する。ほかの WM と入れ替わったときは、開き直さない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("always 1\n")
+        with open(tmp + "/systemctl", "w") as f:
+            f.write(f"#!/bin/sh\necho >> {tmp}/called\nexit 1\n")
+        os.chmod(tmp + "/systemctl", 0o755)
+        state_home(t, tmp)
+        stop_wm(t)
+        t.wm_env["PATH"] = tmp + ":" + t.wm_env["PATH"]
+        t.start_wm()
+        t.press_menu(22, 15, LOGO["終了"])
+        x, y, w, h = menu_rect(t)
+        t.click(x + 30, y + 2 + 16 * 3 + 8)             # 電源を切る
+        wait(lambda: os.path.exists(tmp + "/called"), "systemctl を呼ばない")
+        t.settle(0.3)
+        open_app(t, "calc")
+        wait(lambda: len(saved_screen(tmp)) == 1, "書かない")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        app_window(t, "calc").kill_client()
+        t.d.sync()
+        t.settle(0.3)
+        old = t.wm
+        t.start_wm("-replace")
+        eq(old.wait(10), 0)
+        t.settle(1)
+        eq((client_list(t), len(saved_screen(tmp))), ([], 1))
 
 
 @test()

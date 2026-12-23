@@ -206,14 +206,14 @@ void session_save(void)
     FILE *f = open_memstream(&data, &len);
     if (list && pids && f) {
         int i = 0;
-        /* 開き直している途中なら、まだ開いていないものも残す */
+        for (Client *c = clients; c; c = c->next) list[i++] = c;
+        while (i-- > 0) write_client(f, list[i], pids, &npids);  /* 後ろのものから開き直す */
+        /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
             fprintf(f, "%d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
                     s->place.maximized, s->name, s->class, s->cmd);
         }
-        for (Client *c = clients; c; c = c->next) list[i++] = c;
-        while (i-- > 0) write_client(f, list[i], pids, &npids);  /* 後ろのものから開き直す */
     }
     if (f && !fclose(f) && list && pids && !write_file("screen", data, len)) perror("s-x-window: 画面を登録できない");
     free(data);
@@ -233,10 +233,14 @@ int session_timeout(void)
 void session_tick(void)
 {
     if (!save_at || now_ms() < save_at) return;
+    if (now_ms() < ending_until) {  /* 電源が切れなかったら、そのときに登録する */
+        save_at = ending_until;
+        return;
+    }
     save_at = 0;
     bool always, at_exit;
     session_settings(&always, &at_exit);
-    if (!always || now_ms() < ending_until) return;
+    if (!always) return;
     session_save();
 }
 
@@ -245,6 +249,24 @@ void session_ending(void)
 {
     session_exit();
     ending_until = now_ms() + ENDING_FOR;
+}
+
+static pid_t ending_pid;
+
+void session_ending_by(pid_t pid)
+{
+    ending_pid = pid;
+    if (pid < 0) ending_until = 0;
+}
+
+/* 電源を切るなどのコマンドが失敗したら、ふだんの登録に戻る */
+void session_reaped(pid_t pid, int status)
+{
+    if (ending_pid <= 0 || pid != ending_pid) return;
+    ending_pid = 0;
+    if (!status) return;
+    ending_until = 0;
+    if (save_at) session_changed();
 }
 
 void session_exit(void)

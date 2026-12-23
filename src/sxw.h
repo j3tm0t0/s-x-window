@@ -218,7 +218,7 @@ void desktop_window_menu(Client *c, int rx, int ry, bool keys);
 void desktop_menu_keys(int which);
 void desktop_quit_menu(void);  /* 「終了」の選択肢 */
 int desktop_launcher_right(Rect m);
-void spawn(const char *cmd);
+pid_t spawn(const char *cmd);  /* 実行したプロセス。できなければ -1 */
 
 /* config.c */
 typedef struct {
@@ -276,6 +276,8 @@ bool session_set(bool always, bool at_exit);
 void session_restore(void);
 void session_save(void);
 void session_changed(void);              /* ウィンドウを開いたり、動かしたりした */
+void session_ending_by(pid_t pid);       /* 電源を切るなどのコマンドのプロセス */
+void session_reaped(pid_t pid, int status);
 void session_ending(void);               /* このあと、アプリが順に終わっていく */
 void session_exit(void);
 int session_timeout(void);

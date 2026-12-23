@@ -170,12 +170,14 @@ Time server_time(void)
     return ev.xproperty.time;
 }
 
-static void take_selection(bool replace)
+/* ほかのウィンドウマネージャと入れ替わったら true */
+static bool take_selection(bool replace)
 {
     char name[16];
     snprintf(name, sizeof name, "WM_S%d", screen);
     Atom sel = XInternAtom(dpy, name, False);
     Window old = XGetSelectionOwner(dpy, sel);
+    const bool took_over = old != None;
     if (old && !replace) on_other_wm(dpy, NULL);
     selection_owner = XCreateSimpleWindow(dpy, root, -10, -10, 1, 1, 0, 0, 0);
     XSelectInput(dpy, selection_owner, PropertyChangeMask);
@@ -203,6 +205,7 @@ static void take_selection(bool replace)
     m.xclient.data.l[1] = sel;
     m.xclient.data.l[2] = selection_owner;
     XSendEvent(dpy, root, False, StructureNotifyMask, &m);
+    return took_over;
 }
 
 static void manage_existing(void)
@@ -332,7 +335,7 @@ static void run_item(const MenuItem *it)
     case ACT_EXEC: spawn(it->cmd); break;
     case ACT_END:  /* パソコンを再起動するか、電源を切る */
         session_ending();
-        spawn(it->cmd);
+        session_ending_by(spawn(it->cmd));
         break;
     case ACT_ABOUT: {
         char cmd[64];
@@ -694,7 +697,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    take_selection(replace);
+    const bool took_over = take_selection(replace);
     XSetErrorHandler(on_other_wm);
     XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask |
                                 PropertyChangeMask | FocusChangeMask);
@@ -721,7 +724,7 @@ int main(int argc, char **argv)
     keys_grab();
     xsettings_init();
     manage_existing();
-    if (!getenv("SXW_RESTARTED") && !clients) session_restore();
+    if (!getenv("SXW_RESTARTED") && !took_over && !clients) session_restore();
     if (!getenv("SXW_RESTARTED"))
         for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
     unsetenv("SXW_RESTARTED");
@@ -755,6 +758,7 @@ int main(int argc, char **argv)
                 while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
                     volume_reaped(pid, status);
                     power_reaped(pid, status);
+                    session_reaped(pid, status);
                 }
             }
             else running = false;
