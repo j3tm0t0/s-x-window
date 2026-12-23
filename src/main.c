@@ -28,6 +28,7 @@ ATOMS(X)
 #undef X
 
 static Rect *monitors;
+static Atom *names;  /* モニターの名前。monitors と同じ順 */
 static int nmonitors, rr_event, shape_event = -1000;
 static Window selection_owner;
 static bool running = true, restarting, replaced, fit_scale;  /* fit_scale: 倍率の指定がなく、画面に合わせる */
@@ -86,17 +87,35 @@ static void read_monitors(void)
     int n = 0;
     XRRMonitorInfo *m = XRRGetMonitors(dpy, root, True, &n);
     free(monitors);
+    free(names);
     monitors = malloc((n > 0 ? n : 1) * sizeof *monitors);
-    if (!monitors) exit(1);
+    names = calloc(n > 0 ? n : 1, sizeof *names);
+    if (!monitors || !names) exit(1);
     nmonitors = 0;
     for (int i = 0; i < n; i++)
         if (m[i].width > 0 && m[i].height > 0)
-            monitors[nmonitors++] = (Rect){m[i].x, m[i].y, m[i].width, m[i].height};
+            names[nmonitors] = m[i].name, monitors[nmonitors++] = (Rect){m[i].x, m[i].y, m[i].width, m[i].height};
     if (!nmonitors) monitors[nmonitors++] = (Rect){0, 0, DisplayWidth(dpy, screen), DisplayHeight(dpy, screen)};
     if (m) XRRFreeMonitors(m);
 }
 
 /* (x, y) を含むモニター。なければ一番近いもの */
+/* r にあるモニターの名前。なければ None */
+Atom monitor_name(Rect r)
+{
+    for (int i = 0; i < nmonitors; i++)
+        if (!memcmp(&monitors[i], &r, sizeof r)) return names[i];
+    return None;
+}
+
+/* name のモニターが、いまもつながっているか */
+bool monitor_named(Atom name, Rect *r)
+{
+    for (int i = 0; name && i < nmonitors; i++)
+        if (names[i] == name) return *r = monitors[i], true;
+    return false;
+}
+
 Rect monitor_at(int x, int y)
 {
     int best = 0;

@@ -64,6 +64,7 @@ struct Client {
     bool grabbed;          /* 枠でボタンをグラブしている */
     int sdx, sdy;          /* 最大化する前の dx、dy */
     Rect home;             /* 広げた先のモニター */
+    Atom home_name;        /* その名前 */
     bool homed;            /* 次に広げるとき、home にあるモニターを使う */
     bool filled;           /* 最大化した位置から動かしていない */
     bool normal_filled;    /* 全画面表示にする前の filled */
@@ -103,6 +104,8 @@ Time server_time(void);
 ATOMS(X)
 #undef X
 Rect monitor_at(int x, int y);
+Atom monitor_name(Rect r);
+bool monitor_named(Atom name, Rect *r);
 bool monitor_shows(int x, int y, int w, int keep);
 Rect work_area(Rect m);    /* m からパネルの分を除いた領域 */
 void trap_errors(void);

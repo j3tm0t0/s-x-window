@@ -991,10 +991,11 @@ static void restore_state(Client *c)
     }
     if (p) XFree(p);
     p = get_prop(c->win, _SXW_SAVED, XA_CARDINAL, &n);
-    bool sane = p && (n == 13 || n == 17);  /* アプリも書けるので、範囲を確かめる */
-    for (unsigned long i = 0; sane && i < n; i++) sane = (int)p[i] >= -2 * MAX_SIZE && (int)p[i] <= 2 * MAX_SIZE;
-    if (sane && n == 17) {  /* 再起動の前に広げていたモニターに広げ直す */
+    bool sane = p && (n == 13 || n == 18);  /* アプリも書けるので、範囲を確かめる */
+    for (int i = 0; sane && i < (n == 18 ? 17 : 13); i++) sane = (int)p[i] >= -2 * MAX_SIZE && (int)p[i] <= 2 * MAX_SIZE;
+    if (sane && n == 18) {  /* 再起動の前に広げていたモニターに広げ直す */
         c->home = (Rect){(int)p[13], (int)p[14], (int)p[15], (int)p[16]};
+        c->home_name = (Atom)(uint32_t)p[17];
         c->homed = full || p[11];
     }
     if (max) client_set_maximized(c, true);
@@ -1368,11 +1369,11 @@ void client_release_all(bool restarting)
         unlink_client(c);
         trap_errors();
         if (restarting && (c->maximized || c->fullscreen) && !away) {
-            long v[17] = {c->saved.x, c->saved.y, c->saved.w, c->saved.h, c->normal.x, c->normal.y, c->normal.w, c->normal.h,
+            long v[18] = {c->saved.x, c->saved.y, c->saved.w, c->saved.h, c->normal.x, c->normal.y, c->normal.w, c->normal.h,
                           c->sdx, c->sdy, c->rehinted,
                           c->fullscreen ? c->normal_filled : c->filled, c->sunmoved,
-                          c->home.x, c->home.y, c->home.w, c->home.h};
-            XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 17);
+                          c->home.x, c->home.y, c->home.w, c->home.h, (long)c->home_name};
+            XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 18);
         }
         if (away) forget_window(c);
         else let_go(c, c->x - c->dx + e.l - c->old_border, c->y - c->dy + e.t - c->old_border);
@@ -1395,9 +1396,11 @@ static Rect frame_rect(const Client *c)
 
 static Rect own_monitor(const Client *c)
 {
-    /* 広げたウィンドウが画面より大きいと、中央が隣のモニターに入ることがあるので、広げた先のモニターの中央で決める */
+    /* 広げたウィンドウが画面より大きいと、中央が隣のモニターに入ることがあるので、広げた先のモニターで決める。
+       モニターの大きさや並びが変わっても、同じ名前のものがあれば移さない */
+    Rect m;
     if (c->homed || c->fullscreen || (c->maximized && c->filled))
-        return monitor_at(c->home.x + c->home.w / 2, c->home.y + c->home.h / 2);
+        return monitor_named(c->home_name, &m) ? m : monitor_at(c->home.x + c->home.w / 2, c->home.y + c->home.h / 2);
     Rect r = frame_rect(c);
     return monitor_at(r.x + r.w / 2, r.y + r.h / 2);
 }
@@ -1454,6 +1457,7 @@ static Rect fill_size(Client *c, Rect home, int *w, int *h)
 static void fill_screen(Client *c, Rect home)
 {
     c->home = home;
+    c->home_name = monitor_name(home);
     if (c->fullscreen) {
         client_place(c, home.x, home.y, home.w, home.h);
         return;
@@ -1494,13 +1498,14 @@ void client_set_maximized(Client *c, bool on)
     if (c->maximized == on || c->unmanaged_type || (on && c->fixed)) return;
     drag_client_gone(c);
     if (on && !c->fullscreen) remember_origin(c);
+    const Rect home = own_monitor(c);  /* maximized を替える前に決める。前に広げた先は、もう関係ない */
     c->maximized = on;
     if (c->fullscreen) {  /* 全画面表示をやめたときに当てはめる */
         if (on) c->saved = c->normal, c->normal_filled = true;
         else c->normal = c->saved;
     } else if (on) {
         c->saved = (Rect){c->x, c->y, c->w, c->h};
-        fill_screen(c, own_monitor(c));
+        fill_screen(c, home);
     } else {
         place_back(c, c->saved);
     }

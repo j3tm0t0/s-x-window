@@ -1618,7 +1618,7 @@ def maximized_unframed_refits(t):
     win.change_property(t.d.intern_atom("_MOTIF_WM_HINTS"), t.d.intern_atom("_MOTIF_WM_HINTS"), 32, [2, 0, 0, 0, 0])
     t.settle()
     eq(t.frame(win), (0, 0, 768, 512))
-    t.run("xrandr", "--setmonitor", "M", "600/150x400/100+0+0", "none").wait()
+    t.run("xrandr", "--setmonitor", "M", "600/150x400/100+0+0", "screen").wait()
     t.settle(0.5)
     eq(t.frame(win), (0, 0, 600, 400))
     win.change_property(t.d.intern_atom("_MOTIF_WM_HINTS"), t.d.intern_atom("_MOTIF_WM_HINTS"), 32, [2, 0, 1, 0, 0])
@@ -4955,6 +4955,35 @@ time.sleep(100 if count else 0)
 
 
 @test()
+def session_unknown_pids(t):
+    """ウィンドウのプロセスが分からない X サーバーでは、開き直さず、登録したものを残す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        row = f"300 200 120 120 0 0\txclock\tXClock\ttouch '{tmp}/ran'; exec 'xclock'\n"
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(row)
+        for server, ran in ((("-extension", "X-Resource"), False), ((), True)):
+            u = Session(start=False, server=server)
+            try:
+                u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+                u.start_wm()
+                time.sleep(1)
+                eq(os.path.exists(tmp + "/ran"), ran)
+                stop_wm(u)
+                if not ran:
+                    u.log.seek(0)
+                    assert "プロセスを調べられない" in u.log.read()
+                    u.log.truncate(0)
+            finally:
+                u.close()
+            if not ran:
+                with open(tmp + "/s-x-window/screen") as f:
+                    eq(f.read(), row)
+
+
+@test()
 def session_startup_twin(t):
     """登録した画面と startup に同じコマンドがあっても、登録した位置には、登録した画面のために実行したほうを置く"""
     def body(u, tmp):
@@ -5980,6 +6009,18 @@ def filled_stays_on_monitor(t):
     t.settle()
     monitors(380)
     eq(t.frame(win)[0], 0)
+    win.destroy()
+    monitors(600)
+    win = t.window(100, 100, "w", pos=(100, 200))
+    win.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=150, max_height=150)
+    t.settle()
+    change_state(t, win, 1, *MAX)
+    x = t.frame(win)[0]
+    monitors(250)                                       # 前の左のモニターの中央は、いまは右のモニターにある
+    eq(t.frame(win)[0], x)
+    change_state(t, win, 0, *MAX)
+    change_state(t, win, 1, *MAX)
+    eq(t.frame(win)[0], x)
 
 
 @test()

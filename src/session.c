@@ -12,7 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -276,28 +275,39 @@ static bool command_of(FILE *out, long pid, bool *each)
     return true;
 }
 
+/* w のプロセスとして X サーバーが答える番号。分からなければ 0 */
+static long reported_pid(Window w)
+{
+    XResClientIdSpec spec = {.client = w, .mask = XRES_CLIENT_ID_PID_MASK};
+    XResClientIdValue *v = NULL;
+    long n = 0, pid = 0;
+    if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
+    for (long i = 0; i < n; i++)
+        if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
+    XResClientIdsDestroy(n, v);
+    return pid;
+}
+
 /* X-Resource 拡張で、ウィンドウのプロセスを調べられるか。X サーバーがほかのコンピュータやコンテナで動いていると、
-   番号は、ここの別のプロセスのものになってしまう */
+   番号は、ここの別のプロセスのものになってしまう。自分のウィンドウを尋ねて、自分の番号が返るかで見分ける */
 static bool knows_pids(void)
 {
-    struct ucred peer = {0};
-    struct sockaddr_storage at = {0};
-    socklen_t n = sizeof at, m = sizeof peer;
-    const int fd = ConnectionNumber(dpy);
-    if (getpeername(fd, (struct sockaddr *)&at, &n) || at.ss_family != AF_UNIX ||
-        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &m) || peer.pid <= 0)
-        return false;
+    static int known = -1;
     int major, minor;
-    return XResQueryVersion(dpy, &major, &minor) && (major > 1 || minor >= 2);
+    if (known >= 0) return known;
+    known = XResQueryVersion(dpy, &major, &minor) && (major > 1 || minor >= 2);
+    if (known) {
+        Window w = XCreateSimpleWindow(dpy, root, -10, -10, 1, 1, 0, 0, 0);
+        known = reported_pid(w) == getpid();
+        XDestroyWindow(dpy, w);
+    }
+    return known;
 }
 
 /* ウィンドウを開いた、本人のプロセス。このマシンで動いていなければ 0。WM_COMMAND や _NET_WM_PID はアプリが何とでも
    書けるので使わず、X サーバーに聞く */
 static long pid_of(Window w)
 {
-    XResClientIdSpec spec = {.client = w, .mask = XRES_CLIENT_ID_PID_MASK};
-    XResClientIdValue *v = NULL;
-    long n = 0, pid = 0;
     if (!knows_pids()) return 0;
     /* ssh -X で開いたものは、X サーバーからは手元の ssh に見える */
     char here[256] = "";
@@ -311,10 +321,7 @@ static long pid_of(Window w)
         XFree(t.value);
         if (far) return 0;
     }
-    if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
-    for (long i = 0; i < n; i++)
-        if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
-    XResClientIdsDestroy(n, v);
+    const long pid = reported_pid(w);
     char p[64];
     struct stat st;
     snprintf(p, sizeof p, "/proc/%ld", pid);
@@ -415,10 +422,10 @@ static bool resolve(const char *name, char *real)
    startup のどれかに書いてあれば true */
 static bool named_in_startup(const char *cmd)
 {
-    const char *p = strstr(cmd, "exec ");
+    const char *p = strstr(cmd, "&& exec ");  /* フォルダの名前に「exec 」があっても間違えない */
     char word[256];
+    p = p ? p + 8 : !strncmp(cmd, "exec ", 5) ? cmd + 5 : NULL;
     if (!p) return false;
-    p += 5;
     if (!strncmp(p, "'/usr/bin/python", 16) && strchr(p, ' ')) p = strchr(p, ' ') + 1;
     p += strspn(p, "'");
     size_t l = strcspn(p, "' ");
@@ -479,7 +486,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 bool session_save(void)
 {
     if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
-        fputs("s-x-window: X サーバーに X-Resource 拡張がないので、画面を登録できない\n", stderr);
+        fputs("s-x-window: X サーバーからウィンドウのプロセスを調べられないので、画面を登録できない\n", stderr);
         return false;
     }
     int n = 0, npids = 0;
@@ -679,6 +686,7 @@ void session_restore(void)
     char p[4096], *line = NULL;
     size_t cap = 0;
     ssize_t n;
+    if (!knows_pids()) return;  /* どれがもう開いているかも、開いたものがどれかも分からない */
     FILE *f = path(p, sizeof p, "screen", false) ? fopen(p, "re") : NULL;
     if (!f) return;
     while ((n = getline(&line, &cap, f)) > 0) {
