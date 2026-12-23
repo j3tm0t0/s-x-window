@@ -6,6 +6,7 @@
 #include <X11/extensions/XRes.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -217,6 +218,19 @@ static bool program(long pid, const char *name, const char *cwd, char *path, siz
 #undef SAME
 }
 
+/* スクリプトを実行するプログラムか。name は、パスか名前 */
+static bool interpreter(const char *name)
+{
+    static const char *const list[] = {"python", "perl", "ruby", "node", "gjs", "lua", "wish", "tclsh", "bash", "dash", "sh"};
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    for (size_t i = 0; i < sizeof list / sizeof *list; i++) {
+        const size_t l = strlen(list[i]);
+        if (!strncmp(base, list[i], l) && !base[l + strspn(base + l, "0123456789.")]) return true;
+    }
+    return false;
+}
+
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
 static bool command_of(FILE *out, long pid, bool *each)
 {
@@ -238,7 +252,8 @@ static bool command_of(FILE *out, long pid, bool *each)
     if (!program(pid, arg, cwd, path, sizeof path)) return false;
     /* スクリプトは、2 つ目の引数に入る。相対パスで見つからなければ、後でディレクトリを変えている */
     const char *script = arg + strlen(arg) + 1;
-    if (script < arg + n && *script != '/' && *script != '-' && strchr(script, '/') && !strstr(script, "://")) {
+    if (script < arg + n && *script != '/' && *script != '-' && !strstr(script, "://") &&
+        (strchr(script, '/') || interpreter(arg))) {
         char at[sizeof cwd + 1024];
         if (snprintf(at, sizeof at, "%s/%s", cwd, script) >= (int)sizeof at || access(at, F_OK)) return false;
     }
@@ -387,6 +402,29 @@ static bool from_startup(Window w)
     return false;
 }
 
+/* path のファイル名が word (長さ l) か。gnome-terminal.wrapper のように、後ろに「.」が続いてもよい */
+static bool same_name(const char *path, const char *word, size_t l)
+{
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    return !strncmp(base, word, l) && (!base[l] || base[l] == '.');
+}
+
+/* x-terminal-emulator のような別名を、PATH とシンボリックリンクをたどって実際のファイルにする */
+static bool resolve(const char *name, char *real)
+{
+    char path[4096];
+    if (strchr(name, '/')) return realpath(name, real);
+    const char *dirs = getenv("PATH");
+    for (const char *p = dirs ? dirs : ""; *p; p += *p == ':') {
+        const size_t l = strcspn(p, ":");
+        const int n = snprintf(path, sizeof path, "%.*s/%s", (int)l, p, name);
+        p += l;
+        if (l && n < (int)sizeof path && !access(path, X_OK) && realpath(path, real)) return true;
+    }
+    return false;
+}
+
 /* D-Bus から起動されるアプリは、startup のプロセスとは別のプロセスがウィンドウを開く。cmd のプログラムが、
    startup のどれかに書いてあれば true */
 static bool named_in_startup(const char *cmd)
@@ -404,9 +442,16 @@ static bool named_in_startup(const char *cmd)
     memcpy(word, p, l);
     word[l] = 0;
     for (int i = 0; i < conf.startup.n; i++)
-        for (const char *s = conf.startup.item[i].cmd, *at; (at = strstr(s, word)); s = at + 1)
-            if ((at == conf.startup.item[i].cmd || strchr(" \t/'\";&|(", at[-1])) && (!at[l] || strchr(" \t'\";&|)", at[l])))
-                return true;
+        for (const char *s = conf.startup.item[i].cmd; *s;) {
+            char w[1024], real[PATH_MAX];
+            const size_t n = strcspn(s, " \t'\";&|()");
+            if (n && n < sizeof w) {
+                memcpy(w, s, n);
+                w[n] = 0;
+                if (same_name(w, word, l) || (resolve(w, real) && same_name(real, word, l))) return true;
+            }
+            s += n + (s[n] != 0);
+        }
     return false;
 }
 
