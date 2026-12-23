@@ -4648,6 +4648,7 @@ time.sleep(100 if count else 0)
         t.settle(0.5)
         eq({t.frame(w)[:2] for w in client_windows(t)}, at)
         stop_wm(t)
+        eq(saved_screen(tmp), rows)                     # 開き直したものも、ウィンドウの数だけ登録する
         t.wm_args = ["-config", tmp + "/config"]        # startup に書いてあれば登録しない
         with open(tmp + "/config", "w") as f:
             f.write(f"startup sleep 0; env -u NOTHING nice -n 1 {tmp}/alias\n")
@@ -4674,6 +4675,69 @@ time.sleep(100 if count else 0)
         wait(lambda: len(client_list(t)) == 2, "開かない")
         stop_wm(t)
         eq(len(saved_screen(tmp)), 2)
+
+
+@test()
+def session_forwarded(t):
+    """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
+    code = """import time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("far", "Far")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/far.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        for name, count in (("ssh", 0), ("other", 1)):
+            shutil.copy(os.path.realpath(sys.executable), tmp + "/" + name)
+            p = subprocess.Popen([tmp + "/" + name, tmp + "/far.py"], env=dict(t.env(), PYTHONHOME=sys.prefix),
+                                 stderr=subprocess.DEVNULL)
+            t.procs.append(p)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            stop_wm(t)
+            eq((name, len(saved_screen(tmp))), (name, count))
+            p.kill()
+            p.wait()
+            os.remove(tmp + "/s-x-window/screen")
+            t.start_wm()
+
+
+@test()
+def session_one_group(t):
+    """1 つのプロセスは、同じコマンドのほかのプロセスの分として登録したウィンドウまで取らない"""
+    code = """import os, time
+from Xlib import X, display
+d = display.Display()
+for i in range(2 if os.path.exists("two") else 1):
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class("a", "A")
+    w.map()
+    d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        open(tmp + "/two", "w").close()
+        state_home(t, tmp)
+        stop_wm(t)
+        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=t.env()))
+        t.settle(1)
+        os.remove(tmp + "/two")
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for g in (7, 8):
+                f.write(f"{g * 40} 200 80 50 0 {g}\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 3, "もう 1 つを開かない")
 
 
 @test()
