@@ -25,7 +25,8 @@ typedef struct {
     char *cmd;             /* 同じプロセスの 2 つ目からは空 */
     char *opener;          /* このウィンドウを開くコマンド。2 つ目からも、1 つ目の cmd と同じ */
     pid_t pid;             /* opener を実行したプロセス */
-    int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0 */
+    int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0。読んだときに負の番号を振る */
+    int written;           /* ファイルに書いてあった番号 */
     pid_t server;          /* group がなく、同じコマンドのほかのウィンドウをもう開いたプロセス */
     pid_t owner;           /* 同じ group のどれかをもう開いたプロセス */
 } Saved;
@@ -271,7 +272,7 @@ static bool command_of(FILE *out, long pid, bool *each)
        使わないように、実行しない */
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
     char path[4096];
-    if (!program(pid, arg, cwd, path, sizeof path)) return false;
+    if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
     /* python3 などが実行しているスクリプトは、オプションの後に入る。相対パスで見つからなければ、後でディレクトリを変えている */
     const bool runs = interpreter(arg);
     char *next = arg + strlen(arg) + 1;
@@ -574,13 +575,13 @@ bool session_save(void)
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
             /* 同じプロセスのほかのウィンドウを登録していれば、コマンドはそちらに書いてある。番号は、どのプロセスも
-               まだ開いていなければ、いまのプロセスの番号と重ならないように負にする */
+               まだ開いていなければ、読んだときに振った負の番号のまま */
             const char *cmd = s->owner ? s->opener : s->cmd;
             for (int j = 0; s->owner && j < npids; j++)
                 if (pids[j] == s->owner) cmd = "";
             if (s->owner && *cmd) pids[npids++] = s->owner;
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized, s->owner ? s->owner : s->group > 0 ? -s->group : s->group, s->name, s->class, cmd);
+                    s->place.maximized, s->owner ? s->owner : s->group, s->name, s->class, cmd);
         }
     }
     bool ok = f && !fclose(f) && list && pids && write_file("screen", data, len);
@@ -765,6 +766,7 @@ void session_restore(void)
     if (!knows_pids()) return;  /* どれがもう開いているかも、開いたものがどれかも分からない */
     FILE *f = path(p, sizeof p, "screen", false) ? fopen(p, "re") : NULL;
     if (!f) return;
+    int last = 0;
     while ((n = getline(&line, &cap, f)) > 0) {
         Saved s = {0};
         int max = 0, at = 0;
@@ -786,8 +788,14 @@ void session_restore(void)
         s.class = strdup(class);
         s.cmd = strdup(rest);
         const char *opener = rest;
-        for (int i = 0; !*rest && s.group && i < nwaiting; i++)
-            if (waiting[i].group == s.group) opener = waiting[i].opener;
+        /* いま動いているプロセスの番号や、ほかの group と重ならないように、番号を振り直す */
+        s.written = s.group;
+        if (s.group) s.group = --last;
+        for (int i = 0; s.written && i < nwaiting; i++)
+            if (waiting[i].written == s.written) {
+                s.group = waiting[i].group;
+                if (!*rest) opener = waiting[i].opener;
+            }
         s.opener = strdup(opener);
         waiting[nwaiting++] = s;
     }

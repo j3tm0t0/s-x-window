@@ -4431,7 +4431,7 @@ def session_real_command(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # 開かないままのアプリ
-            f.write("1 2 30 40 0 7\tgone\tGone\ttrue\n")
+            f.write("1 2 30 40 0 7\tgone\tGone\ttrue\n5 6 30 40 0 -7\tother\tGone\ttrue\n1 2 30 40 0 7\tgone\tGone\t\n")
         state_home(t, tmp)
         win = t.window(100, 60, "forged")
         win.set_wm_class("forged", "Forged")
@@ -4442,8 +4442,10 @@ def session_real_command(t):
         far.change_property(t.d.intern_atom("WM_CLIENT_MACHINE"), Xatom.STRING, 8, b"another-host")    # ssh -X で開いたもの
         t.d.sync()
         stop_wm(t)
-        forged, gone = saved_screen(tmp)
-        eq(gone, ["1 2 30 40 0 -7", "gone", "Gone", "true"])     # 待っている間は残す
+        forged, *gone = saved_screen(tmp)                       # 待っている間は残す。番号は重ならない
+        eq([r[1:] for r in gone], [["gone", "Gone", "true"], ["other", "Gone", "true"], ["gone", "Gone", ""]])
+        a, b, c = (int(r[0].split()[5]) for r in gone)
+        assert a == c and a < 0 and b < 0 and a != b, (a, b, c)
         eq(forged[1:3], ["forged", "Forged"])
         with open("/proc/self/cmdline") as f:
             eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", shutil.which("python3"), *f.read().split("\0")[1:-1]])
