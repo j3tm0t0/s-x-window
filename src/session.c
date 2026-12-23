@@ -381,21 +381,26 @@ static bool safe_to_run(const char *cwd, const char *path)
    (xterm -e sh script など)。文書などの、実行しないファイルの場所は問わない */
 static bool safe_argument(const char *cwd, const char *v, bool script)
 {
-    static const char gap[] = " \t'\"`;|&<>()=,";
-    if (strchr(v, '/') && v[strcspn(v, gap)]) {  /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文など */
-        for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
-            char word[PATH_MAX];
-            const int n = snprintf(word, sizeof word, "%.*s", (int)strcspn(p, gap), p);
-            if (strchr(p, '/') && (n >= (int)sizeof word || (strchr(word, '/') && !strstr(word, "://") && !safe_to_run(cwd, word))))
-                return false;
-        }
-    }
+    static const char gap[] = " \t'\"`;|&<>()=,:";
+    char at[PATH_MAX], full[PATH_MAX];
+    struct stat st;
     const char *eq = *v == '-' ? strchr(v, '=') : NULL;
     if (eq) v = eq + 1;
-    else if (*v == '-') return true;
+    /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文など。名前に空白のあるファイルとは区別する */
+    if (strchr(v, '/') && v[strcspn(v, " \t'\"`;|&<>()")] && !found_at(cwd, v)) {
+        for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
+            const int n = strcspn(p, gap);
+            if (!memchr(p, '/', n)) continue;
+            if (snprintf(at, sizeof at, "%.*s", n, p) >= (int)sizeof at) return false;
+            /* 2>/dev/null や、フォルダの名前は、実行されない */
+            if (snprintf(full, sizeof full, "%s%s%s", *at == '/' ? "" : cwd, *at == '/' ? "" : "/", at) < (int)sizeof full &&
+                !stat(full, &st) && !S_ISREG(st.st_mode))
+                continue;
+            if (!safe_to_run(cwd, at)) return false;
+        }
+    }
+    if (!eq && *v == '-') return true;
     if (!*v || strstr(v, "://")) return true;
-    char at[PATH_MAX];
-    struct stat st;
     if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
     const bool there = !stat(at, &st), link = !there && !lstat(at, &st);
     const bool runs = there ? S_ISREG(st.st_mode) && (script || !access(at, X_OK)) : script || link || strchr(v, '/');
