@@ -11,9 +11,13 @@ static void set_root(Atom prop, Atom type, const long *v, int n)
     XChangeProperty(dpy, root, prop, type, 32, PropModeReplace, (const unsigned char *)v, n);
 }
 
+static long *before;  /* 前のウィンドウマネージャが残した、開いた順の一覧 */
+static unsigned long nbefore;
+
 void ewmh_init(Window w)
 {
     check = w;
+    before = get_prop(root, _NET_CLIENT_LIST, XA_WINDOW, &nbefore);
     const long id = w;
     XChangeProperty(dpy, w, _NET_SUPPORTING_WM_CHECK, XA_WINDOW, 32, PropModeReplace, (unsigned char *)&id, 1);
     XChangeProperty(dpy, w, _NET_WM_NAME, UTF8_STRING, 8, PropModeReplace, (unsigned char *)"s-x-window", 10);
@@ -41,12 +45,14 @@ void ewmh_init(Window w)
     ewmh_active();
 }
 
-void ewmh_tini(void)
+/* 再起動するときは、開いた順を引き継ぐために、一覧を残す */
+void ewmh_tini(bool restarting)
 {
     const Atom props[] = {_NET_SUPPORTING_WM_CHECK, _NET_SUPPORTED, _NET_CLIENT_LIST, _NET_CLIENT_LIST_STACKING,
                           _NET_ACTIVE_WINDOW, _NET_NUMBER_OF_DESKTOPS, _NET_CURRENT_DESKTOP, _NET_DESKTOP_GEOMETRY,
                           _NET_DESKTOP_VIEWPORT, _NET_WORKAREA};
-    for (size_t i = 0; i < sizeof props / sizeof *props; i++) XDeleteProperty(dpy, root, props[i]);
+    for (size_t i = 0; i < sizeof props / sizeof *props; i++)
+        if (!restarting || props[i] != _NET_CLIENT_LIST) XDeleteProperty(dpy, root, props[i]);
 }
 
 /* 画面の大きさと、パネルを除いた領域 */
@@ -62,6 +68,39 @@ static int by_serial(const void *a, const void *b)
 {
     const Client *p = *(Client *const *)a, *q = *(Client *const *)b;
     return p->serial < q->serial ? -1 : p->serial > q->serial;
+}
+
+static unsigned long place_before(const Client *c)
+{
+    unsigned long i = 0;
+    while (i < nbefore && (Window)before[i] != c->win) i++;
+    return i;
+}
+
+static int by_place(const void *a, const void *b)
+{
+    const Client *p = *(Client *const *)a, *q = *(Client *const *)b;
+    const unsigned long i = place_before(p), j = place_before(q);
+    if (i != j) return i < j ? -1 : 1;
+    return p->win < q->win ? -1 : p->win > q->win;
+}
+
+/* 引き継いだウィンドウは、重なり順に見つかる。前の一覧から、開いた順に直す。一覧になければ、番号の順にする */
+void ewmh_adopted(void)
+{
+    int n = 0, i = 0;
+    for (Client *c = clients; c; c = c->next) n++;
+    Client **p = malloc((n + 1) * sizeof *p);
+    if (p) {
+        for (Client *c = clients; c; c = c->next) p[i++] = c;
+        qsort(p, n, sizeof *p, by_place);
+        for (i = 0; i < n; i++) p[i]->serial = i + 1;  /* 後から開くものは、これより大きい */
+        free(p);
+    }
+    if (before) XFree(before);
+    before = NULL;
+    nbefore = 0;
+    ewmh_lists();
 }
 
 /* 開いた順の一覧と、後ろからの重なり順の一覧。前回と同じなら送らない */
