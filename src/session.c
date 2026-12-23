@@ -230,6 +230,20 @@ static bool interpreter(const char *name)
     return false;
 }
 
+/* D-Bus から起動されるアプリを開き直すと、--gapplication-service のない、ふつうのプロセスになる。次に登録するときにも
+   ウィンドウごとのコマンドが要ると分かるように、環境変数にプロセスの番号を入れておく。番号が違えば、そのアプリが
+   実行したほかのアプリが、引き継いだだけ */
+#define EACH "SXW_EACH"
+static bool opened_each(long pid)
+{
+    char env[131072], want[64];
+    const size_t n = contents(pid, "environ", env, sizeof env);
+    snprintf(want, sizeof want, EACH "=%ld", pid);
+    for (const char *e = env; e < env + n; e += strlen(e) + 1)
+        if (!strcmp(e, want)) return true;
+    return false;
+}
+
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
 static bool command_of(FILE *out, long pid, bool *each)
 {
@@ -256,18 +270,20 @@ static bool command_of(FILE *out, long pid, bool *each)
         char at[sizeof cwd + 1024];
         if (snprintf(at, sizeof at, "%s/%s", cwd, script) >= (int)sizeof at || access(at, F_OK)) return false;
     }
+    /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
+       「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
+    int options = 0;
+    const char *service = NULL, *last = arg;
+    for (char *a = arg; a < arg + n; a += strlen(a) + 1) options += *a == '-', last = a;
+    if (options == 1 && !strcmp(last, "--gapplication-service")) service = last;
+    *each = service || opened_each(pid);
     fputs("cd ", out);
     quote(out, cwd);
-    fputs(" 2>/dev/null && exec", out);
-    int options = 0;
+    fputs(" 2>/dev/null && ", out);
+    if (*each) fputs("export " EACH "=$$ && ", out);
+    fputs("exec", out);
     for (char *a = arg; a < arg + n; a += strlen(a) + 1) {
-        /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
-           「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
-        if (*a == '-') options++;
-        if (options == 1 && a + strlen(a) + 1 >= arg + n && !strcmp(a, "--gapplication-service")) {
-            *each = true;
-            continue;
-        }
+        if (a == service) continue;
         fputc(' ', out);
         quote(out, a == arg ? path : a);
     }
@@ -349,7 +365,11 @@ static long pid_of(Window w)
     char p[64];
     struct stat st;
     snprintf(p, sizeof p, "/proc/%ld", pid);
-    return pid > 0 && !stat(p, &st) && st.st_uid == getuid() ? pid : 0;
+    if (pid <= 0 || stat(p, &st) || st.st_uid != getuid()) return 0;
+    /* WM_CLIENT_MACHINE を付けないアプリもある。ssh は自分ではウィンドウを開かない */
+    char exe[4096];
+    const char *base = link_of(pid, "exe", exe, sizeof exe) ? strrchr(exe, '/') : NULL;
+    return base && (!strcmp(base, "/ssh") || !strcmp(base, "/dbclient")) ? 0 : pid;
 }
 
 /* ウィンドウを開いたコマンド。同じプロセスの 2 つ目からのウィンドウには書かない。分からなければ false。
@@ -673,6 +693,17 @@ static bool spawned(pid_t leader)
     return p && sscanf(p + 1, " %c %d", &state, &parent) == 2 && parent == getpid();
 }
 
+/* もう group を割り当てたプロセス */
+static pid_t *owner;
+static int nowner;
+
+static bool owns(pid_t pid)
+{
+    for (int i = 0; i < nowner; i++)
+        if (owner[i] == pid) return true;
+    return false;
+}
+
 /* w にあたる記録を取り出す。なければ false。同じ種類のウィンドウが違う順で開いても、取り違えないように、
    同じ group のほかのウィンドウを開いたプロセス、実行したコマンドのプロセス、同じコマンドの順に照らし合わせる */
 static bool take(Window w, Place *p)
@@ -693,12 +724,18 @@ static bool take(Window w, Place *p)
     for (int i = 0; ch.res_name && ch.res_class && i < nwaiting; i++) {
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
+        /* 1 つのプロセスのウィンドウは、1 つの group に入っている。ほかの group の分まで取らない */
+        if (s->group && s->owner != pid && owns(pid)) continue;
         int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
                   : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
         if (fit > best) best = fit, found = i;
     }
     if (found >= 0) {
         *p = waiting[found].place;
+        if (waiting[found].group && !owns(pid)) {
+            pid_t *q = realloc(owner, (nowner + 1) * sizeof *q);
+            if (q) owner = q, owner[nowner++] = pid;
+        }
         for (int i = 0; i < nwaiting; i++)
             if (waiting[i].group && waiting[i].group == waiting[found].group) waiting[i].owner = pid;
             /* D-Bus から起動されるアプリは、2 回目からの実行も、初めのプロセスがウィンドウを開く */
