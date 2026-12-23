@@ -371,7 +371,7 @@ SX-Window では、アクティブなウィンドウはいつも最前面のウ�
 アプリの表示にも同じ倍率を適用させるため、2 倍以上のときはアプリに倍率を通知する。
 
 - `_XSETTINGS_S0` (GTK と Firefox が見る) を提供するプログラムがなければ、`Gdk/WindowScalingFactor`、`Gdk/UnscaledDPI`、`Xft/DPI` を提供する。倍率が 1 倍に戻って再起動したときも、提供を続けて 1 倍だと知らせる (GTK は、提供がなくなっても前の倍率のままにするため)。設定で知らせないようにしたときも、次の再起動までは 1 倍だと知らせる。ほかのプログラムが提供を始めたら、s-x-window は提供をやめ、次の `Xft.dpi` も取り除く
-- `RESOURCE_MANAGER` に `Xft.dpi` (Qt や端末が見る) がなければ、96 に倍率を掛けた値を書き足し、終了するときに取り除く。`RESOURCE_MANAGER` がなく `~/.Xdefaults` があるときは、書き足さない (`RESOURCE_MANAGER` を作ると、アプリが `~/.Xdefaults` を読まなくなるため)
+- `RESOURCE_MANAGER` に `Xft.dpi` (Qt や端末が見る) がなければ、96 に倍率を掛けた値を書き足し、終了するときに取り除く (その間に `xrdb -merge` で同じ値の `Xft.dpi` を書いたときは、見分けられないので一緒に取り除く)。`RESOURCE_MANAGER` がなく `~/.Xdefaults` があるときは、書き足さない (`RESOURCE_MANAGER` を作ると、アプリが `~/.Xdefaults` を読まなくなるため)
 - デスクトップ環境が `_XSETTINGS_S0` を提供しているときは、どちらもしない
 
 ## 付属アプリ

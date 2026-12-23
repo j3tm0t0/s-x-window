@@ -408,6 +408,7 @@ static void place_resized(Client *c, int x, int y, int w, int h)
 }
 
 static Rect fill_size(Client *c, Rect home, int *w, int *h);
+static void shrink_moved(Client *c);
 
 /* 位置をアプリに任せるウィンドウか。パネルなどは、画面の端に隠れていることもある */
 static bool app_places(const Client *c)
@@ -1015,6 +1016,7 @@ static void restore_state(Client *c)
             client_place(c, x, y, w, h);
             client_keep_reachable(c);
             c->filled = false;
+            shrink_moved(c);  /* 倍率が変わると、枠の太さも変わる */
         }
     }
     if (p) XFree(p);
