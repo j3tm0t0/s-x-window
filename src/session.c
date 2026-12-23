@@ -319,7 +319,8 @@ static bool private_group(gid_t gid)
     char name[256] = "";
     if (me) snprintf(name, sizeof name, "%s", me->pw_name);
     const struct group *g = getgrgid(gid);
-    alone = g != NULL;
+    /* 利用者の一覧に出ない人がいることもある (SSSD など) ので、自分と同じ名前のグループだけを信用する */
+    alone = g && (!gid || (*name && !strcmp(g->gr_name, name)));
     for (char **m = g ? g->gr_mem : NULL; m && *m; m++)
         if (strcmp(*m, name) && strcmp(*m, "root")) alone = false;
     setpwent();
@@ -366,7 +367,17 @@ static bool runnable(const char *cwd, const char *path, bool script)
            !stat(at, &st) && S_ISREG(st.st_mode) && (script || !access(at, X_OK));
 }
 
-/* path がまだないか、もうないときに、ほかの利用者がそこに作れないか */
+/* 指している先のないシンボリックリンクか */
+static bool dangling(const char *cwd, const char *path)
+{
+    char at[PATH_MAX];
+    struct stat st;
+    return *path && snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < (int)sizeof at &&
+           stat(at, &st) && !lstat(at, &st);
+}
+
+/* path がまだないか、もうないときに、ほかの利用者がそこに作れないか。指している先のないリンクは、どこに作られるか
+   分からないので偽 */
 static bool only_we_can_make(const char *cwd, const char *path)
 {
     char at[PATH_MAX];
@@ -374,6 +385,7 @@ static bool only_we_can_make(const char *cwd, const char *path)
     /* 長いものは切れるが、調べるのは手前のフォルダなので構わない */
     if (snprintf(at, sizeof at, "%s%s%s", *path == '/' ? "" : cwd, *path == '/' ? "" : "/", path) < 0) return false;
     while (at[1] && stat(at, &st)) {
+        if (!lstat(at, &st)) return false;
         char *slash = strrchr(at, '/');
         slash[slash == at] = 0;
     }
@@ -429,6 +441,7 @@ static bool command_of(FILE *out, long pid, bool *each)
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
         const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
         if (runnable(cwd, v, script) && !safe_to_run(cwd, v)) return false;
+        if (dangling(cwd, v)) return false;
         if (strchr(v, '/') && !strstr(v, "://") && !found_at(cwd, v) && !only_we_can_make(cwd, v)) return false;
         script |= interpreter(v);
     }
