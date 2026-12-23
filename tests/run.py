@@ -3959,6 +3959,34 @@ def calc_app(t):
     t.key("Control_L", "v")
     t.settle(0.2)
     eq(calc("+1="), "43")
+    for keys, want in (("2+", "45"), ("5*2+", "53")):   # 貼った数も、入力した数として計算に使う
+        t.key("Escape")
+        calc("43")
+        t.key("Escape")
+        for k in keys[:-1]:
+            t.key("Shift_L", "asterisk") if k == "*" else t.key(k)
+        t.key("Shift_L", "plus")
+        t.key("Control_L", "v")
+        t.settle(0.2)
+        t.key("Shift_L", "asterisk")
+        t.key("1")
+        eq((keys, calc("=")), (keys, want))
+    t.key("Escape")
+    eq(calc("8+a-2="), "6")                             # 10 進では A を受け付けない
+    t.key("Escape")
+    eq(calc("99999999999999+.6="), "6")                 # 丸めて 15 桁になるので ERROR。写さない
+    t.key("Escape")
+    calc("0-5=")
+    t.key("Escape")
+    t.key("h")
+    t.key("Control_L", "v")
+    t.settle(0.2)
+    eq(calc(""), "FFFFFFFB")
+    t.key("Escape")
+    calc("ffffffff")
+    t.click(x + 106, y + 51)                            # ±
+    eq(calc(""), "1")
+    t.key("h")
     t.key("Escape")
     for kx, ky in ((66, 71), (126, 111), (66, 71), (106, 51), (126, 131)):     # 7 + 7 ± =
         t.click(x + kx, y + ky)
@@ -3970,6 +3998,23 @@ def calc_app(t):
     eq(calc(""), "0")
     t.click(x + 17, y + 48)                             # OFF
     wait(lambda: not app_window(t, "calc"), "OFF で閉じない")
+
+
+@test()
+def calc_comma_locale(t):
+    """小数点がコンマのロケールでも、同じように計算する"""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["localedef", "-i", "de_DE", "-f", "UTF-8", tmp + "/de_DE.UTF-8"], check=True, capture_output=True)
+        t.env = lambda env=t.env(): dict(env, LOCPATH=tmp, LC_ALL="de_DE.UTF-8")
+        open_app(t, "calc")
+        for k in ("1", "period", "5"):
+            t.key(k)
+        t.key("Shift_L", "plus")
+        t.key("1")
+        t.key("Return")
+        t.key("Control_L", "c")
+        t.settle(0.1)
+        eq(clipboard(t), "2.5")
 
 
 @test(1, 2)

@@ -97,7 +97,7 @@ announce-scale no
 Xvfb の中で動かし、枠の絵柄を仕様書の表と 1 ドット単位で比べ、操作の結果を確かめる。
 
 ```sh
-sudo apt install xvfb python3-xlib python3-pil xterm x11-apps x11-xserver-utils
+sudo apt install xvfb python3-xlib python3-pil xterm x11-apps x11-xserver-utils locales
 make check
 ```
 
