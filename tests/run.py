@@ -4243,7 +4243,7 @@ def clipboard(t):
     return bytes(p.value).decode() if p else None
 
 
-def own_clipboard(t, data, kind="UTF8_STRING"):
+def own_clipboard(t, data, kind="UTF8_STRING", more=()):
     """クリップボードに data を置く。別のプロセスで動かす"""
     code = f"""
 import sys
@@ -4263,7 +4263,7 @@ while True:
         continue
     prop = e.property
     if e.target == a("TARGETS"):
-        e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r})])
+        e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r}), *{more!r}])
     elif e.target == a({kind!r}):
         e.requestor.change_property(prop, a({kind!r}), 8, {data!r})
     else:
@@ -4567,6 +4567,9 @@ def clipboard_app(t):
     t.click(x + 180 * s, y + 24 * s)                    # 16 進表示。40 バイトは 5 行
     shows([0, 1, 2, 3, 4])
     t.click(x + 36 * s, y + 24 * s)                     # リスト表示。TARGETS と UTF8_STRING
+    shows([0, 1])
+    own_clipboard(t, b"abc", more=(0x1ffffff0, 0, 0x1ffffff1))  # 正しくないアトムが混ざっても、ほかの名前は出す
+    time.sleep(1.2)
     shows([0, 1])
     t.key("Tab")                                        # 内容表示
     own_clipboard(t, b"\x89PNG", "image/png")
@@ -4924,6 +4927,31 @@ time.sleep(100)
         wait(lambda: len(client_list(t)) == 1, "開かない")
         stop_wm(t)
         eq([(r[1], shlex.split(r[3])[5]) for r in saved_screen(tmp)], [("path", tmp + "/xclock")])
+        t.procs[-1].kill()
+        t.settle(0.3)
+        os.remove(tmp + "/s-x-window/screen")
+        t.start_wm()                                    # まだ保存していないファイルを開いているアプリも登録する
+        with open(tmp + "/edit.c", "w") as f:
+            f.write("""#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <unistd.h>
+int main(int n, char **v) {
+    Display *d = XOpenDisplay(0);
+    Window w = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, 80, 50, 0, 0, 0);
+    XSetClassHint(d, w, &(XClassHint){"edit", "Edit"});
+    XMapWindow(d, w);
+    XFlush(d);
+    sleep(100);
+    return n + !v;
+}
+""")
+        subprocess.run(["cc", tmp + "/edit.c", "-o", tmp + "/edit", "-lX11"], check=True)
+        os.mkdir(tmp + "/docs")
+        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt"):
+            t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=tmp, env=t.env()))
+        wait(lambda: len(client_list(t)) == 3, "開かない")
+        stop_wm(t)
+        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt"]))
 
 
 @test()
@@ -5025,9 +5053,12 @@ def session_startup_setsid(t):
         wait(lambda: any(w.get_wm_class()[0] == "xterm" for w in client_windows(u)), "開かない")
         u.settle(0.3)
         stop_wm(u)
+        eq([r[1] for r in saved_screen(tmp)], ["xterm"])
+        u.start_wm()                                    # もう開いているので、開き直さない
+        u.settle(1.5)
+        eq([w.get_wm_class()[0] for w in client_windows(u)].count("xterm"), 1)
         os.close(master)
         os.close(slave)
-        eq([r[1] for r in saved_screen(tmp)], ["xterm"])
     for text in ("startup setsid -f xclock\n", "startup sh '@/launch.sh'\n"):
         with_config(text, body, files={"launch.sh": "setsid xclock &\n"})
 
@@ -5066,6 +5097,58 @@ time.sleep(100)
         stop_wm(u)
         eq(saved_screen(tmp), [])
     with_config("startup touch '@/go'\n", body, files={"svc": code})
+
+
+@test()
+def session_same_class_order(t):
+    """同じプロセスが開いた同じ種類のウィンドウは、重なり順が変わっていても、開いた順に登録する。値を取るオプションがあってもよい"""
+    code = """import time
+from Xlib import X, display
+d = display.Display()
+made = [d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent) for i in range(2)]
+for i, w in enumerate(reversed(made)):                  # 作った順と、開く順は違う
+    w.set_wm_class("a", "A")
+    w.set_wm_name(str(i))
+    w.map()
+    d.sync()
+    time.sleep(0.2)
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        t.procs.append(subprocess.Popen(["python3", "-W", "ignore", tmp + "/app.py", "x"], env=t.env()))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+
+        def places():
+            return {w.get_wm_name(): t.frame(w)[:2] for w in client_windows(t)}
+        for w in client_windows(t):
+            w.configure(x=100 + 300 * int(w.get_wm_name()), y=200)
+        t.settle()
+        for w in client_windows(t):
+            if w.get_wm_name() == "0":                  # 先に開いたほうを前に出す
+                x, y, _, _ = t.frame(w)
+                t.click(x + 60, y + 8)
+        at = places()
+        restart = [w.id for w in client_windows(t)]
+        t.press_menu(22, 15, LOGO["再起動"])            # 再起動しても、開いた順を覚えている
+        time.sleep(0.7)
+        t.settle()
+        eq([w.id for w in client_windows(t)], restart)
+        stop_wm(t)
+        eq(len(saved_screen(tmp)), 2)
+        for p in t.procs:
+            p.terminate()
+        t.settle(0.5)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.5)
+        eq(places(), at)
 
 
 @test()

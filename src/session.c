@@ -251,6 +251,28 @@ static bool opened_each(long pid)
     return has_env(pid, want);
 }
 
+static bool found_at(const char *cwd, const char *path)
+{
+    char at[8192];
+    if (*path == '/') return !access(path, F_OK);
+    return snprintf(at, sizeof at, "%s/%s", cwd, path) < (int)sizeof at && !access(at, F_OK);
+}
+
+/* python3 などの引数 (arg から end まで) のうち、実行しているスクリプト。-c の後のプログラムの文と、-m の後のモジュールの
+   名前も含む。引数がなければ arg、スクリプトが見つからなければ NULL */
+static const char *script_in(const char *arg, const char *end, const char *cwd)
+{
+    const char *before = arg, *found = arg;
+    for (const char *a = arg + strlen(arg) + 1; a < end; before = a, a += strlen(a) + 1) {
+        if (!strcmp(before, "-c") || !strcmp(before, "-e") || !strcmp(before, "-m")) return a;
+        if (*a == '-') continue;
+        if (found_at(cwd, a)) return a;
+        if (*before != '-') return NULL;
+        found = NULL;  /* -W ignore のように、値を取るオプションの値かもしれない。続きを調べる */
+    }
+    return found;
+}
+
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
 
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
@@ -273,25 +295,25 @@ static bool command_of(FILE *out, long pid, bool *each)
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
-    /* python3 などが実行しているスクリプトは、オプションの後に入る。相対パスで見つからなければ、後でディレクトリを変えている */
-    const bool runs = interpreter(arg);
-    char *next = arg + strlen(arg) + 1;
-    bool text = false;  /* -c の後はプログラムの文、-m の後はモジュールの名前。gjs では -m の後もファイル */
-    for (; runs && next < arg + n && *next == '-'; next += strlen(next) + 1)
-        if (!strcmp(next, "-c") || !strcmp(next, "-e") || !strcmp(next, "-m")) text = true;
-    const char *script = text && *next != '/' ? arg + n : next;
-    if (script < arg + n && *script != '/' && *script != '-' && !strstr(script, "://") && (strchr(script, '/') || runs)) {
-        char at[sizeof cwd + 1024];
-        if (snprintf(at, sizeof at, "%s/%s", cwd, script) >= (int)sizeof at || access(at, F_OK)) return false;
+    char *second = arg + strlen(arg) + 1;
+    /* 相対パスのフォルダが見つからなければ、後でディレクトリを変えている。ファイルは、まだ保存していないだけかもしれない */
+    if (!interpreter(arg) && second < arg + n && *second != '-' && *second != '/' && !strstr(second, "://")) {
+        char at[4096];
+        const char *slash = strrchr(second, '/');
+        if (slash && (snprintf(at, sizeof at, "%.*s", (int)(slash - second), second) >= (int)sizeof at || !found_at(cwd, at)))
+            return false;
     }
-    const char *subj = runs && script < arg + n ? script : arg, *slash = strrchr(subj, '/');
+    const char *body = arg;
+    if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
+    const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
     if (strlen(subj) >= sizeof subject) return false;  /* ファイルの名前は 255 バイトまで */
     strcpy(subject, subj);
     /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
        「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
-    const char *service = NULL, *last = runs && next < arg + n ? next + strlen(next) + 1 : next;
-    if (last < arg + n && !strcmp(last, "--gapplication-service") && last + strlen(last) + 1 >= arg + n) service = last;
+    const char *last = body + strlen(body) + 1;
+    const char *service = last + strlen("--gapplication-service") + 1 == arg + n && !strcmp(last, "--gapplication-service")
+                          ? last : NULL;
     *each = service || opened_each(pid);
     fputs("cd ", out);
     quote(out, cwd);
@@ -417,7 +439,7 @@ void session_startup(pid_t pid)
     if (!p) return;
     startup = p;
     startup[nstartup++] = pid;
-    startup_until = now_ms() + STARTUP_FOR;
+    if (!startup_until) startup_until = now_ms() + STARTUP_FOR;
 }
 
 void session_carry(bool out)
@@ -426,6 +448,7 @@ void session_carry(bool out)
         char *s = NULL;
         size_t n = 0;
         FILE *f = open_memstream(&s, &n);
+        if (f) fprintf(f, "%lld ", startup_until);  /* 再起動しても、30 秒を数え直さない */
         for (int i = 0; f && i < nstartup; i++) fprintf(f, "%d ", (int)startup[i]);
         if (f) fclose(f);
         if (s) setenv("SXW_STARTUP", s, 1);
@@ -433,6 +456,11 @@ void session_carry(bool out)
         return;
     }
     const char *s = getenv("SXW_RESTARTED") ? getenv("SXW_STARTUP") : NULL;
+    if (s) {
+        char *end;
+        startup_until = strtoll(s, &end, 10);
+        s = end + (*end == ' ');
+    }
     for (char *end; s && *s; s = end + (*end == ' ')) {
         long pid = strtol(s, &end, 10);
         if (end == s) break;
@@ -562,6 +590,25 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     free(cmd);
 }
 
+/* 同じプロセスのウィンドウどうしは、開いた順に書く。次も同じ順に開くので、位置を取り違えない。
+   list は、書く順と逆に並んでいる */
+static void order_by_opening(const Client **list, int n)
+{
+    long *pid = malloc((n + 1) * sizeof *pid);
+    if (!pid) return;
+    trap_errors();
+    for (int i = 0; i < n; i++) pid[i] = reported_pid(list[i]->win);
+    untrap_errors();
+    for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++)
+            if (pid[i] && pid[i] == pid[j] && list[i]->serial < list[j]->serial) {
+                const Client *c = list[i];
+                list[i] = list[j];
+                list[j] = c;
+            }
+    free(pid);
+}
+
 bool session_save(void)
 {
     if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
@@ -580,6 +627,7 @@ bool session_save(void)
     if (list && pids && f) {
         int i = 0;
         for (Client *c = clients; c; c = c->next) list[i++] = c;
+        order_by_opening(list, n);
         while (i-- > 0) write_client(f, list[i], pids, &npids);  /* 後ろのものから開き直す */
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
         for (int k = 0; still_opening() && k < nwaiting; k++) {
@@ -627,20 +675,21 @@ static Bool is_reply(Display *d, XEvent *e, XPointer w)
 }
 
 /* ダイアログから、ウィンドウマネージャに登録を頼む。X のメッセージはよそのアプリも送れるので、同じ利用者の
-   プロセスだけが送れるシグナルを使う。登録できたら true */
-bool session_ask(Window w)
+   プロセスだけが送れるシグナルを使う。登録できたら 1、できなければ 0、5 秒待っても返事がなければ -1 */
+int session_ask(Window w)
 {
     char name[16];
     snprintf(name, sizeof name, "WM_S%d", screen);
     Window wm = XGetSelectionOwner(dpy, XInternAtom(dpy, name, False));
     long pid = wm ? same_program(wm) : 0;
     XEvent e;
-    if (!pid || sigqueue(pid, SESSION_SIGNAL, (union sigval){.sival_int = (int)w})) return false;
-    for (int i = 0; i < 200; i++) {
-        if (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) return e.xclient.data.l[0];
+    while (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) {}  /* 前の求めへの、遅れた返事 */
+    if (!pid || sigqueue(pid, SESSION_SIGNAL, (union sigval){.sival_int = (int)w})) return 0;
+    for (int i = 0; i < 500; i++) {
+        if (XCheckIfEvent(dpy, &e, is_reply, (XPointer)&w)) return e.xclient.data.l[0] != 0;
         usleep(10000);
     }
-    return false;
+    return -1;
 }
 
 /* session_ask を受けて登録し、w に結果を知らせる */

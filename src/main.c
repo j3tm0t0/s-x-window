@@ -250,6 +250,7 @@ static void manage_existing(void)
         /* 開いているメニューなど。どれかのウィンドウより前にあったものは、枠よりも前に出し直す */
         if (popup && clients) kids[popups++] = w;
     }
+    ewmh_adopted();
     client_adopted(focus);
     trap_errors();
     for (unsigned int i = 0; i < popups; i++) XRaiseWindow(dpy, kids[i]);
@@ -817,7 +818,7 @@ int main(int argc, char **argv)
     }
     client_release_all(restarting);
     desktop_tini();
-    ewmh_tini();
+    ewmh_tini(restarting);
     xsettings_tini();
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
     XSelectInput(dpy, root, NoEventMask);

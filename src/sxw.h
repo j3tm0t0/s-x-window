@@ -142,7 +142,8 @@ Part frame_part(const Client *c, int px, int py);
 
 /* ewmh.c */
 void ewmh_init(Window w);
-void ewmh_tini(void);
+void ewmh_tini(bool restarting);
+void ewmh_adopted(void);
 void ewmh_geometry(void);
 void ewmh_lists(void);
 void ewmh_active(void);
@@ -286,7 +287,7 @@ bool session_save(void);
 void session_changed(void);              /* ウィンドウを開いたり、動かしたりした */
 void session_startup(pid_t pid);           /* 設定ファイルの startup のプロセス */
 void session_carry(bool out);              /* それを、再起動の前後で引き継ぐ */
-bool session_ask(Window w);
+int session_ask(Window w);
 void session_request(Window w);
 void session_ending_by(pid_t pid);       /* 電源を切るなどのコマンドのプロセス */
 void session_reaped(pid_t pid, int status);
