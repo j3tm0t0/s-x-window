@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -24,6 +25,7 @@ typedef struct {
     char *opener;          /* このウィンドウを開くコマンド。2 つ目からも、1 つ目の cmd と同じ */
     pid_t pid;             /* opener を実行したプロセス */
     int group;             /* 同じプロセスが開いていたウィンドウに共通の番号。なければ 0 */
+    pid_t server;          /* group がなく、同じコマンドのほかのウィンドウをもう開いたプロセス */
     pid_t owner;           /* 同じ group のどれかをもう開いたプロセス */
 } Saved;
 
@@ -69,8 +71,8 @@ static bool write_file(const char *file, const char *data, size_t n)
 {
     char to[4096], tmp[4104];
     if (!path(to, sizeof to, file, true)) return false;
-    snprintf(tmp, sizeof tmp, "%s.tmp", to);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    snprintf(tmp, sizeof tmp, "%s.XXXXXX", to);  /* 同じ利用者のほかの s-x-window が、同時に書くことがある */
+    int fd = mkostemp(tmp, O_CLOEXEC);  /* 本人だけが読める */
     if (fd < 0) return false;
     bool ok = true;
     for (size_t at = 0; ok && at < n;) {
@@ -166,7 +168,14 @@ static bool packaged(FILE *out, long pid)
     bool apart = !link_of(getpid(), "ns/mnt", own, sizeof own) || !link_of(pid, "ns/mnt", other, sizeof other) ||
                  strcmp(own, other);
     if (!apart && strncmp(exe, "/snap/", 6)) return false;
-    size_t n = contents(pid, "environ", s, sizeof s);
+    /* AppArmor のラベルは「snap.名前.アプリ (enforce)」。1 つの snap に、アプリがいくつもあることがある */
+    size_t n = contents(pid, "attr/current", s, sizeof s);
+    char *mode = memchr(s, ' ', n);
+    if (package(s, mode ? (size_t)(mode - s) : n, '\n', "snap.", name, sizeof name) && strchr(name, '.')) {
+        fprintf(out, "exec snap run %s", name);
+        return true;
+    }
+    n = contents(pid, "environ", s, sizeof s);
     if (package(s, n, 0, "SNAP_INSTANCE_NAME=", name, sizeof name)) {
         fprintf(out, "exec snap run %s", name);
         return true;
@@ -204,8 +213,12 @@ static bool command_of(FILE *out, long pid, bool *each)
     }
     if (!same_directory(out, pid)) return false;
     fputs("exec", out);
+    int options = 0;
     for (char *a = arg; a < arg + n; a += strlen(a) + 1) {
-        if (!strcmp(a, "--gapplication-service")) {  /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない */
+        /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
+           「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
+        if (*a == '-') options++;
+        if (options == 1 && a + strlen(a) + 1 >= arg + n && !strcmp(a, "--gapplication-service")) {
             *each = true;
             continue;
         }
@@ -249,6 +262,17 @@ static long pid_of(Window w)
     XResClientIdValue *v = NULL;
     long n = 0, pid = 0;
     if (!knows_pids()) return 0;
+    /* ssh -X で開いたものは、X サーバーからは手元の ssh に見える */
+    char here[256] = "";
+    XTextProperty t = {0};
+    gethostname(here, sizeof here - 1);
+    if (XGetWMClientMachine(dpy, w, &t) && t.value) {
+        const char *there = (const char *)t.value;
+        const size_t l = strcspn(there, "."), m = strcspn(here, ".");
+        const bool far = l != m || strncasecmp(there, here, l);
+        XFree(t.value);
+        if (far) return 0;
+    }
     if (XResQueryClientIds(dpy, 1, &spec, &n, &v) != Success) return 0;
     for (long i = 0; i < n; i++)
         if (XResGetClientIdType(&v[i]) == XRES_CLIENT_ID_PID) pid = XResGetClientPid(&v[i]);
@@ -481,13 +505,15 @@ static bool take(Window w, Place *p)
         const Saved *s = &waiting[i];
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
         int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && s->pid == leader ? 2
-                  : known && cmd && !strcmp(s->opener, cmd);
+                  : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
         if (fit > best) best = fit, found = i;
     }
     if (found >= 0) {
         *p = waiting[found].place;
         for (int i = 0; i < nwaiting; i++)
             if (waiting[i].group && waiting[i].group == waiting[found].group) waiting[i].owner = pid;
+            /* D-Bus から起動されるアプリは、2 回目からの実行も、初めのプロセスがウィンドウを開く */
+            else if (!waiting[i].group && !strcmp(waiting[i].opener, waiting[found].opener)) waiting[i].server = pid;
         forget(found);
     }
     free(cmd);
