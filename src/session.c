@@ -135,9 +135,12 @@ static size_t contents(long pid, const char *file, char *s, size_t size)
 {
     char p[64];
     snprintf(p, sizeof p, "/proc/%ld/%s", pid, file);
-    FILE *f = fopen(p, "re");
+    struct stat st;
+    const int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);  /* コンテナの中のファイルは、名前つきパイプかもしれない */
+    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
     size_t n = f ? fread(s, 1, size - 1, f) : 0;
     if (f) fclose(f);
+    else if (fd >= 0) close(fd);
     if (n == size - 1) n = 0;
     s[n] = 0;
     return n;
@@ -251,6 +254,17 @@ static bool opened_each(long pid)
     return has_env(pid, want);
 }
 
+/* 作業ディレクトリが own なら、起動したときから変えていないと確かめる。シェルは、環境変数 PWD に入れて起動する */
+static bool never_moved(long pid, const struct stat *own)
+{
+    char env[131072];
+    struct stat st;
+    const size_t n = contents(pid, "environ", env, sizeof env);
+    for (const char *e = env; e < env + n; e += strlen(e) + 1)
+        if (!strncmp(e, "PWD=/", 5)) return !stat(e + 4, &st) && st.st_dev == own->st_dev && st.st_ino == own->st_ino;
+    return false;
+}
+
 static bool found_at(const char *cwd, const char *path)
 {
     char at[8192];
@@ -279,6 +293,7 @@ static char subject[256];  /* 最後に command_of で調べたプログラム�
 static bool command_of(FILE *out, long pid, bool *each)
 {
     char arg[65536], cwd[4096];
+    *subject = 0;
     if (packaged(out, pid)) return ftell(out) > 0;
     size_t n = contents(pid, "cmdline", arg, sizeof arg);
     if (!n || memchr(arg, '\n', n)) return false;
@@ -292,7 +307,12 @@ static bool command_of(FILE *out, long pid, bool *each)
     }
     /* 引数に相対パスがあってもよいように、同じディレクトリで実行する。分からないか、なくなっていれば、別のファイルを
        使わないように、実行しない */
-    if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
+    struct stat own, st;
+    char link[64];
+    snprintf(link, sizeof link, "/proc/%ld/cwd", pid);
+    if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n') || stat(link, &own) || stat(cwd, &st) ||
+        st.st_dev != own.st_dev || st.st_ino != own.st_ino)  /* 消えたものは「名前 (deleted)」になる */
+        return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
     char *second = arg + strlen(arg) + 1;
@@ -305,10 +325,12 @@ static bool command_of(FILE *out, long pid, bool *each)
     }
     const char *body = arg;
     if (interpreter(arg) && !(body = script_in(arg, arg + n, cwd))) return false;
+    /* 同じ名前の別のスクリプトを実行しないように、相対パスなら、どこのものか分かるときだけ登録する。python3 の -c と -m も、
+       作業ディレクトリにあるファイルを読み込む */
+    if (body != arg && *body != '/' && !never_moved(pid, &own)) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
-    if (strlen(subj) >= sizeof subject) return false;  /* ファイルの名前は 255 バイトまで */
-    strcpy(subject, subj);
+    if (strlen(subj) < sizeof subject) strcpy(subject, subj);  /* 長いものは、ファイルの名前ではなくプログラムの文 */
     /* D-Bus から起動されたもの。付けたままだと、ウィンドウを開かない。ほかの引数の値と間違えないように、
        「コマンド --gapplication-service」か「python3 コマンド --gapplication-service」だけを扱う */
     const char *last = body + strlen(body) + 1;
@@ -618,6 +640,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
               write_command(f, c->win, &ch, pids, npids, &group);
     if (untrap_errors()) ok = false;  /* 調べている間に閉じた */
     fclose(f);
+    if (n >= 128 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
     if (ok && !group && *cmd && named_in_startup()) ok = false;
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,

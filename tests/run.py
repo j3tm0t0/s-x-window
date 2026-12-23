@@ -4952,11 +4952,24 @@ int main(int n, char **v) {
 """)
         subprocess.run(["cc", tmp + "/edit.c", "-o", tmp + "/edit", "-lX11"], check=True)
         os.mkdir(tmp + "/docs")
-        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt"):
-            t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=tmp, env=t.env()))
-        wait(lambda: len(client_list(t)) == 3, "開かない")
+        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt", "'" * 40000, "deleted"):  # 「'」が並ぶものは、書くと長すぎる
+            at = tmp
+            if arg == "deleted":                        # 作業ディレクトリが消え、紛らわしい名前のものがある
+                at = tmp + "/gone"
+                os.mkdir(at)
+            t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=at, env=t.env()))
+        os.rmdir(tmp + "/gone")
+        os.mkdir(tmp + "/gone (deleted)")
+        t.procs.append(subprocess.Popen(["python3", "-c", "import time; from Xlib import X, display; d = display.Display(); "
+                                         "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); "
+                                         "w.set_wm_class('inline', 'Inline'); w.map(); d.sync(); time.sleep(100)  # " + "x" * 300],
+                                        env=dict(t.env(), PWD=os.getcwd())))
+        for name in ("here", "elsewhere"):              # スクリプトの場所が確かなものだけを登録する
+            t.procs.append(subprocess.Popen(["python3", "app.py", name], cwd=tmp,
+                                            env=dict(t.env(), PWD=tmp if name == "here" else "/")))
+        wait(lambda: len(client_list(t)) == 8, "開かない")
         stop_wm(t)
-        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt"]))
+        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "-c", "app.py"]))
 
 
 @test()
@@ -5221,7 +5234,7 @@ time.sleep(100)
         open(tmp + "/two", "w").close()
         state_home(t, tmp)
         stop_wm(t)
-        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=t.env()))
+        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
         t.settle(1)
         os.remove(tmp + "/two")
         with open(tmp + "/s-x-window/screen", "w") as f:
