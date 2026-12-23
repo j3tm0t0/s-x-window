@@ -4422,6 +4422,9 @@ def session_real_command(t):
         win.set_wm_class("forged", "Forged")
         win.change_property(t.d.intern_atom("WM_COMMAND"), Xatom.STRING, 8, b"evil\0")
         win.change_property(t.d.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [t.wm.pid])
+        far = t.window(100, 60, "far")
+        far.set_wm_class("far", "Far")
+        far.change_property(t.d.intern_atom("WM_CLIENT_MACHINE"), Xatom.STRING, 8, b"another-host")    # ssh -X で開いたもの
         t.d.sync()
         stop_wm(t)
         forged, gone = saved_screen(tmp)
@@ -4531,7 +4534,7 @@ time.sleep(100)
             shutil.copy(os.path.realpath(sys.executable), "/snap/web/1/python")
             for exe, name, env in (("/snap/web/1/python", "good", "web"), ("/snap/web/1/python", "bad", "web;x"),
                                    (sys.executable, "plain", "web")):
-                t.procs.append(subprocess.Popen([exe, "-c", code.replace("\n", ";").strip(";"), name, "--gapplication-service"],
+                t.procs.append(subprocess.Popen([exe, "-c", code.replace("\n", ";").strip(";"), name],
                                                 env=dict(t.env(), SNAP_INSTANCE_NAME=env, PYTHONHOME=sys.base_prefix)))
             wait(lambda: len(client_list(t)) == 3, "開かない")
             stop_wm(t)
@@ -4540,6 +4543,59 @@ time.sleep(100)
         rows = {r[1]: r[3] for r in saved_screen(tmp)}
         eq((sorted(rows), rows["good"]), (["good", "plain"], "exec snap run web"))
         assert rows["plain"].endswith(" 'plain'"), rows
+
+
+@test()
+def session_dbus_app(t):
+    """D-Bus から起動されたアプリは、ウィンドウの数だけコマンドを実行し、1 つのプロセスが開いても元の位置に戻す"""
+    code = f"""#!{sys.executable}
+import os, sys, time
+from Xlib import X, display
+here = os.path.dirname(os.path.abspath(__file__))
+if sys.argv[1:] == ["--gapplication-service"]:
+    count = 2
+else:
+    open(here + "/ran" + str(os.getpid()), "w").close()
+    time.sleep(0.3)
+    first = min(f for f in os.listdir(here) if f.startswith("ran"))
+    count = 2 if first == "ran" + str(os.getpid()) else 0
+d = display.Display()
+for i in range(count):
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class("svc", "Svc")
+    w.set_wm_normal_hints(flags=1, x=0, y=0)
+    w.map()
+    d.sync()
+    time.sleep(0.3)
+time.sleep(100 if count else 0)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/svc", "w") as f:
+            f.write(code)
+        os.chmod(tmp + "/svc", 0o755)
+        runnable(tmp + "/svc")
+        state_home(t, tmp)
+        t.run(tmp + "/svc", "--gapplication-service")
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        a, b = client_windows(t)
+        a.configure(x=100, y=100)
+        b.configure(x=400, y=250)
+        t.settle()
+        at = {t.frame(w)[:2] for w in (a, b)}
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq((len(rows), "gapplication" in str(rows), rows[0][3]), (2, False, rows[1][3]))
+        for p in t.procs:
+            p.terminate()
+        t.settle(0.5)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.5)
+        eq({t.frame(w)[:2] for w in client_windows(t)}, at)
 
 
 @test()
