@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/signalfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <wchar.h>
@@ -934,7 +935,7 @@ static void key(const XEvent *e)
         {XK_Insert, XK_KP_Insert, "~", 2}, {XK_Delete, XK_KP_Delete, "~", 3}, {XK_Page_Up, XK_KP_Page_Up, "~", 5},
         {XK_Page_Down, XK_KP_Page_Down, "~", 6}, {XK_F5, 0, "~", 15}, {XK_F6, 0, "~", 17}, {XK_F7, 0, "~", 18},
         {XK_F8, 0, "~", 19}, {XK_F9, 0, "~", 20}, {XK_F10, 0, "~", 21}, {XK_F11, 0, "~", 23}, {XK_F12, 0, "~", 24}};
-    char s[512];
+    char s[4096];  /* 日本語入力の確定は長いことがある */
     KeySym k;
     int n = app_key(e, s, sizeof s, &k);
     unsigned int st = e->xkey.state;
@@ -1042,8 +1043,27 @@ static bool receive(bool *any)
     return true;
 }
 
+/* シェルが終わっていれば true。ほかのプログラムが端末を開いたまま残っていると、read では分からない */
+static bool finished(int sig)
+{
+    struct signalfd_siginfo si;
+    while (read(sig, &si, sizeof si) == sizeof si) {}
+    if (waitpid(child, NULL, WNOHANG) == 0) return false;
+    for (int i = 0; i < 16; i++) {  /* 残っている出力を読む */
+        bool any = false;
+        if (!receive(&any) || !any) break;
+    }
+    return true;
+}
+
 int console_main(const char *command)
 {
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    signal(SIGCHLD, SIG_DFL);
+    sigprocmask(SIG_BLOCK, &chld, NULL);
+    const int sig = signalfd(-1, &chld, SFD_CLOEXEC | SFD_NONBLOCK);
     if (!setlocale(LC_CTYPE, "") || wcwidth(0x3042) != 2) setlocale(LC_CTYPE, "C.UTF-8");
     cw = 2 * MARGIN + cols * FW + 18;
     ch = 2 * MARGIN + rows * FH;
@@ -1077,8 +1097,9 @@ int console_main(const char *command)
         int wait = scroll_wait(&bar);
         if (dirty && (wait < 0 || wait > 30 - (now - drawn))) wait = 30 - (now - drawn);
         if (XPending(dpy)) wait = 0;
-        struct pollfd p[2] = {{ConnectionNumber(dpy), POLLIN, 0}, {fd, POLLIN | (nout ? POLLOUT : 0), 0}};
-        if (poll(p, 2, wait) < 0 && errno != EINTR) break;
+        struct pollfd p[3] = {{ConnectionNumber(dpy), POLLIN, 0}, {fd, POLLIN | (nout ? POLLOUT : 0), 0}, {sig, POLLIN, 0}};
+        if (poll(p, 3, wait) < 0 && errno != EINTR) break;
+        if (p[2].revents & POLLIN && finished(sig)) break;
         if (p[1].revents & (POLLIN | POLLHUP | POLLERR) && !receive(&dirty)) break;
         flush_out();
         if (scroll_repeat(&bar)) {

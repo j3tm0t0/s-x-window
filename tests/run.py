@@ -5842,7 +5842,28 @@ def edit_files(t):
         t.key("Control_L", "a")
         t.key("Control_L", "c")
         eq(clipboard(t), "ab xc")
+        t.key("Control_L", "Shift_L", "s")                          # 別名保存で同じ名前にしても、書き換えに気付く
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        with open(new[0]) as f:
+            eq(f.read(), "other")
         os.unlink(new[0])
+        win.kill_client()
+        with open(home + "/mixed", "wb") as f:                      # 改行が混ざっている、書き込み禁止のファイル
+            f.write(b"a\r\nb\nc\n")
+        os.chmod(home + "/mixed", 0o444)
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/mixed")
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        t.key("x")
+        t.key("Control_L", "s")
+        if os.getuid():                                             # root は、いつでも書ける
+            answer()
+        t.settle(0.3)
+        with open(home + "/mixed", "rb") as f:
+            eq(f.read(), b"xa\r\nb\nc\n")
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
         with open(home + "/bin", "wb") as f:
             f.write(b"a\0b")
         t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/bin")
@@ -6000,6 +6021,9 @@ def console_history(t):
         t.run(t.wm_path, "-scale", "1", "-app", "console", "exit 3")   # 中のプログラムが終わると閉じる
         time.sleep(1)
         assert not app_window(t, "console"), "残っている"
+        t.run(t.wm_path, "-scale", "1", "-app", "console", "sleep 100 & sleep 1; exit")     # 端末を開いたままのものが残る
+        wait(lambda: app_window(t, "console"), "開かない")
+        wait(lambda: not app_window(t, "console"), "閉じない")
         # 正しくない並びをたくさん受けても落ちない
         c = Console(t, tmp + "/") if os.system(f"rm -f {tmp}/in.* {tmp}/done.* {tmp}/out") == 0 else None
         rnd = __import__("random").Random(1)
@@ -6077,7 +6101,7 @@ def iconmnt_app(t):
         def rows():
             with open(icon) as f:
                 return f.read().splitlines()
-        for k in ("T", "x", "t", "Return", "o", "p", "e", "n", "space", "minus", "v"):
+        for k in ("period", "T", "x", "t", "Return", "o", "p", "e", "n", "space", "minus", "v"):
             t.key(k)
         t.click(x + (12 + 23 * 6 + 3) * s, y + (60 + 15 * 6 + 3) * s)       # 中央の 1 ドットを K にする
         t.click(x + 338 * s, y + 99 * s)                                    # 緑

@@ -33,9 +33,10 @@ bool types_dir(char *s, size_t n)
     return len >= 0 && (size_t)len < n;
 }
 
-/* 小文字に直す。使えない文字があれば false */
+/* 小文字に直し、先頭の「.」を除く。使えない文字があれば false */
 bool type_name(char *out, const char *ext)
 {
+    if (*ext == '.') ext++;
     size_t n = strlen(ext);
     if (!n || n >= TYPE_NAME) return false;
     for (size_t i = 0; i <= n; i++) {

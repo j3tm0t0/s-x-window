@@ -98,7 +98,7 @@ static void show(const char *ext)
 static void save(void)
 {
     char ext[TYPE_NAME];
-    if (!type_name(ext, name.s[0] == '.' ? name.s + 1 : name.s)) {
+    if (!type_name(ext, name.s)) {
         app_tell(win, "アイコンメンテ", "拡張子は、15 文字までの英数字で書く。", redraw);
         return;
     }

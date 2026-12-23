@@ -50,31 +50,6 @@ static void redraw(void);
 
 /* ---- 行 ---- */
 
-static void layout(void)
-{
-    nline = 0;
-    size_t at = 0;
-    for (;;) {
-        if (nline == line_cap) {
-            int c = line_cap ? line_cap * 2 : 1024;
-            size_t *p = realloc(line, c * sizeof *p);
-            if (!p) break;
-            line = p;
-            line_cap = c;
-        }
-        line[nline++] = at;
-        if (at >= len) break;
-        size_t next = app_wrap(buf + at, buf + len, cw - 18 - 2 * MARGIN) - buf;
-        if (next >= len && buf[len - 1] != '\n') break;
-        at = next;
-    }
-    bar.r = (Rect){cw - 18, HEAD, SCROLL_W, ch - HEAD - 2};
-    bar.total = nline;
-    bar.page = (ch - HEAD - 6) / PITCH;
-    if (bar.page < 1) bar.page = 1;
-    scroll_to(&bar, bar.pos);
-}
-
 static int line_of(size_t at)
 {
     int lo = 0, hi = nline;
@@ -84,6 +59,51 @@ static int line_of(size_t at)
         else hi = m;
     }
     return lo;
+}
+
+static bool room(int n)
+{
+    if (n <= line_cap) return true;
+    int c = n < 512 ? 1024 : n * 2;
+    size_t *p = realloc(line, c * sizeof *p);
+    if (!p) return false;
+    line = p;
+    line_cap = c;
+    return true;
+}
+
+/* 文書の at からの nold バイトが n バイトに替わった後の、行の先頭を求める。変わった段落だけを調べ、続きはずらす */
+static void layout_changed(size_t at, size_t nold, size_t n)
+{
+    int k = nline ? line_of(at) : 0;
+    while (k && buf[line[k] - 1] != '\n') k--;
+    int from = nline ? line_of(at + nold) + 1 : 0, rest = nline - from, t = 0;
+    size_t *tail = malloc((rest + 1) * sizeof *tail), p = k ? line[k] : 0;
+    if (tail && rest) memcpy(tail, line + from, rest * sizeof *tail);
+    for (nline = k; room(nline + 1);) {
+        line[nline++] = p;
+        if (p >= len) break;
+        size_t next = app_wrap(buf + p, buf + len, cw - 18 - 2 * MARGIN) - buf;
+        if (next >= len && buf[len - 1] != '\n') break;
+        p = next;
+        if (!tail || p < at + n || buf[p - 1] != '\n') continue;
+        while (t < rest && tail[t] - nold + n < p) t++;
+        if (t == rest || tail[t] - nold + n != p || !room(nline + rest - t)) continue;
+        for (; t < rest; t++) line[nline++] = tail[t] - nold + n;
+        break;
+    }
+    free(tail);
+    bar.r = (Rect){cw - 18, HEAD, SCROLL_W, ch - HEAD - 2};
+    bar.total = nline;
+    bar.page = (ch - HEAD - 6) / PITCH;
+    if (bar.page < 1) bar.page = 1;
+    scroll_to(&bar, bar.pos);
+}
+
+static void layout(void)
+{
+    nline = 0;
+    layout_changed(0, 0, len);
 }
 
 static size_t line_end(int i) { return i + 1 < nline ? line[i + 1] : len; }
@@ -173,7 +193,7 @@ static void forget_from(int i)
 static void change(size_t at, size_t nold, const char *s, size_t n)
 {
     if (!nold && !n) return;
-    if (len - nold + n > LIMIT) {
+    if (n > nold && len - nold + n > LIMIT) {
         snprintf(message, sizeof message, "これ以上は入らない");
         return;
     }
@@ -213,7 +233,7 @@ static void change(size_t at, size_t nold, const char *s, size_t n)
     cur = mark = at + n;
     want_x = -1;
     dirty = now != saved_at;
-    layout();
+    layout_changed(at, nold, n);
     show_cursor();
 }
 
@@ -221,12 +241,15 @@ static void undo(bool redo)
 {
     if (redo ? now >= nhist : !now) return;
     Edit *e = &hist[redo ? now++ : --now];
-    if (redo) replace_raw(e->at, e->nold, e->new, e->nnew);
-    else replace_raw(e->at, e->nnew, e->old, e->nold);
+    if (!(redo ? replace_raw(e->at, e->nold, e->new, e->nnew) : replace_raw(e->at, e->nnew, e->old, e->nold))) {
+        now += redo ? -1 : 1;
+        snprintf(message, sizeof message, "メモリが足りない");
+        return;
+    }
     cur = mark = redo ? e->at + e->nnew : e->cur;
     if (cur > len) cur = mark = len;
     dirty = now != saved_at;
-    layout();
+    layout_changed(e->at, redo ? e->nold : e->nnew, redo ? e->nnew : e->nold);
     show_cursor();
 }
 
@@ -331,7 +354,10 @@ static const char *load(const char *name)
         if ((text = recode("UTF-8", found = codes[i], data, n, &m))) break;
     free(data);
     if (!text) return "文字コードが UTF-8、EUC-JP、シフト JIS のどれでもない";
-    crlf = m && memmem(text, m, "\r\n", 2);
+    size_t lf = 0, both = 0;  /* 混ざっていれば、\r を文字として残し、触っていない行を変えない */
+    for (size_t i = 0; i < m; i++)
+        if (text[i] == '\n') lf++, both += i && text[i - 1] == '\r';
+    crlf = lf && both == lf;
     if (crlf) {
         size_t j = 0;
         for (size_t i = 0; i < m; i++)
@@ -461,14 +487,16 @@ static bool save(bool as)
         if (strcmp(to, path) && !stat(to, &st) &&
             app_ask(win, "別名保存", "同じ名前のファイルがある。上書きするか。", NULL, over, redraw))
             return false;
-    } else {
-        strcpy(to, path);
-        struct stat st;
-        bool there = !stat(to, &st);
-        if (there && (!on_disk || st.st_mtim.tv_sec != stamp.tv_sec || st.st_mtim.tv_nsec != stamp.tv_nsec) &&
-            app_ask(win, "保存", "開いた後で、ほかのアプリがこのファイルを書き換えている。上書きするか。", NULL, over, redraw))
-            return false;
-    }
+    } else strcpy(to, path);
+    struct stat st;
+    const bool there = !stat(to, &st);
+    if (there && !strcmp(to, path) &&
+        (!on_disk || st.st_mtim.tv_sec != stamp.tv_sec || st.st_mtim.tv_nsec != stamp.tv_nsec) &&
+        app_ask(win, "保存", "開いた後で、ほかのアプリがこのファイルを書き換えている。上書きするか。", NULL, over, redraw))
+        return false;
+    if (there && access(to, W_OK) && errno == EACCES &&  /* フォルダに書ければ、置き換えられてしまう */
+        app_ask(win, "保存", "書き込みが禁止されているファイル。上書きするか。", NULL, over, redraw))
+        return false;
     const char *was = code;
     if (as && strcmp(to, path)) code = "UTF-8";
     const char *why = write_to(to);
@@ -635,7 +663,7 @@ static void vertical(int by, bool extend)
 
 static void key(const XEvent *e)
 {
-    char s[256];
+    char s[4096];  /* 日本語入力の確定は長いことがある */
     KeySym k;
     int n = app_key(e, s, sizeof s, &k);
     bool shift = e->xkey.state & ShiftMask, ctrl = e->xkey.state & ControlMask;

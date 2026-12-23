@@ -180,7 +180,9 @@ static void open_setting(int i)
     if (setting[i].own) {
         const char *self = getenv("SXW_SELF"), *arg = setting[i].arg, *dir = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
         if (arg) {
-            if (dir && *dir == '/') snprintf(conf, sizeof conf, "%s/s-x-window/config", dir);
+            const char *used = getenv("SXW_CONFIG");  /* -config で指定したもの */
+            if (used && *used) snprintf(conf, sizeof conf, "%s", used);
+            else if (dir && *dir == '/') snprintf(conf, sizeof conf, "%s/s-x-window/config", dir);
             else snprintf(conf, sizeof conf, "%s/.config/s-x-window/config", home ? home : "");
             arg = conf;
             make_parents(conf);

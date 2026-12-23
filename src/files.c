@@ -541,6 +541,21 @@ static void open_own(const char *app, const char *arg)
     app_run((const char *const[]){self ? self : "/proc/self/exe", "-scale", num, "-app", app, arg, NULL});
 }
 
+/* cmd の最初の語のコマンドがあるか。引用符や変数を使ったものは調べず、あるものとする */
+static bool found(const char *cmd)
+{
+    char word[TYPE_COMMAND], at[4096];
+    cmd += strspn(cmd, " \t");
+    snprintf(word, sizeof word, "%.*s", (int)strcspn(cmd, " \t"), cmd);
+    if (!*word || word[strcspn(word, "\"'\\$`;&|<>(){}*?[]~=#!")]) return true;
+    if (!strcmp(word, "exec") || !strcmp(word, "command") || !strcmp(word, ".")) return true;
+    if (strchr(word, '/')) return !access(word, X_OK);
+    const char *path = getenv("PATH");
+    for (const char *d = path ? path : "/usr/bin:/bin"; d; d = strchr(d, ':') ? strchr(d, ':') + 1 : NULL)
+        if (snprintf(at, sizeof at, "%.*s/%s", (int)strcspn(d, ":"), d, word) < (int)sizeof at && !access(at, X_OK)) return true;
+    return false;
+}
+
 static void open_item(int i)
 {
     const Item *it = &item[i];
@@ -556,7 +571,8 @@ static void open_item(int i)
     else if (it->type == FILE_ && type_for(it) && *type_for(it)->command) {
         char cmd[TYPE_COMMAND + 8];
         snprintf(cmd, sizeof cmd, "%s \"$1\"", type_for(it)->command);
-        app_run((const char *const[]){"/bin/sh", "-c", cmd, "sh", p, NULL});
+        if (found(cmd)) app_run((const char *const[]){"/bin/sh", "-c", cmd, "sh", p, NULL});
+        else tell("ファイル窓", "コマンド「%s」が見つからない。アイコンメンテで直せる", type_for(it)->command);
     }
     else if (!app_run((const char *const[]){"xdg-open", p, NULL}))
         tell("ファイル窓", "%s がないので、開けない", "xdg-open");
