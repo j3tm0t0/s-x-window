@@ -4966,6 +4966,39 @@ def session_closed_while_opening(t):
 
 
 @test()
+def session_handed_over(t):
+    """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す"""
+    code = """import os, sys, time
+from Xlib import X, display
+if os.path.exists("resident"):                          # 頼んで終わる
+    open("asked", "w").close()
+    sys.exit()
+open("resident", "w").close()
+while not os.path.exists("asked"):
+    time.sleep(0.1)
+time.sleep(0.5)
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
+        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+        wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        eq(t.frame(client_windows(t)[0])[:2], (400, 300))
+
+
+@test()
 def session_forwarded(t):
     """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
     code = """import time
