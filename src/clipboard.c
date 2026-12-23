@@ -103,19 +103,28 @@ static bool check(Window w, bool force)
 {
     static Window owner = 1;
     static long stamp;
-    static bool failed;  /* 前に返事がなかった。戻ったときに読み直す */
+    static bool failed[2];  /* 前に返事がなかった。中身と、種類の一覧 */
     static long long big[2];  /* 大きすぎたものを受け取り直すまでの間。中身と、種類の一覧 */
-    static long long rest;  /* 返事をしない持ち主には、間を空けて尋ねる */
+    static long long rest[2];  /* 返事をしない持ち主には、間を空けて尋ねる */
     Window now = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False));
-    if ((!force || failed) && now == owner && now_ms() < rest) return force;
+    const int k = mode == LIST;
+    if (now == owner && failed[k] && now_ms() < rest[k]) {
+        if (!force) return false;
+        free(data);
+        data = NULL;
+        len = 0;
+        note = "返事がない";
+        layout();
+        return true;
+    }
     long at = 0;
     Fetched f = {0};
     FetchStatus r = now == None ? FETCH_REFUSED : app_fetch(w, XInternAtom(dpy, "TIMESTAMP", False), 64, CurrentTime, &f);
     if (r == FETCH_OK && f.type == XA_INTEGER && f.format == 32 && f.len == sizeof at) memcpy(&at, f.data, sizeof at);
     free(f.data);
-    rest = 0;
-    if (!force && !failed && now == owner && at == stamp && (at || now == None)) return false;
-    if (now != owner || at != stamp) big[0] = big[1] = 0;
+    const bool silent = r == FETCH_TIMEOUT;  /* 何を求めても返事がない */
+    if (!force && !failed[k] && now == owner && at == stamp && (at || now == None)) return false;
+    if (now != owner || at != stamp) big[0] = big[1] = 0, failed[0] = failed[1] = false;
     owner = now;
     stamp = at;
 
@@ -128,10 +137,12 @@ static bool check(Window w, bool force)
     else if (r != FETCH_TIMEOUT)
         r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 65536 * sizeof(Atom), CurrentTime, &f)
                          : app_fetch_text(w, LIMIT, CurrentTime, &f);
-    failed = r == FETCH_TIMEOUT;
-    if (failed) {
+    failed[k] = r == FETCH_TIMEOUT;
+    if (silent) failed[!k] = true;
+    if (failed[k]) {
         why = "返事がない";
-        rest = now_ms() + 5000;
+        rest[k] = now_ms() + 5000;
+        if (silent) rest[!k] = rest[k];
     }
     if (r == FETCH_BIG && now_ms() >= big[mode == LIST]) big[mode == LIST] = now_ms() + 5000;
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
