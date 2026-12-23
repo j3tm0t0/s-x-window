@@ -4271,7 +4271,7 @@ def clipboard(t):
     return bytes(p.value).decode() if p else None
 
 
-def own_clipboard(t, data, kind="UTF8_STRING", more=()):
+def own_clipboard(t, data, kind="UTF8_STRING", more=(), quiet=False):
     """クリップボードに data を置く。別のプロセスで動かす"""
     code = f"""
 import sys
@@ -4290,6 +4290,8 @@ while True:
     if e.type != X.SelectionRequest:
         continue
     prop = e.property
+    if {quiet!r} and e.target == a("TIMESTAMP"):
+        continue
     if e.target == a("TARGETS"):
         e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r}), *{more!r}])
     elif e.target == a({kind!r}):
@@ -4604,6 +4606,8 @@ def clipboard_app(t):
     shows([])
     own_clipboard(t, b"caf\xe9", "STRING")               # UTF8_STRING を渡せない持ち主
     shows([0])
+    own_clipboard(t, b"a\n\nb", quiet=True)             # TIMESTAMP に返事をしない持ち主
+    shows([0, 2])
     p = own_clipboard(t, b"abc")
     shows([0])
     p.send_signal(signal.SIGSTOP)                       # 持ち主が返事をしなければ、そのことを出す
@@ -4975,12 +4979,13 @@ int main(int n, char **v) {
 """)
         subprocess.run(["cc", tmp + "/edit.c", "-o", tmp + "/edit", "-lX11"], check=True)
         os.mkdir(tmp + "/docs")
-        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt", "'" * 40000, "deleted"):  # 「'」が並ぶものは、書くと長すぎる
+        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt", "'" * 40000, "app.py", "deleted"):  # 「'」が並ぶものは、書くと長すぎる
             at = tmp
             if arg == "deleted":                        # 作業ディレクトリが消え、紛らわしい名前のものがある
                 at = tmp + "/gone"
                 os.mkdir(at)
-            t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=at, env=t.env()))
+            pwd = "/" if arg in ("none/new.txt", "app.py") else at      # 作業ディレクトリを変えたもの
+            t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=at, env=dict(t.env(), PWD=pwd)))
         os.rmdir(tmp + "/gone")
         os.mkdir(tmp + "/gone (deleted)")
         t.procs.append(subprocess.Popen(["python3", "-c", "import time; from Xlib import X, display; d = display.Display(); "
@@ -4993,7 +4998,7 @@ int main(int n, char **v) {
         t.procs.append(subprocess.Popen(["python3", "-mapp", "joined"], cwd=tmp, env=dict(t.env(), PWD="/")))
         os.symlink(os.path.realpath(sys.executable), tmp + "/alias")
         t.procs.append(subprocess.Popen([tmp + "/alias", "app.py", "alias"], cwd=tmp, env=dict(t.env(), PWD="/")))
-        wait(lambda: len(client_list(t)) == 10, "開かない")
+        wait(lambda: len(client_list(t)) == 11, "開かない")
         stop_wm(t)
         eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "-c", "app.py"]))
 
@@ -5075,7 +5080,7 @@ time.sleep(100 if count else 0)
         with open(tmp + "/share/applications/org.x.Svc.desktop", "w") as f:
             f.write(f"[Desktop Action new]\nExec=true\n[Desktop Entry]\nName=S\nExec=env A=1 {tmp}/svc %U\n")
         with open(tmp + "/config", "w") as f:
-            f.write("startup false && gtk-launch org.x.Svc\n")
+            f.write("startup gio open /nowhere; false && gtk-launch org.x.Svc\n")
         t.wm_env["XDG_DATA_DIRS"] = tmp + "/share"
         t.start_wm()
         wait(lambda: len(client_list(t)) == 2, "開かない")
@@ -5244,6 +5249,67 @@ time.sleep(100)
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.5)
         eq(t.frame(client_windows(t)[0]), at)
+
+
+@test()
+def session_slow_to_open(t):
+    """開くのが遅いアプリを開き直している間に、同じコマンドを自分で実行しても、登録した位置を取られない"""
+    code = """import os, sys, time
+from Xlib import X, display
+slow = not os.path.exists("quick")
+if slow and os.path.exists("fork"):                     # 起動したプロセスは終わり、セッションも分ける
+    if os.fork():
+        sys.exit()
+    os.setsid()
+time.sleep(2.5 if slow else 0)
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.set_wm_name("slow" if slow else "quick")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    for fork in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
+            if fork:
+                open(tmp + "/fork", "w").close()
+            state_home(t, tmp)
+            time.sleep(1)
+            open(tmp + "/quick", "w").close()
+            t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+            wait(lambda: len(client_list(t)) == 2, "開かない")
+            t.settle(0.3)
+            eq({w.get_wm_name(): t.frame(w)[:2] == (400, 300) for w in client_windows(t)}, {"slow": True, "quick": False})
+            for w in client_windows(t):
+                w.kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_closed_while_opening(t):
+    """ウィンドウの 1 つだけを開いて終わったアプリは、残りを待っている間に登録しても、登録に残らない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write("100 100 100 100 0 7\txclock\tXClock\texec xclock\n200 100 100 100 0 7\tother\tXClock\t\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        client_windows(t)[0].kill_client()
+        t.d.sync()
+        wait(lambda: not client_list(t), "閉じない")
+        t.settle(0.3)
+        stop_wm(t)
+        eq(saved_screen(tmp), [])
 
 
 @test()
