@@ -208,10 +208,9 @@ static bool program(long pid, const char *name, const char *cwd, char *path, siz
             struct stat first;
             const bool fits = snprintf(path, size, "%.*s/%s", (int)l, p, name) < (int)size;
             p += l;
-            if (!l || !fits || access(path, X_OK) || stat(path, &first) || !S_ISREG(first.st_mode)) continue;
-            if (!SAME(path)) break;
-            memcpy(path, name, len);  /* PATH のとおりに探せば、同じものになる */
-            return true;
+            if (!l || !fits || *path != '/' || access(path, X_OK) || stat(path, &first) || !S_ISREG(first.st_mode)) continue;
+            if (SAME(path)) return true;  /* 見つけた場所で書く。次に始めるときの PATH やフォルダでは、違うものになりうる */
+            break;
         }
     }
     return link_of(pid, "exe", path, size) && !strchr(path, '\n') && SAME(path);
@@ -435,23 +434,28 @@ static bool named_in_startup(const char *cmd)
     memcpy(word, p, l);
     word[l] = 0;
     for (int i = 0; i < conf.startup.n; i++) {
-        bool program = true;  /* 次の語が、引数ではなくプログラム */
+        bool program = true, after = false;  /* 次の語が、引数ではなくプログラム。ほかのプログラムを実行するものの後ろ */
         for (const char *s = conf.startup.item[i].cmd; *s;) {
             char w[1024], real[PATH_MAX];
             const size_t n = strcspn(s, " \t'\";&|()");
             if (program && n && n < sizeof w) {
                 memcpy(w, s, n);
                 w[n] = 0;
-                if (same_name(w, word, l) || (resolve(w, real) && same_name(real, word, l))) return true;
-                /* 後ろに書いたプログラムを実行するもの、そのオプション、変数の代入 */
-                static const char *const pass[] = {"exec", "env", "nohup", "setsid", "nice", "sh", "bash", "dash"};
-                program = *w == '-' || strchr(w, '=');
+                const bool found = resolve(w, real);
+                if (same_name(w, word, l) || (found && same_name(real, word, l))) return true;
+                /* 後ろに書いたプログラムを実行するものなら、その後ろも見る。間にはオプションとその値がある */
+                static const char *const pass[] = {
+                    "exec", "env", "nohup", "setsid", "nice", "ionice", "timeout", "systemd-run", "dbus-launch", "dbus-run-session",
+                    "sh", "bash", "dash", "command", "time", "if", "then", "else", "do", "while", "until", "!", "{"};
                 const char *base = strrchr(w, '/');
+                bool runner = false;
                 for (size_t k = 0; k < sizeof pass / sizeof *pass; k++)
-                    if (!strcmp(base ? base + 1 : w, pass[k])) program = true;
+                    if (!strcmp(base ? base + 1 : w, pass[k])) runner = true;
+                after |= runner;
+                program = runner || *w == '-' || strchr(w, '=') || (after && !found);
             }
             s += n;
-            if (*s && strchr(";&|(", *s)) program = true;
+            if (*s && strchr(";&|(", *s)) program = true, after = false;
             if (*s) s++;
         }
     }
@@ -486,7 +490,9 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 bool session_save(void)
 {
     if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
-        fputs("s-x-window: X サーバーからウィンドウのプロセスを調べられないので、画面を登録できない\n", stderr);
+        static bool told;
+        if (!told) fputs("s-x-window: X サーバーからウィンドウのプロセスを調べられないので、画面を登録できない\n", stderr);
+        told = true;
         return false;
     }
     int n = 0, npids = 0;

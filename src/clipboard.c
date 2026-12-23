@@ -123,7 +123,7 @@ static bool check(Window w, bool force)
     f = (Fetched){0};
     if (now == None) why = "何も入っていない";
     else if (r != FETCH_TIMEOUT)
-        r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 4096 * sizeof(Atom), CurrentTime, &f)
+        r = mode == LIST ? app_fetch(w, XInternAtom(dpy, "TARGETS", False), 65536 * sizeof(Atom), CurrentTime, &f)
                          : app_fetch_text(w, LIMIT, CurrentTime, &f);
     failed = r == FETCH_TIMEOUT;
     if (failed) {

@@ -4715,7 +4715,7 @@ def session_real_command(t):
         eq(gone, ["1 2 30 40 0 -7", "gone", "Gone", "true"])     # 待っている間は残す
         eq(forged[1:3], ["forged", "Forged"])
         with open("/proc/self/cmdline") as f:
-            eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", *f.read().split("\0")[:-1]])
+            eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", shutil.which("python3"), *f.read().split("\0")[1:-1]])
 
 
 @test()
@@ -4741,8 +4741,8 @@ def session_same_class(t):
         t.wm.kill()                                     # 異常終了。ウィンドウは残る
         t.wm.wait()
         t.settle(0.3)
-        rows(("50 60 100 100 0 0", "xclock", "XClock", cd + "exec 'xclock' '-geometry' '60x60'"),
-             ("300 200 120 120 0 0", "xclock", "XClock", cd + "exec 'xclock'"),
+        rows(("50 60 100 100 0 0", "xclock", "XClock", cd + "exec '/usr/bin/xclock' '-geometry' '60x60'"),
+             ("300 200 120 120 0 0", "xclock", "XClock", cd + "exec '/usr/bin/xclock'"),
              ("400 50 145 149 0 0", "calc", "S-x-window", 'exec "$SXW_SELF" -app calc'))
         t.start_wm()
         wait(lambda: len(client_list(t)) == 3, "開かない")
@@ -4928,7 +4928,7 @@ time.sleep(100 if count else 0)
         stop_wm(t)
         t.wm_args = ["-config", tmp + "/config"]        # startup に書いてあれば登録しない
         with open(tmp + "/config", "w") as f:
-            f.write(f"startup {tmp}/alias\n")
+            f.write(f"startup sleep 0; env -u NOTHING nice -n 1 {tmp}/alias\n")
         os.symlink(tmp + "/svc2/svc", tmp + "/alias")   # 別名でも見分ける
         os.mkdir(tmp + "/svc2")
         shutil.copy("/bin/true", tmp + "/svc2/svc")
@@ -4947,7 +4947,7 @@ time.sleep(100 if count else 0)
         stop_wm(t)
         eq(saved_screen(tmp), [])
         with open(tmp + "/config", "w") as f:           # 引数に名前があるだけなら登録する
-            f.write("startup true svc\n")
+            f.write("startup true svc\nstartup env X=1 true svc\n")
         t.start_wm()
         wait(lambda: len(client_list(t)) == 2, "開かない")
         stop_wm(t)
