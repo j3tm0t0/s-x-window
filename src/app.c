@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <locale.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -139,9 +140,9 @@ void app_copy(Window w, const char *s, Time t)
 static bool await(Window w, int type, XEvent *e, long long until)
 {
     for (;;) {
-        if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
         long long left = until - now_ms();
-        if (left <= 0) return false;
+        if (left <= 0) return false;  /* 先に確かめないと、届き続ける間は終わらない */
+        if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
         XFlush(dpy);
         struct pollfd p = {.fd = ConnectionNumber(dpy), .events = POLLIN};
         poll(&p, 1, left);
@@ -162,7 +163,7 @@ static long receive(Window w, Atom prop, Fetched *f)
     size_t size = n * (fmt == 32 ? sizeof(long) : (size_t)fmt / 8);
     char *q;
     if (f->type == XInternAtom(dpy, "INCR", False)) got = -2;
-    else if (p && fmt && (q = realloc(f->data, f->len + size + 1))) {
+    else if (p && fmt && !rest && (q = realloc(f->data, f->len + size + 1))) {
         memcpy(q + f->len, p, size);
         q[f->len += size] = 0;
         f->data = q;
@@ -176,13 +177,19 @@ static long receive(Window w, Atom prop, Fetched *f)
    待っている間の操作は、受け取った後に処理される。data は使い終わったら free する */
 FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
 {
-    Atom prop = XInternAtom(dpy, "_SXW_PASTE", False);
+    char name[24];
+    static unsigned int count;
+    snprintf(name, sizeof name, "_SXW_PASTE_%u", count++ % 8);  /* 遅れて届いた前の返事と、混ざらないように */
+    Atom prop = XInternAtom(dpy, name, False);
     XEvent e;
     *f = (Fetched){0};
-    while (XCheckTypedWindowEvent(dpy, w, SelectionNotify, &e)) {}  /* 前に間に合わなかった返事 */
     XDeleteProperty(dpy, w, prop);
     XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), target, prop, w, t);
-    if (!await(w, SelectionNotify, &e, now_ms() + 1000)) return FETCH_TIMEOUT;
+    long long end = now_ms() + 1000;
+    do {
+        if (!await(w, SelectionNotify, &e, end)) return FETCH_TIMEOUT;
+    } while (e.xselection.target != target || e.xselection.time != t ||
+             (e.xselection.property != None && e.xselection.property != prop));
     if (e.xselection.property == None) return FETCH_REFUSED;
     while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
     long got = receive(w, prop, f);

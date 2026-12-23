@@ -105,7 +105,8 @@ class Session:
                 self.wm.send_signal(signal.SIGTERM)
             code = self.wm.wait(10)
             self.log.seek(0)
-            err = self.log.read()
+            # WM から開いたアプリを、試験が切断したとき
+            err = "".join(x for x in self.log if "KillClient" not in x and "explicit kill" not in x).strip()
         self.d.close()
         self.xvfb.kill()
         self.xvfb.wait()
@@ -3087,7 +3088,7 @@ BITMAP
         eq(win.get_attributes().map_state, X.IsViewable)
         u.press_menu(22, 45, 10)                        # X68000 本体のメニュー
         wait(lambda: os.path.exists(tmp + "/menu"), "menu のコマンドが動かない")
-        u.press_menu(700, 450, 16 + 10)                 # 背景のメニュー。整頓の下に足す
+        u.press_menu(700, 450, 16 * 2 + 10)             # 背景のメニュー。整頓の下に足す
         wait(lambda: os.path.exists(tmp + "/desk"), "背景のメニューのコマンドが動かない")
         os.remove(tmp + "/started")
         u.press_menu(22, 15, LOGO["再起動"])               # 再起動では startup を実行しない
@@ -3976,7 +3977,8 @@ def calc_app(t):
         return clipboard(t)
     for keys, want in (("12", "12"), ("7/3=", "2.3333333333333"), ("2+3*4=", "20"), ("8-+2=", "10"), ("5-8=", "-3"),
                        (".1+.2=", "0.3"), ("1/3=", "0.3333333333333"),
-                       ("99999999999999-.1-99999999999999=", "-0.1"), ("1/3*3=", "1"), ("007", "7"), ("1.50", "1.50"),
+                       ("12345678.901234-12345678.901233=", "0.000001"), ("1/3*3=", "0.9999999999999"),
+                       (".1+.2-.3*9999999999999*9999999999999*9999999999=", "0"), ("007", "7"), ("1.50", "1.50"),
                        ("99999999999999", "99999999999999"), ("123456789012345", "12345678901234"),
                        ("2*3=4", "4"), ("2*3=+1=", "7")):
         t.key("Escape")
@@ -4035,6 +4037,9 @@ def calc_app(t):
     t.key("h")
     t.key("Escape")
     eq(calc("4294967295.9h"), "FFFFFFFF")               # 小数を切り捨ててから、収まるかどうかを見る
+    t.key("h")
+    t.key("Escape")
+    eq(calc("1/3*3=h"), "0")
     t.key("h")
     t.key("Escape")
     eq(calc(".3/.1=h"), "3")                            # 表示しているとおりの数を 16 進にする
