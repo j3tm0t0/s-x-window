@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -687,8 +688,8 @@ static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
     return true;
 }
 
-/* path か、その下のファイルを、書き込むために開いているプロセスがあるか。隠した後でも、開いてあれば書き込める */
-static bool being_written(const char *path)
+/* path か、その下のファイルを、書き込むために開いている自分のプロセスがあるか */
+static bool written_by_mine(const char *path)
 {
     char real[PATH_MAX], at[PATH_MAX + 64], line[256];
     bool found = false;
@@ -698,7 +699,7 @@ static bool being_written(const char *path)
     for (struct dirent *p; procs && !found && (p = readdir(procs));) {
         if (!isdigit((unsigned char)*p->d_name)) continue;
         snprintf(at, sizeof at, "/proc/%s/fd", p->d_name);
-        DIR *fds = opendir(at);  /* ほかの利用者のプロセスは、調べられない */
+        DIR *fds = opendir(at);
         for (struct dirent *e; fds && !found && (e = readdir(fds));) {
             char link[PATH_MAX];
             const ssize_t l = readlinkat(dirfd(fds), e->d_name, link, sizeof link - 1);
@@ -716,6 +717,40 @@ static bool being_written(const char *path)
     }
     if (procs) closedir(procs);
     return found;
+}
+
+static bool unsure;  /* 読み取りのリースでは調べられないファイルがあった */
+
+/* 読み取りのリースは、どのプロセスも書き込むために開いていないファイルにだけ取れる。ほかの利用者のプロセスが
+   開いていても分かる。取れるのは、自分のファイルだけ */
+static int visit_lease(const char *path, const struct stat *st, int type, struct FTW *ftw)
+{
+    (void)ftw;
+    if (type != FTW_F || !S_ISREG(st->st_mode)) return 0;
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 1;
+    const bool free = !fcntl(fd, F_SETLEASE, F_RDLCK);
+    if (free) fcntl(fd, F_SETLEASE, F_UNLCK);
+    struct statfs fs;
+    const unsigned long kind = free || fstatfs(fd, &fs) ? 0 : (unsigned long)fs.f_type & 0xffffffff;
+    close(fd);
+    if (free) return 0;
+    /* ネットワークの向こうにあるファイル (NFS、SMB) では、書き込まれていなくても取れない */
+    if (kind != 0x6969 && kind != 0x517b && kind != 0xff534d42 && kind != 0xfe534d42) return 1;
+    unsure = true;
+    return 0;
+}
+
+/* path か、その下のファイルを、書き込むために開いているプロセスがあるか、それを確かめられないか。隠した後でも、
+   開いてあれば書き込める。シンボリックリンクは、それ自体を移すので、指している先は関係ない */
+static bool being_written(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st)) return true;
+    if (S_ISLNK(st.st_mode)) return false;
+    signal(SIGIO, SIG_IGN);  /* 取ってから放すまでの間に開かれると届く */
+    unsure = false;
+    return nftw(path, visit_lease, 32, FTW_PHYS | FTW_MOUNT) || (unsure && written_by_mine(path));
 }
 
 /* was を調べたときから中身が変わっていなければ、消す。先に unchanged で確かめておく。調べている間に保存されたものを消さないように、先に隠して、

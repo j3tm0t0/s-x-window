@@ -5689,6 +5689,14 @@ def files_from_other_drive(t):
         t.key("Escape")
         wait(lambda: not app_window(t, "trash"), "閉じない")
         os.remove(tmp + "/mounts")
+        os.symlink("../nowhere", far + "/broken")       # リンクは、指している先に関係なく、それ自体を移す
+        os.symlink("a.txt", far + "/link")
+        time.sleep(2)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        wait(lambda: not os.listdir(far), "リンクを移さない")
+        t.settle(0.4)
+        eq([os.readlink(f"{trash}/files/{n}") for n in ("broken", "link")], ["../nowhere", "a.txt"])
         with open(far + "/b", "w") as f:
             f.write("b")
         time.sleep(2)
