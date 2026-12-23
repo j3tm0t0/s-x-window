@@ -1,6 +1,7 @@
 /* ファイル窓、ドライブトレイ、ごみ箱 */
 #define _GNU_SOURCE
 #include "sxw.h"
+#include <X11/Xatom.h>
 #include <X11/keysym.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -298,8 +299,10 @@ static void load(void)
     stamp = st.st_mtim;
     if (kind == DRIVE_WINDOW) list_drives();
     else list_dir();
-    for (int i = 0; i < nitem; i++) {
-        for (int j = 0; j < nold; j++)
+    for (int i = 0, from = 0; i < nitem; i++) {
+        /* フォルダの一覧はどちらも同じ順に並んでいるので、前から順に比べる。総当たりだと、数が多いときに待たせる */
+        while (kind != DRIVE_WINDOW && from < nold && by_name(&old[from], &item[i]) < 0) from++;
+        for (int j = from; j < (kind == DRIVE_WINDOW || from == nold ? nold : from + 1); j++)
             if (old[j].sel && !strcmp(old[j].name, item[i].name) && same_id(&old[j].id, &item[i].id)) item[i].sel = true;
         if (at && !strcmp(at, item[i].name)) cursor = i;
     }
@@ -463,7 +466,7 @@ typedef struct {
     char *from, *to;
     char *info;      /* 終わったら消す、ごみ箱の記録 */
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
-    Id was;          /* 消すと決めたもの */
+    Id was;          /* 選んだときのもの。確かめないなら 0 */
 } Move;
 static Move *todo;
 static int ntodo;
@@ -518,8 +521,9 @@ static void start(const char *op, const char *name)
                 bad = 1;
                 continue;
             }
-            /* 確かめてから、ほかのアプリが同じ名前の別のものに替えていれば、消さない */
-            if (*op == 'r' && !still(todo[i].from, &todo[i].was)) {
+            /* 確かめてから、ほかのアプリが同じ名前の別のものに替えていれば、消したり動かしたりしない */
+            if ((*op == 'r' || todo[i].was.ino) && !still(todo[i].from, &todo[i].was)) {
+                if (todo[i].undo) unlink(todo[i].undo);
                 bad = 1;
                 continue;
             }
@@ -527,6 +531,7 @@ static void start(const char *op, const char *name)
             if (!p) {
                 if (*op == 'c') execlp("cp", "cp", "-a", "-T", "--update=none-fail", "--", todo[i].from, todo[i].to, (char *)NULL);
                 if (*op == 'm') execlp("mv", "mv", "-n", "-T", "--", todo[i].from, todo[i].to, (char *)NULL);
+                /* 26.04 で /usr/bin にある cp、mv、rm は GNU 版。Rust 版の rm は --one-file-system を扱わない */
                 if (*op == 'r') execlp("rm", "rm", "-rf", "--one-file-system", "--", todo[i].from, (char *)NULL);
                 _exit(127);
             }
@@ -605,17 +610,24 @@ static void decode(char *s)
     *d = 0;
 }
 
+/* 切り取ったときのファイルの番号。貼り付けるまでに同じ名前の別のものに替わっていれば、動かさない。
+   クリップボードを持つウィンドウに、中身と同じ順で付けておく */
+#define IDS "_SXW_FILE_IDS"
+
 static void copy(bool cut, Time t)
 {
     char *s = NULL;
     size_t n = 0;
     FILE *f = open_memstream(&s, &n);
     if (!f) return;
+    Id *ids = malloc((nitem + 1) * sizeof *ids);
+    int nids = 0;
     fprintf(f, "x-special/nautilus-clipboard\n%s\n", cut ? "cut" : "copy");
     for (int i = 0; i < nitem; i++)
         if (item[i].sel) {
             char p[8192];
             if (!join(p, sizeof p, here, item[i].name)) continue;
+            if (ids) ids[nids++] = item[i].id;
             fputs("file://", f);
             put_uri(f, p);
             fputc('\n', f);
@@ -623,6 +635,9 @@ static void copy(bool cut, Time t)
     fclose(f);
     app_copy(win, s, t);
     free(s);
+    XChangeProperty(dpy, win, XInternAtom(dpy, IDS, False), XA_CARDINAL, 8, PropModeReplace, (unsigned char *)ids,
+                    nids * sizeof *ids);
+    free(ids);
 }
 
 static void paste(Time t)
@@ -633,9 +648,21 @@ static void paste(Time t)
     const char *what = line && !strcmp(line, "x-special/nautilus-clipboard") ? strsep(&rest, "\n") : NULL;
     const bool cut = what && !strcmp(what, "cut");
     bool bad = false;
+    Atom type;
+    int fmt;
+    unsigned long nids = 0, left;
+    unsigned char *ids = NULL;
+    Window from_win = cut ? XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) : None;
+    trap_errors();
+    if (from_win) XGetWindowProperty(dpy, from_win, XInternAtom(dpy, IDS, False), 0, 1 << 22, False, XA_CARDINAL, &type, &fmt,
+                                     &nids, &left, &ids);
+    untrap_errors();
+    const bool known = ids && fmt == 8;
+    unsigned long at = 0;
     if (!cut && (!what || strcmp(what, "copy"))) rest = NULL;
     while ((line = strsep(&rest, "\r\n"))) {
         if (strncmp(line, "file:///", 8)) continue;
+        const unsigned long k = at++;
         char *from = line + 7, to[8192];
         decode(from);
         size_t n = strlen(from);
@@ -645,11 +672,15 @@ static void paste(Time t)
         char parent[8192];
         snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
         if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
-        if (!fresh(to, sizeof to, here, name + 1) || !plan(from, to, NULL)) bad = true;
+        Move *m = under(here, from) || !strcmp(here, from) ? NULL  /* 自分の中へは入れられない */
+                  : fresh(to, sizeof to, here, name + 1) ? plan(from, to, NULL) : NULL;
+        if (!m) bad = true;
+        else if (known && (k + 1) * sizeof(Id) <= nids) memcpy(&m->was, ids + k * sizeof(Id), sizeof(Id));
     }
+    if (ids) XFree(ids);
     free(s);
     if (ntodo) start(cut ? "mv" : "cp", cut ? "移動" : "コピー");
-    if (bad) tell("ファイル窓", "%sできないものがあった。名前が長すぎる", cut ? "移動" : "コピー");
+    if (bad) tell("ファイル窓", "%sできないものがあった。名前が長すぎるか、自分の中へ入れようとした", cut ? "移動" : "コピー");
 }
 
 /* ---- ごみ箱 ---- */
@@ -705,7 +736,7 @@ static void throw_away(void)
         else if (!rename_new(p, to)) continue;
         else if (errno == EXDEV) {  /* 別のドライブからは、写してから消す */
             Move *m = plan(p, to, NULL);
-            if (m) m->undo = strdup(info);
+            if (m) m->undo = strdup(info), m->was = item[i].id;
         }
         else {
             unlink(info);
@@ -744,7 +775,10 @@ static void restore(void)
         char from[8192], to[8192], info[8192];
         if (!item[i].sel || !join(from, sizeof from, here, item[i].name)) continue;
         if (!origin(item[i].name, to, sizeof to, info, sizeof info) || exists(to)) bad++;
-        else plan(from, to, info);
+        else {
+            Move *m = plan(from, to, info);
+            if (m) m->was = item[i].id;
+        }
     }
     if (ntodo) start("mv", "移動");
     if (bad) tell("ごみ箱", "元に戻せないものがあった。元の場所が分からないか、同じ名前のものがある%s", "");
@@ -871,7 +905,7 @@ static void menu(const XEvent *e)
     const signed char *list = kind == DIR_WINDOW ? dir_menu : kind == TRASH_WINDOW ? trash_menu : drive_menu;
     int n = selected();
     bool dev = false;
-    for (int i = 0; i < nitem; i++) dev = dev || (item[i].sel && item[i].device);
+    for (int i = 0; i < nitem; i++) dev = dev || (item[i].sel && item[i].device && selected() == 1);
     Menu m = {0};
     for (; *list != -2; list++) {
         int a = *list;

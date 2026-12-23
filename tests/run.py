@@ -5110,6 +5110,30 @@ def files_paste(t):
         eq(sorted(map(read, os.listdir(to))), ["0", "1", "2", "3"])
         for n in os.listdir(to):
             os.remove(to + "/" + n)
+        with open(to + "/a.txt", "w") as f:             # 切り取った後で別のファイルに替わると、動かさない
+            f.write("cut")
+        os.mkdir(to + "/in")
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Control_L", "x")
+        os.rename(to + "/a.txt", src + "/older")
+        with open(to + "/a.txt", "w") as f:
+            f.write("other")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", to + "/in")
+        wait(lambda: len(app_windows(t, "files")) == 2, "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "v")                         # in を in の中へも入れない
+        t.settle(0.8)
+        eq((sorted(os.listdir(to)), os.listdir(to + "/in")), (["a.txt", "in"], []))
+        for _ in range(2):                              # 「できないものがあった」
+            if app_window(t, "dialog"):
+                t.key("Return")
+                t.settle(0.4)
+        t.key("Escape")
+        wait(lambda: len(app_windows(t, "files")) == 1, "閉じない")
+        os.rmdir(to + "/in")
+        os.remove(to + "/a.txt")
+        time.sleep(1.3)
         with open(to + "/a.txt", "w") as f:             # 同じ名前の別のファイルに替わると、選んだままにしない
             f.write("new")
         time.sleep(1.3)
