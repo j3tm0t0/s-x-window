@@ -98,14 +98,14 @@ static char op;            /* 押してある演算子。なければ 0 */
 static char in[DIGITS + 4]; /* 入力中の数字。空なら val を表示する */
 static bool neg, hex, error;
 
-/* 16 進では、32 ビットの整数で計算する */
+/* 桁数に収まる値にする。16 進では、値をいつも符号なしの 32 ビットで持つ */
 static double fit(double v)
 {
     if (isnan(v) || fabs(v) >= 1e14 - .5 || (hex && (v < -2147483648.0 || v > 4294967295.0))) {
         error = true;
         return 0;
     }
-    return hex ? trunc(v) : v;
+    return hex ? (double)(uint32_t)(long long)v : v;
 }
 
 static double entered(void)
@@ -119,7 +119,7 @@ static double entered(void)
 static void shown(char *s, size_t n)
 {
     if (error) snprintf(s, n, "ERROR");
-    else if (hex) snprintf(s, n, "%X", (unsigned int)(long long)entered());
+    else if (hex) snprintf(s, n, "%X", (unsigned int)entered());
     else if (*in) snprintf(s, n, "%s%s%s", neg ? "-" : "", in, strchr(in, '.') ? "" : ".");
     else {
         /* 小数点を除いて DIGITS 桁に収める。1 より小さい値の先頭の 0 も桁に数える */
@@ -164,6 +164,13 @@ static void calc(void)
 {
     double b = entered();
     take();
+    if (hex && op) {  /* 32 ビットを超えた分は捨てる */
+        uint32_t x = acc, y = b;
+        if (op == '/' && !y) error = true;
+        else val = op == '+' ? x + y : op == '-' ? x - y : op == '*' ? x * y : x / y;
+        op = 0;
+        return;
+    }
     switch (op) {
     case '+': val = acc + b; break;
     case '-': val = acc - b; break;
@@ -193,7 +200,7 @@ static void paste(const char *s)
     bool minus = hex && *s == '-';  /* 符号なしの変換は、負の数を大きな数にしてしまう */
     s += minus;
     double v = hex ? (double)strtoull(s, &end, 16) : strtod(s, &end);
-    if (end == s) return;
+    if (end == s || !isfinite(v)) return;  /* inf や nan で始まる文も、数として読まれる */
     *in = 0;
     neg = false;
     val = fit(minus ? -v : v);
@@ -220,11 +227,9 @@ static bool press(char k)
     case K_MODE:
         if (error) return true;
         take();
-        /* 32 ビットの負の数は、16 進では 2 の補数で表す。10 進に戻すときは符号なしの値になる */
-        if (hex && val < 0) val += 4294967296.0;
         hex = !hex;
         val = fit(val);
-        acc = fit(acc);
+        if (op) acc = fit(acc);
         return true;
     }
     if (error) return true;
@@ -233,7 +238,7 @@ static bool press(char k)
         if (*in && !hex) neg = !neg;
         else {
             take();
-            val = hex ? (double)(uint32_t)-(long long)val : fit(-val);
+            val = hex ? (double)-(uint32_t)val : fit(-val);
         }
         typed = true;
         break;
@@ -319,7 +324,10 @@ static char typed_key(XKeyEvent *e)
     char s[8] = "";
     KeySym k;
     int n = XLookupString(e, s, sizeof s - 1, &k, NULL);
-    if (e->state & ControlMask) return k == XK_c ? K_COPY : k == XK_v ? K_PASTE : 0;
+    if (e->state & ControlMask) {
+        k = XLookupKeysym(e, 0);  /* CapsLock が入っていても同じ */
+        return k == XK_c ? K_COPY : k == XK_v ? K_PASTE : 0;
+    }
     switch (k) {
     case XK_Return: case XK_KP_Enter: return '=';
     case XK_Escape: case XK_Delete: return K_CLEAR;
