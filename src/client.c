@@ -67,7 +67,7 @@ long *get_prop(Window w, Atom prop, Atom type, unsigned long *n)
     unsigned long left;
     unsigned char *p = NULL;
     *n = 0;
-    if (XGetWindowProperty(dpy, w, prop, 0, 1 << 16, False, type, &t, &fmt, n, &left, &p) != Success || fmt != 32 || !*n) {
+    if (XGetWindowProperty(dpy, w, prop, 0, (1 << 16) + 8, False, type, &t, &fmt, n, &left, &p) != Success || fmt != 32 || !*n) {
         if (p) XFree(p);
         *n = 0;
         return NULL;

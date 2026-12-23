@@ -799,10 +799,12 @@ int main(int argc, char **argv)
     for (;;) {  /* 終わる直前にアプリが隠したものは、隠したことにする。管理をやめるときにグラブが解けるので、かけ直す */
         XGrabServer(dpy);
         XSync(dpy, False);
-        if (!XCheckTypedEvent(dpy, UnmapNotify, &late)) break;
-        handle(&late);
-    }
-    while (XCheckTypedEvent(dpy, ConfigureRequest, &late)) {
+        if (XCheckTypedEvent(dpy, UnmapNotify, &late)) {
+            handle(&late);
+            continue;
+        }
+        /* 大きさを変えると、UnmapGravity のウィンドウが隠れることがある。もう一度 UnmapNotify から調べる */
+        if (!XCheckTypedEvent(dpy, ConfigureRequest, &late)) break;
         Client *c = client_by_window(late.xconfigurerequest.window);
         if (!c || !client_moved_away(c)) client_configure_request(&late.xconfigurerequest);
     }

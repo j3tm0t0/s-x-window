@@ -3300,6 +3300,14 @@ def unmap_gravity(t):
     x, y, w, h = t.frame(win)
     t.drag(x + w - 8, y + h - 8, x + w + 22, y + h + 12)
     eq((t.frame(win)[2:], win.get_attributes().map_state), ((w + 30, h + 20), X.IsViewable))
+    os.kill(t.wm.pid, signal.SIGSTOP)                   # 終わる直前に大きさを変えても消えない
+    win.configure(width=300, height=160)
+    t.d.sync()
+    t.wm.send_signal(signal.SIGTERM)
+    os.kill(t.wm.pid, signal.SIGCONT)
+    eq(t.wm.wait(10), 0)
+    eq(win.get_attributes().map_state, X.IsViewable)
+    t.start_wm()
 
 
 @test()
