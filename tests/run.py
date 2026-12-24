@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import traceback
 
@@ -5045,6 +5046,8 @@ time.sleep(100)
         os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
         os.symlink(shared + "/app.py", tmp + "/-app.py")
         os.mkfifo(shared + "/fifo")
+        os.symlink(shared + "/run", tmp + "/linked.sh")
+        shutil.copy(tmp + "/run", tmp + "/own.sh")
         os.mkdir(tmp + "/my share")
         shutil.copy(tmp + "/run", tmp + "/my share")
         os.chmod(tmp + "/my share", 0o777)
@@ -5083,6 +5086,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "y8", f"sh -c \"sh '{tmp}/my share/run'\""), tmp),
                           ((tmp + "/app.py", "y9", "cd deep && sh run.sh"), tmp), (("--", "-own.py", "ok9"), tmp),
                           ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
+                          ((tmp + "/app.py", "yg", "sh linked.sh"), tmp), ((tmp + "/app.py", "ok93", "sh own.sh"), tmp),
                           ((tmp + "/app.py", "yd", "-Iopen"), tmp), ((tmp + "/app.py", "ye", "-Iopen/none"), tmp),
                           ((tmp + "/app.py", "yf", "--lib:open"), tmp), ((tmp + "/app.py", "ok92", "-Ideep"), tmp),
                           ((tmp + "/app.py", "yc", "~/run"), tmp), ((tmp + "/app.py", "ok91", "https://example.com/?a=1&b=~2*"), tmp),
@@ -5098,11 +5102,11 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 49, "開かない")
+        wait(lambda: len(client_list(t)) == 51, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92", "ok93"])
 
 
 @test()
@@ -5170,6 +5174,7 @@ time.sleep(0.5)
 d = display.Display()
 w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
 w.set_wm_class("a", "A")
+w.set_wm_normal_hints(flags=16, min_width=90, min_height=60)
 w.map()
 d.sync()
 time.sleep(100)
@@ -5196,6 +5201,8 @@ time.sleep(100)
                 eq([bool(r[3]) for r in saved_screen(tmp)], [True, False])
                 break
             wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
+            g = client_windows(t)[0].get_geometry()     # 登録したときより最小の大きさが増えていれば、それに従う
+            eq((g.width, g.height), (90, 60))
             client_windows(t)[0].kill_client()
             t.d.sync()
             wait(lambda: not client_list(t), "閉じない")
@@ -5634,15 +5641,6 @@ def files_operations(t):
         dialog_button(t, 1)
         dialog_button(t, 0)
         eq((os.listdir(tmp + "/data/Trash/files/z"), len(os.listdir(tmp + "/data/Trash"))), (["more"], 2))
-        time.sleep(1.3)
-        with open(tmp + "/rm", "w") as f:               # 権限がなくて消せなかった
-            f.write("#!/bin/sh\nexit 1\n")
-        os.chmod(tmp + "/rm", 0o755)
-        file_menu(t, item_at(t, trash, 0), 3)
-        dialog_button(t, 1)
-        dialog_button(t, 0)
-        eq((os.listdir(tmp + "/data/Trash/files/z"), len(os.listdir(tmp + "/data/Trash"))), (["more"], 2))
-        os.remove(tmp + "/rm")
         files = tmp + "/data/Trash/files"
         os.link(files + "/z/more", files + "/z2")       # ハードリンクも一緒に消える
         os.mkfifo(tmp + "/data/Trash/info/z.trashinfo")     # 記録が正しくなくても止まらない
@@ -5821,6 +5819,13 @@ def files_replaced_folder(t):
         dialog_button(t, 0)                             # 「できないものがあった」
         eq((os.listdir(src), os.listdir(to), os.listdir(tmp + "/gone")), (["a.txt"], [], []))
         time.sleep(1.3)
+        t.key("Control_L", "v")                         # 確かめる間に、切り取ったものが替わる
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        open(src + "/new", "w").close()
+        os.rename(src + "/new", src + "/a.txt")
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        eq((os.listdir(src), os.listdir(to)), (["a.txt"], []))
         t.key("Control_L", "v")                         # 読み直した後は、いまのフォルダに入れる
         dialog_button(t, 1)
         wait(lambda: os.listdir(to) == ["a.txt"], "動かさない")
@@ -5900,10 +5905,7 @@ def files_damaged_copy(t):
             f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nfor x; do :; done\n"
                     f"[ -e '{tmp}/lose' ] && /usr/bin/rm \"$x/b\"\nexit 0\n")
         trash = tmp + "/data/Trash/files"
-        with open(tmp + "/rm", "w") as f:               # ごみ箱から消せず、その間に同じ名前のものができる
-            f.write(f"#!/bin/sh\n[ -e '{tmp}/keep' ] || exec /usr/bin/rm \"$@\"\necho new > '{trash}/{name}'\nexit 1\n")
-        for n in ("cp", "rm"):
-            os.chmod(tmp + "/" + n, 0o755)
+        os.chmod(tmp + "/cp", 0o755)
         os.mkdir(far + "/d")
         for n in ("a", "b"):
             open(f"{far}/d/{n}", "w").close()
@@ -5927,14 +5929,28 @@ def files_damaged_copy(t):
             record = f.read()
         with open(info, "w") as f:                      # ドライブが外れていても、消すことはできる
             f.write(record.replace("Drive=/dev/shm", "Drive=" + far))
-        open(tmp + "/keep", "w").close()
+        for i in range(5000):
+            open(f"{trash}/{name}/{i}", "w").close()
+        fd = os.open(f"{trash}/{name}", os.O_RDONLY)
+        count = len(os.listdir(fd))
+
+        def intrude():                                  # 消し始めた後で、中に足し、同じ名前のものも作る
+            while len(os.listdir(fd)) == count:
+                pass
+            os.close(os.open("late", os.O_CREAT | os.O_WRONLY, dir_fd=fd))
+            open(f"{trash}/{name}", "w").close()
         win = open_app(t, "trash")
         file_menu(t, item_at(t, win, 0), 3)
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        thread = threading.Thread(target=intrude, daemon=True)
+        thread.start()
         dialog_button(t, 1)
         dialog_button(t, 0)
-        eq((sorted(os.listdir(trash))), sorted([name, name[:235 - 4] + " (2)" if len(name) + 4 > 255 else name + " (2)"]))
+        thread.join(5)
+        os.close(fd)
+        eq(sorted(os.listdir(trash)), [name, name + " (2)"])
+        eq(os.listdir(f"{trash}/{name} (2)"), ["late"])
         eq(os.listdir(tmp + "/data/Trash/info"), [name + " (2).trashinfo"])     # 記録は、元のもののほうに付く
-        os.remove(tmp + "/keep")
         time.sleep(1.3)
         file_menu(t, item_at(t, win, 0), 3)
         dialog_button(t, 1)
