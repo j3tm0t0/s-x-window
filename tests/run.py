@@ -5088,6 +5088,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "y9", "cd deep && sh run.sh"), tmp), (("--", "-own.py", "ok9"), tmp),
                           ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
                           ((tmp + "/app.py", "yg", "sh linked.sh"), tmp), ((tmp + "/app.py", "ok93", "sh own.sh"), tmp),
+                          ((tmp + "/app.py", "yj", "./run;true"), tmp),
                           ((tmp + "/app.py", "yh", 'sh "linked file"'), tmp), ((tmp + "/app.py", "yi", "sh linked\\ file"), tmp),
                           ((tmp + "/app.py", "yd", "-Iopen"), tmp), ((tmp + "/app.py", "ye", "-Iopen/none"), tmp),
                           ((tmp + "/app.py", "yf", "--lib:open"), tmp), ((tmp + "/app.py", "ok92", "-Ideep"), tmp),
@@ -5104,7 +5105,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 53, "開かない")
+        wait(lambda: len(client_list(t)) == 54, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
@@ -5415,7 +5416,7 @@ def session_always(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("always 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # 壊れた行は読み飛ばす
-            f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0 0\ta\tb\ttouch @/bad\n60 70 145 149 0 0\tcalc\tS-x-window\t"
+            f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0 0\ta\tb\ttouch @/bad\n10 10 10 10 0 0\ta\tb\ttouch @/bad\0 x\n60 70 145 149 0 0\tcalc\tS-x-window\t"
                     'exec "$SXW_SELF" -app calc\n10 10 10 10 0 0\ta\tb\ttouch @/bad'.replace("@", tmp))
         state_home(t, tmp)
         wait(lambda: app_window(t, "calc"), "開かない")
@@ -5893,6 +5894,33 @@ def trash_of_unplugged_drive(t):
             f.write(record)
         file_menu(t, item_at(t, win, 0), 0)
         wait(lambda: os.listdir(far) == ["a.txt"], "元に戻さない")
+
+
+@test()
+def files_rename_link(t):
+    """大文字と小文字だけが違う名前のハードリンクがあれば、その名前には変えられない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        os.mkdir(tmp + "/two")
+        open(tmp + "/two/a", "w").close()
+        os.link(tmp + "/two/a", tmp + "/two/A")
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/two")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.click(*item_at(t, app_window(t, "files"), 0))
+        shown = []
+        for name in (("a",), ("Shift_L", "a")):         # どちらが先に並んでも、片方はもう一方の名前になる
+            t.key("F2")
+            wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+            t.settle(0.3)
+            t.key(*name)
+            t.key("Return")
+            t.settle(0.4)
+            shown.append(len(app_windows(t, "dialog")))
+            while app_window(t, "dialog"):
+                t.key("Escape")
+                t.settle(0.3)
+        eq((sorted(shown), sorted(os.listdir(tmp + "/two"))), ([0, 1], ["A", "a"]))
 
 
 @test()

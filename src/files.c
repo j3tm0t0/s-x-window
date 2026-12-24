@@ -333,7 +333,8 @@ static bool still_mounted(const Item *d)
     Id id;
     bool found = false;
     FILE *f = mounts();
-    while (!found && next_mount(f, at, dev, &id)) found = same_id(&id, &d->id) && !strcmp(at, d->path) && !strcmp(dev, d->device);
+    while (!found && next_mount(f, at, dev, &id)) found = same_id(&id, &d->id) && !strcmp(at, d->path) &&
+                                                               (!d->device || !strcmp(dev, d->device));
     if (f) fclose(f);
     return found;
 }
@@ -588,7 +589,7 @@ static void open_item(int i)
     const Item *it = &item[i];
     if (kind == TRASH_WINDOW) return;
     if (kind == DRIVE_WINDOW) {
-        if (it->device && !still_mounted(it)) {  /* 一覧に出した後で外れたか、差し替えられた */
+        if (it->id.ino && !still_mounted(it)) {  /* 一覧に出した後で外れたか、差し替えられた */
             load();
             redraw();
         } else if (it->path) open_own("files", it->path);
@@ -846,9 +847,11 @@ static int hide_place(const char *path, int up, char *dir, char *in, size_t n)
     if (strlen(dir) + 20 > n) return -1;
     strcat(dir, "/.sxw-XXXXXX");
     if (!mkdtemp(dir)) return -1;
+    struct stat made;
+    const bool known_dir = !lstat(dir, &made);  /* 持ち主は比べない。ほかの利用者に見えるドライブもある */
     const int fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);  /* cp と rm にも渡す */
     snprintf(in, n, "/proc/self/fd/%d/x", fd);
-    if (fd >= 0 && !fstat(fd, &near) && near.st_uid == geteuid() && !exists(in)) return fd;
+    if (fd >= 0 && !fstat(fd, &near) && known_dir && near.st_dev == made.st_dev && near.st_ino == made.st_ino && !exists(in)) return fd;
     if (fd >= 0) close(fd);
     rmdir(dir);
     return -1;
@@ -1254,13 +1257,18 @@ static void paste(Time t)
         char parent[8192];
         snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
         if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
+        Id now;
+        if (cut && !identify(AT_FDCWD, from, &now)) {  /* いまないものは、確かめる間に別のものができても動かさない */
+            bad = true;
+            continue;
+        }
         Move *m = under(here, from) || !strcmp(here, from) ? NULL  /* 自分の中へは入れられない */
                   : fresh(to, sizeof to, here, name + 1) ? plan(from, to, NULL) : NULL;
         if (!m) bad = true;
         Id id = {0};
         if (known && (k + 1) * sizeof id <= nids) memcpy(&id, ids + k * sizeof id, sizeof id);
         if (!id.ino) known = false;  /* ファイル窓が書いたものではない */
-        if (m && cut && !id.ino) identify(AT_FDCWD, from, &id);  /* 確かめる間に替えられたものは動かさない */
+        if (cut && !id.ino) id = now;  /* 確かめる間に替えられたものは動かさない */
         if (m && cut) m->was = id;  /* コピーでは、保存し直して別のファイルになっていても、新しいほうを写せばよい */
     }
     /* ファイル窓でコピーしたり切り取ったりしたものではない。文章に同じ書き方があっただけかもしれないので、確かめる */
@@ -1495,6 +1503,16 @@ static const char *bad_name(const char *s)
     return strlen(s) > 255 ? "名前が長すぎる" : NULL;
 }
 
+/* いまのフォルダの一覧に、ちょうどこの名前があるか */
+static bool in_list(const char *name)
+{
+    bool found = false;
+    DIR *d = opendir(here);
+    for (struct dirent *e; d && !found && (e = readdir(d));) found = !strcmp(e->d_name, name);
+    if (d) closedir(d);
+    return found;
+}
+
 /* 名前を尋ねて、フォルダを作るか、選んだものの名前を変える */
 static void name_it(bool make)
 {
@@ -1516,7 +1534,8 @@ static void name_it(bool make)
         if (!why && (!join(from, sizeof from, here, old) || !join(to, sizeof to, here, f.s))) why = "名前が長すぎる";
         /* FAT では、大文字と小文字だけを変えると、自分が見つかる */
         Id a, b;
-        const bool self = !make && !strcasecmp(old, f.s) && identify(AT_FDCWD, from, &a) && identify(AT_FDCWD, to, &b) && same_id(&a, &b);
+        const bool self = !make && !strcasecmp(old, f.s) && identify(AT_FDCWD, from, &a) && identify(AT_FDCWD, to, &b) && same_id(&a, &b) &&
+                          !in_list(f.s);  /* どちらの名前もあれば、ハードリンク */
         if (!why && !still_here()) why = "フォルダがなくなったか、別のものに替わった";
         if (!why && !make && !still(from, &id)) why = "選んだものがなくなった";
         if (!why && !self && exists(to)) why = "同じ名前のものがある";
