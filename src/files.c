@@ -60,6 +60,40 @@ static const char *trouble;   /* 読めない理由 */
 
 static void redraw(void);
 
+/* ---- 拡張子ごとの設定。読んだものを覚えておく ---- */
+
+static struct { char name[TYPE_NAME]; bool there; Type t; } *known;
+static int nknown;
+static struct timespec types_stamp;
+
+static const Type *type_for(const Item *it)
+{
+    char name[TYPE_NAME];
+    const char *ext = type_of(it->name);
+    if (!ext || !type_name(name, ext)) return NULL;
+    for (int i = 0; i < nknown; i++)
+        if (!strcmp(known[i].name, name)) return known[i].there ? &known[i].t : NULL;
+    void *p = realloc(known, (nknown + 1) * sizeof *known);
+    if (!p) return NULL;
+    known = p;
+    strcpy(known[nknown].name, name);
+    known[nknown].there = type_load(name, &known[nknown].t);
+    nknown++;
+    return known[nknown - 1].there ? &known[nknown - 1].t : NULL;
+}
+
+/* アイコンメンテで変わっていれば、覚えたものを捨てて true */
+static bool types_changed(void)
+{
+    char dir[4096];
+    struct stat st = {0};
+    if (types_dir(dir, sizeof dir)) stat(dir, &st);
+    if (st.st_mtim.tv_sec == types_stamp.tv_sec && st.st_mtim.tv_nsec == types_stamp.tv_nsec) return false;
+    types_stamp = st.st_mtim;
+    nknown = 0;
+    return true;
+}
+
 /* ---- 絵。45×30 の範囲に描く ---- */
 
 static void box(Canvas *v, int x0, int y0, int x1, int y1, enum color face)
@@ -68,6 +102,17 @@ static void box(Canvas *v, int x0, int y0, int x1, int y1, enum color face)
     fill(v, x0 + 1, y0 + 1, x1 - 1, y1 - 1, D);
     fill(v, x0 + 1, y0 + 1, x1 - 2, y1 - 2, W);
     fill(v, x0 + 2, y0 + 2, x1 - 2, y1 - 2, face);
+}
+
+/* iconmnt.c でも使う */
+void draw_paper(Canvas *v, int x, int y)
+{
+    box(v, x + 12, y + 1, x + 33, y + 28, W);
+    for (int i = 0; i < 6; i++) {  /* 折った角 */
+        fill(v, x + 28 + i, y + 1 + i, x + 33, y + 1 + i, L);
+        dot(v, x + 28 + i, y + 1 + i, K);
+    }
+    for (int i = 0; i < 5; i++) fill(v, x + 16, y + 9 + 4 * i, x + (i == 4 ? 23 : 29), y + 9 + 4 * i, D);
 }
 
 /* 次の 2 つは desktop.c でも使う */
@@ -109,6 +154,12 @@ void draw_cleaner(Canvas *v, int x, int y)
 
 static void picture(Canvas *v, const Item *it, int x, int y)
 {
+    const Type *t = it->type == FILE_ || it->type == PROGRAM ? type_for(it) : NULL;
+    if (t && t->drawn) {
+        for (int j = 0; j < ICON_H; j++)
+            for (int i = 0; i < ICON_W; i++) dot(v, x + i, y + j, t->dot[j][i]);
+        return;
+    }
     switch (it->type) {
     case FOLDER:
         box(v, x + 6, y + 3, x + 20, y + 12, L);
@@ -116,11 +167,7 @@ static void picture(Canvas *v, const Item *it, int x, int y)
         fill(v, x + 9, y + 11, x + 35, y + 11, D);
         fill(v, x + 9, y + 12, x + 35, y + 12, W);
         break;
-    case FILE_:
-        box(v, x + 12, y + 1, x + 33, y + 28, W);
-        for (int i = 0; i < 6; i++) fill(v, x + 28 + i, y + 1, x + 33, y + 1 + i, i ? (i == 5 ? K : L) : K);
-        for (int i = 0; i < 5; i++) fill(v, x + 16, y + 9 + 4 * i, x + (i == 4 ? 23 : 29), y + 9 + 4 * i, D);
-        break;
+    case FILE_: draw_paper(v, x, y); break;
     case PROGRAM:
         box(v, x + 7, y + 3, x + 37, y + 26, L);
         fill(v, x + 9, y + 5, x + 35, y + 8, D);
@@ -510,6 +557,33 @@ static void open_own(const char *app, const char *arg)
     app_run((const char *const[]){self ? self : "/proc/self/exe", "-scale", num, "-app", app, arg, NULL});
 }
 
+/* cmd の最初の語のコマンドがあるか。変数などを使ったものは調べず、あるものとする */
+static bool found(const char *cmd)
+{
+    char word[TYPE_COMMAND];
+    cmd += strspn(cmd, " \t");
+    const char quote[] = {*cmd == '"' || *cmd == '\'' ? *cmd : 0, 0};
+    if (*quote) {  /* 語の全体を囲んだもの */
+        const size_t n = strcspn(++cmd, quote);
+        if (!cmd[n] || !strchr(" \t", cmd[n + 1])) return true;
+        snprintf(word, sizeof word, "%.*s", (int)n, cmd);
+    } else snprintf(word, sizeof word, "%.*s", (int)strcspn(cmd, " \t"), cmd);
+    if (!*word || word[strcspn(word, *quote == '\'' ? "" : *quote ? "\\$`" : "\"'\\$`;&|<>(){}*?[]~=#!")]) return true;
+    /* 組み込みのコマンドもあるので、シェルに聞く */
+    const pid_t p = fork();
+    if (p < 0) return true;
+    if (!p) {
+        const int null = open("/dev/null", O_RDWR);
+        dup2(null, 0), dup2(null, 1), dup2(null, 2);
+        execl("/bin/sh", "sh", "-c", "command -v \"$1\"", "sh", word, (char *)NULL);
+        _exit(0);
+    }
+    int st;
+    while (waitpid(p, &st, 0) < 0)
+        if (errno != EINTR) return true;
+    return !WIFEXITED(st) || !WEXITSTATUS(st);
+}
+
 static void open_item(int i)
 {
     const Item *it = &item[i];
@@ -525,6 +599,12 @@ static void open_item(int i)
     char p[8192];
     if (!join(p, sizeof p, here, it->name)) return;
     if (it->type == FOLDER) open_own("files", p);
+    else if (type_for(it) && *type_for(it)->command) {
+        char cmd[TYPE_COMMAND + 8];
+        snprintf(cmd, sizeof cmd, "%s \"$1\"", type_for(it)->command);
+        if (found(cmd)) app_run((const char *const[]){"/bin/sh", "-c", cmd, "sh", p, NULL});
+        else tell("ファイル窓", "コマンド「%s」が見つからない。アイコンメンテで直せる", type_for(it)->command);
+    }
     else if (!app_run((const char *const[]){"xdg-open", p, NULL}))
         tell("ファイル窓", "%s がないので、開けない", "xdg-open");
 }
@@ -1667,6 +1747,7 @@ static int run(const char *name, const char *caption)
 {
     win = app_window(name, caption, cw, ch, APP_NORMAL);
     app_resizable(win, 260, 150);
+    types_changed();
     load();
     XMapWindow(dpy, win);
     Time pressed = 0;
@@ -1684,6 +1765,7 @@ static int run(const char *name, const char *caption)
             next = now_ms() + (job ? 200 : 1000);
             reap();
             if (leaving && !job) break;
+            if (types_changed()) redraw();
             if (!job && changed()) {
                 load();
                 redraw();

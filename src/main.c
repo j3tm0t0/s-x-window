@@ -664,13 +664,6 @@ int main(int argc, char **argv)
     if (want_scale < 1 || want_scale > 8) want_scale = conf.scale;
     fit_scale = !want_scale;
     scale = want_scale ? want_scale : auto_scale();
-    if (app) {
-        read_monitors();  /* メニューの位置を決めるため */
-        int r = app_main(app, app_arg);
-        if (r < 0) fprintf(stderr, "s-x-window: %s という付属アプリはない\n", app);
-        return r < 0 ? 2 : r;
-    }
-    fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC);
     char self[4096];
     ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
     if (len > 0) {
@@ -679,6 +672,13 @@ int main(int argc, char **argv)
         if (gone && !gone[10]) *gone = 0;
     } else snprintf(self, sizeof self, "%s", argv[0]);
     setenv("SXW_SELF", self, 1);
+    if (app) {
+        read_monitors();  /* メニューの位置を決めるため */
+        int r = app_main(app, app_arg);
+        if (r < 0) fprintf(stderr, "s-x-window: %s という付属アプリはない\n", app);
+        return r < 0 ? 2 : r;
+    }
+    fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC);
     char num[16];
     snprintf(num, sizeof num, "%d", scale);
     setenv("SXW_SCALE", num, 1);  /* 付属アプリが使う */

@@ -170,17 +170,13 @@ static void add_own(Menu *m, const char *label, const char *name)
 
 static void add_default_apps(void)
 {
-    add_app("文書編集", CMDS("gnome-text-editor --standalone", "mousepad", "gedit", "featherpad", "kate", "xedit"));
-    /* ptyxis は、外側のデスクトップで動いていると、そちらにウィンドウを開いてしまう */
-    char *term = realpath("/usr/bin/x-terminal-emulator", NULL);
-    bool ptyxis = term && strstr(term, "/ptyxis");
-    free(term);
-    add_app("コンソール", CMDS(ptyxis ? "ptyxis --standalone" : "x-terminal-emulator", "ptyxis --standalone", "gnome-terminal", "xterm"));
+    add_own(&menu_machine, "文書編集", "edit");
+    add_own(&menu_machine, "コンソール", "console");
     add_own(&menu_machine, "文字選択", "chars");
     add_own(&menu_machine, "電卓", "calc");
     add_own(&menu_machine, "時計", "clock");
-    add_app("コントロールパネル",
-            CMDS("XDG_CURRENT_DESKTOP=GNOME gnome-control-center", "xfce4-settings-manager", "lxqt-config"));
+    add_own(&menu_machine, "コントロールパネル", "panel");
+    add_own(&menu_machine, "アイコンメンテ", "iconmnt");
     add_app("ブラウザ", CMDS("x-www-browser", "firefox", "chromium", "google-chrome"));  /* SX-Window にはない */
 }
 

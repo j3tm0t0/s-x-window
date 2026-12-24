@@ -319,7 +319,7 @@ void field_insert(Field *f, const char *s)
 /* キーを受け取る。使ったら true */
 bool field_key(Field *f, Window w, const XEvent *e)
 {
-    char s[128];
+    char s[4096];
     KeySym k;
     int n = app_key(e, s, sizeof s, &k);
     if (e->xkey.state & ControlMask) {

@@ -50,7 +50,7 @@ build/s-x-window            # X のセッションの中で起動する
 | `-config ファイル` | 設定ファイル。省くと `~/.config/s-x-window/config` を読む |
 | `-replace` | 動いているウィンドウマネージャと入れ替わる |
 | `-display 名前` | 接続する X サーバー |
-| `-app 名前` | ウィンドウマネージャではなく、付属アプリとして動く。名前は `calc` (電卓)、`chars` (文字選択)、`clipboard` (クリップボード)、`clock` (時計)、`drives` (ドライブトレイ)、`files` (ファイル窓。後ろに、開くフォルダを書ける)、`meminfo` (メモリ情報)、`screenstate` (画面状態の記憶)、`startscreen` (スタート画面設定)、`trash` (ごみ箱)、`about` (シェル情報) |
+| `-app 名前` | ウィンドウマネージャではなく、付属アプリとして動く。名前は `calc` (電卓)、`chars` (文字選択)、`clipboard` (クリップボード)、`clock` (時計)、`console` (コンソール。後ろに、実行するコマンドを書ける)、`drives` (ドライブトレイ)、`edit` (文書編集。後ろに、開くファイルを書ける)、`files` (ファイル窓。後ろに、開くフォルダを書ける)、`iconmnt` (アイコンメンテ)、`meminfo` (メモリ情報)、`panel` (コントロールパネル)、`screenstate` (画面状態の記憶)、`startscreen` (スタート画面設定)、`trash` (ごみ箱)、`about` (シェル情報) |
 
 ## 設定ファイル
 
