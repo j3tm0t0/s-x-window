@@ -137,6 +137,19 @@ static int ratio(int n, int num, int den)
     return n < 0 ? -r : r;
 }
 
+/* ポインターが (x, y) にあるときの、破線の位置。タイトルバーが画面の外に出て、つかめなくならないようにする */
+static void title_place(int *x, int *y)
+{
+    const int keep = 16 * scale;
+    *x += d.from.x - d.rx;
+    *y += d.from.y - d.ry;
+    if (*x > screen_w - keep) *x = screen_w - keep;
+    if (*x < keep - d.r.w) *x = keep - d.r.w;
+    if (*y > screen_h - keep) *y = screen_h - keep;
+    if (*y < 0) *y = 0;
+    client_reachable(d.r.w, x, y);  /* 離したときと同じ位置に出す */
+}
+
 bool drag_key(KeySym k, unsigned int state)
 {
     if (!d.c || !d.keys) return false;
@@ -162,9 +175,14 @@ bool drag_key(KeySym k, unsigned int state)
     drag_motion(d.kx, d.ky);
     if (d.part == PART_TITLE && d.r.x == old.x && d.r.y == old.y) {
         /* 上下に並んだモニターの境目では、タイトルバーが見えるところまで一度に移る。その先がなければ動かない */
-        const int gap = 16 * scale, sx = (d.kx > kx) - (d.kx < kx), sy = (d.ky > ky) - (d.ky < ky);
-        drag_motion(kx + sx * gap, ky + sy * gap);
-        if ((d.r.x - old.x) * sx <= 0 && (d.r.y - old.y) * sy <= 0) drag_motion(kx, ky);
+        const int sx = (d.kx > kx) - (d.kx < kx), sy = (d.ky > ky) - (d.ky < ky);
+        for (int gap = 16 * scale; gap <= screen_w + screen_h; gap += 16 * scale) {  /* モニターの間が空いていることもある */
+            int x = kx + sx * gap, y = ky + sy * gap;
+            title_place(&x, &y);
+            if ((x - old.x) * sx <= 0 && (y - old.y) * sy <= 0) continue;
+            drag_motion(kx + sx * gap, ky + sy * gap);
+            break;
+        }
     }
     if (d.part == PART_TITLE) {  /* 画面の端で止まった分を数えると、逆の向きに同じ回数だけ押すまで動かなくなる */
         d.kx = d.r.x - d.from.x;
@@ -249,16 +267,9 @@ void drag_motion(int rx, int ry)
         bool reshape = d.r.w != e.l + c->w + e.r || d.r.h != e.t + c->h + e.b;
         d.r.w = e.l + c->w + e.r;
         d.r.h = e.t + c->h + e.b;
-        int x = d.from.x + rx - d.rx, y = d.from.y + ry - d.ry;
-        /* タイトルバーが画面の外に出て、つかめなくならないようにする */
-        int sw = screen_w, sh = screen_h, keep = 16 * scale;
-        if (x > sw - keep) x = sw - keep;
-        if (x < keep - d.r.w) x = keep - d.r.w;
-        if (y > sh - keep) y = sh - keep;
-        if (y < 0) y = 0;
-        client_reachable(d.r.w, &x, &y);  /* 離したときと同じ位置に出す */
-        d.r.x = x;
-        d.r.y = y;
+        title_place(&rx, &ry);
+        d.r.x = rx;
+        d.r.y = ry;
         show_outline(reshape);
     } else {
         int w = d.from.w + d.sx * (rx - d.rx), h = d.from.h + d.sy * (ry - d.ry);

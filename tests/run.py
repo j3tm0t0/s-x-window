@@ -6603,6 +6603,19 @@ def move_across_stacked(t):
     t.key("Down")
     t.key("Return")
     eq(t.frame(win)[:2], (300, 8))
+    for name, y, h in (("T", 0, 200), ("B", 260, 252)):     # 間が空いていても越える
+        subprocess.run(["xrandr", "--delmonitor", name], env=t.env(), check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["xrandr", "--setmonitor", name, f"768/200x{h}/65+0+{y}", "screen" if name == "T" else "none"],
+                       env=t.env(), check=True, stdout=subprocess.DEVNULL)
+    t.settle(0.5)
+    win.configure(y=184)
+    t.settle()
+    eq(t.frame(win)[1], 184)
+    for key, want in (("Down", 260), ("Up", 184)):
+        t.key("Alt_L", "F7")
+        t.key(key)
+        t.key("Return")
+        eq((key, t.frame(win)[:2]), (key, (300, want)))
 
 
 @test()
