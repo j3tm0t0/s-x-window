@@ -561,7 +561,13 @@ static bool after(const char **p, const char *word)
     return true;
 }
 
-/* own_command が書いたものか。付属アプリは、引数のファイルを実行しない */
+/* 付属アプリのうち、引数を実行するのはコンソールだけ */
+static bool safe_own(const char *cwd, const char *name, const char *what)
+{
+    return strcmp(name, "console") || (safe_to_run(cwd, ".") && safe_argument(cwd, what));
+}
+
+/* own_command が書いたもので、いま実行してよいか */
 static bool own_form(const char *p, char *out)
 {
     const char *const cwd = out;
@@ -571,7 +577,9 @@ static bool own_form(const char *p, char *out)
     int n = 0;
     for (; *p; n++)
         if (!after(&p, " ") || !unquote(&p, &out)) return false;
-    return n >= 2 && (!strcmp(app, "-app") || !strcmp(app, "--app"));
+    if (n < 2 || (strcmp(app, "-app") && strcmp(app, "--app"))) return false;
+    const char *name = app + strlen(app) + 1;
+    return n < 3 || safe_own(app == cwd ? "/" : cwd, name, name + strlen(name) + 1);
 }
 
 /* 登録したコマンドを、いま実行してよいか。command_of と own_command が書くとおりのもので、登録した後でほかの利用者が
@@ -689,8 +697,8 @@ static bool own_command(FILE *out, long pid)
     if (a >= arg + n) return false;
     char *name = a + strlen(a) + 1;
     const char *what = name < arg + n ? name + strlen(name) + 1 : arg + n;
-    if (what < arg + n && *what != '/') {  /* ファイル名などが続く。相対パスのことがある */
-        if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n')) return false;
+    if (what < arg + n && (*what != '/' || !strcmp(name, "console"))) {  /* ファイル名などが続く。相対パスのことがある */
+        if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n') || !safe_own(cwd, name, what)) return false;
         fputs("cd ", out);
         quote(out, cwd);
         fputs(" 2>/dev/null && ", out);

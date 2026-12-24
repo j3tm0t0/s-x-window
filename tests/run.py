@@ -5337,6 +5337,47 @@ def session_own_apps(t):
 
 
 @test()
+def session_console_command(t):
+    """コンソールに書いたコマンドは、ほかの利用者が書き換えられるなら登録せず、後でそうなれば実行しない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        good, bad = (shell_file(f"{tmp}/{n}.sh", f"echo >> {tmp}/{n}; sleep 100") for n in ("good", "bad"))
+        os.chmod(bad, 0o666)
+        state_home(t, tmp)
+
+        def close():
+            for w in t.root.query_tree().children:
+                if w.get_wm_class() and w.get_wm_class()[1] == "S-x-window":
+                    w.kill_client()
+            t.settle(0.5)
+
+        def ran(n):
+            with open(f"{tmp}/{n}") as f:
+                return len(f.read())
+        for path in (good, bad):
+            t.run(t.wm_path, "-scale", "1", "-app", "console", "sh " + path)
+        wait(lambda: len(client_list(t)) == 2 and os.path.exists(tmp + "/good") and os.path.exists(tmp + "/bad"), "開かない")
+        t.settle(0.5)
+        stop_wm(t)
+        eq(["good.sh" in r[3] for r in saved_screen(tmp)], [True])
+        close()
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 1 and ran("good") == 2, "開き直さない")
+        t.settle(0.5)
+        stop_wm(t)
+        close()
+        os.chmod(good, 0o666)
+        t.start_wm()
+        t.settle(1)
+        eq((len(client_list(t)), ran("good"), ran("bad")), (0, 2, 1))
+        t.log.seek(0)
+        assert "飛ばす" in t.log.read()
+        t.log.truncate(0)
+
+
+@test()
 def session_forwarded(t):
     """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
     code = """import time
