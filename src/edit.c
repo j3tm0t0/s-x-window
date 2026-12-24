@@ -495,7 +495,7 @@ static bool follow(char *out, size_t n, const char *name)
 
 /* 新しい文書を name に作る。途中で異常終了しても書きかけのものが残らないように、書き終えてから名前を付ける。読める人は、
    umask かフォルダの既定の ACL で決まる。名前のないファイルを作れない場所なら、*able を false にする */
-static bool create(const char *name, const char *data, size_t n, bool *able)
+static bool create(const char *name, const char *data, size_t n, bool *able, struct stat *made)
 {
     char dir[sizeof path], self[64];
     const char *slash = strrchr(name, '/');
@@ -509,10 +509,10 @@ static bool create(const char *name, const char *data, size_t n, bool *able)
         return false;
     }
     snprintf(self, sizeof self, "/proc/self/fd/%d", fd);
-    bool ok = put(fd, data, n);
+    bool ok = put(fd, data, n) && !fstat(fd, made);
     if (ok && linkat(AT_FDCWD, self, at, slash ? slash + 1 : name, AT_SYMLINK_FOLLOW)) {
         ok = false;
-        *able = errno == EEXIST;  /* ハードリンクを作れない場所では、名前を付けられない */
+        *able = errno != EPERM && errno != EOPNOTSUPP && errno != EXDEV && errno != EMLINK;  /* ハードリンクを作れない場所 */
     }
     const int e = errno;
     close(fd);
@@ -555,7 +555,7 @@ static const char *write_to(const char *name, const struct stat *was)
     char *real = realpath(name, NULL);  /* リンクは、指している先を書き換える */
     const char *to = real ? real : name;
     char tmp[4200];
-    struct stat st;
+    struct stat st, mine = {0};  /* mine は、書いたファイル */
     bool had = !stat(to, &st), ok = false;
     if (had && !S_ISREG(st.st_mode)) {  /* 名前つきパイプやデバイスを、ファイルに置き換えない */
         free(real);
@@ -582,6 +582,7 @@ static const char *write_to(const char *name, const struct stat *was)
         if (ok && (fstat(fd, &made_as) || (made_as.st_gid != st.st_gid && fchown(fd, -1, st.st_gid)))) ok = false;
         if (ok && !copy_acl(to, fd)) ok = false, errno = EPERM;  /* 直接書けば、元のまま残る */
         if (ok && fchmod(fd, st.st_mode & 07777)) ok = false;
+        if (ok) mine = made_as;
         int e = errno;
         if (close(fd)) ok = false;
         struct stat last;
@@ -603,7 +604,7 @@ static const char *write_to(const char *name, const struct stat *was)
         struct stat last;
         const bool where = had || follow(end, sizeof end, to);
         bool done = false;
-        if (!had && where) ok = create(end, data, n, &done);
+        if (!had && where) ok = create(end, data, n, &done, &mine);
         fd = done || !where ? -1
              : had ? open(to, O_WRONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
              : open(end, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
@@ -615,7 +616,7 @@ static const char *write_to(const char *name, const struct stat *was)
             free(coded);
             return late;
         }
-        if (!done) ok = fd >= 0 && put(fd, data, n) && !ftruncate(fd, n);
+        if (!done) ok = fd >= 0 && put(fd, data, n) && !ftruncate(fd, n) && !fstat(fd, &mine);
         int e = errno;
         if (fd >= 0 && close(fd)) ok = false;
         else errno = e;
@@ -626,7 +627,8 @@ static const char *write_to(const char *name, const struct stat *was)
         }
     }
     if (!ok) snprintf(why, sizeof why, "保存できない: %s", strerror(errno));
-    if (ok && !stat(to, &st)) stamp = st;
+    /* 保存している間に、同じ場所が別のファイルになっていれば、次に保存するときに尋ねる */
+    if (ok) stamp = !stat(to, &st) && st.st_dev == mine.st_dev && st.st_ino == mine.st_ino ? st : (struct stat){0};
     free(real);
     free(made);
     free(coded);
