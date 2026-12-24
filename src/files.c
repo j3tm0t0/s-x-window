@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -604,6 +605,15 @@ static int rename_new(const char *from, const char *to)
     return errno = why ? why : EEXIST, -1;
 }
 
+/* a と b が同じマウントにあるか。同じファイルシステムの別の場所をつないだもの (bind マウント) も、別のものとして扱う */
+static bool same_mount(const char *a, const char *b)
+{
+    struct statx x, y;
+    return !statx(AT_FDCWD, a, 0, STATX_MNT_ID, &x) && !statx(AT_FDCWD, b, 0, STATX_MNT_ID, &y) &&
+           (x.stx_mask & y.stx_mask & STATX_MNT_ID ? x.stx_mnt_id == y.stx_mnt_id
+                                                   : x.stx_dev_major == y.stx_dev_major && x.stx_dev_minor == y.stx_dev_minor);
+}
+
 /* path か、その下に、マウントしたものがあるか。rm の --one-file-system は、同じファイルシステムの別の場所をマウント
    したもの (mount --bind) には入ってしまう */
 static bool mounted_below(const char *path)
@@ -679,7 +689,7 @@ static int visit(const char *path, const struct stat *st, int type, struct FTW *
 }
 
 /* 最後に list_all で調べたものの一覧。上のフォルダから順に並ぶ */
-static struct { char *path; bool dir; } *listed;
+static struct { char *path; struct stat st; } *listed;
 static int nlisted;
 
 static int visit_list(const char *path, const struct stat *st, int type, struct FTW *at)
@@ -688,7 +698,7 @@ static int visit_list(const char *path, const struct stat *st, int type, struct 
     void *p = nlisted % 256 ? listed : realloc(listed, (nlisted + 256) * sizeof *listed);
     if (!p) return 1;
     listed = p;
-    listed[nlisted].dir = S_ISDIR(st->st_mode);
+    listed[nlisted].st = *st;
     return !(listed[nlisted].path = strdup(path)) || !++nlisted;
 }
 
@@ -699,12 +709,20 @@ static bool list_all(const char *path)
     return !nftw(path, visit_list, 32, FTW_PHYS | FTW_MOUNT);
 }
 
-/* 一覧にあるものだけを消す。その後でできたものは消さないので、そのフォルダも残る */
+/* 一覧にあるものだけを消す。その後でできたものは消さないので、そのフォルダも残る。替えられたものも消さないように、
+   1 つずつ、消す直前に見直す。ハードリンクの片方を消すと、もう片方の ctime も変わるので、ctime は比べない */
 static bool remove_listed(void)
 {
     bool ok = true;
-    for (int i = nlisted - 1; i >= 0; i--)
-        if (unlinkat(AT_FDCWD, listed[i].path, listed[i].dir ? AT_REMOVEDIR : 0)) ok = false;
+    for (int i = nlisted - 1; i >= 0; i--) {
+        const struct stat *was = &listed[i].st;
+        const bool dir = S_ISDIR(was->st_mode);
+        struct stat st;
+        if (lstat(listed[i].path, &st) || st.st_dev != was->st_dev || st.st_ino != was->st_ino ||
+            (!dir && (st.st_size != was->st_size || memcmp(&st.st_mtim, &was->st_mtim, sizeof st.st_mtim))) ||
+            unlinkat(AT_FDCWD, listed[i].path, dir ? AT_REMOVEDIR : 0))
+            ok = false;
+    }
     return ok;
 }
 
@@ -728,12 +746,15 @@ static bool unchanged(const char *path, const Look *was)
 static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
 {
     struct stat near, far;
+    char inner[8192];
     snprintf(dir, n, "%s", path);
     *strrchr(dir, '/') = 0;
+    snprintf(inner, sizeof inner, "%s", *dir ? dir : "/");
     const bool known = !stat(*dir ? dir : "/", &near);
     for (char *p; up > 1 && (p = strrchr(dir, '/')); up--) {  /* files だけが別のドライブにあれば、その中に作る */
         *p = 0;
-        if (known && !stat(*dir ? dir : "/", &far) && far.st_dev == near.st_dev) continue;
+        const char *at = *dir ? dir : "/";
+        if (known && !stat(at, &far) && far.st_dev == near.st_dev && same_mount(at, inner)) continue;
         *p = '/';
         break;
     }
@@ -745,7 +766,11 @@ static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
     return true;
 }
 
-/* path か、その下のファイルを、書き込むために開いている自分のプロセスがあるか */
+/* リースでは調べられなかったファイル */
+static struct { dev_t dev; ino_t ino; } *doubt;
+static int ndoubt;
+
+/* path か、その下のファイルを、書き込むために開いている自分のプロセスがあるか。別の名前 (ハードリンク) で開いていれば、番号で分かる */
 static bool written_by_mine(const char *path)
 {
     char real[PATH_MAX], at[PATH_MAX + 64], line[256];
@@ -760,9 +785,14 @@ static bool written_by_mine(const char *path)
         for (struct dirent *e; fds && !found && (e = readdir(fds));) {
             char link[PATH_MAX];
             const ssize_t l = readlinkat(dirfd(fds), e->d_name, link, sizeof link - 1);
-            if (l < (ssize_t)n) continue;
+            if (l <= 0 || *link != '/') continue;
             link[l] = 0;
-            if (strncmp(link, real, n) || (link[n] && link[n] != '/')) continue;
+            bool mine = !strncmp(link, real, n) && (!link[n] || link[n] == '/');
+            struct statx x;
+            if (!mine && !statx(dirfd(fds), e->d_name, AT_STATX_DONT_SYNC, STATX_INO, &x))
+                for (int i = 0; i < ndoubt && !mine; i++)
+                    mine = doubt[i].ino == x.stx_ino && doubt[i].dev == makedev(x.stx_dev_major, x.stx_dev_minor);
+            if (!mine) continue;
             snprintf(at, sizeof at, "/proc/%s/fdinfo/%s", p->d_name, e->d_name);
             FILE *f = fopen(at, "re");
             unsigned flags = 0;
@@ -775,8 +805,6 @@ static bool written_by_mine(const char *path)
     if (procs) closedir(procs);
     return found;
 }
-
-static bool unsure;  /* 読み取りのリースでは調べられないファイルがあった */
 
 /* 読み取りのリースは、どのプロセスも書き込むために開いていないファイルにだけ取れる。ほかの利用者のプロセスが
    開いていても分かる。取れるのは、自分のファイルだけ */
@@ -796,7 +824,11 @@ static int visit_lease(const char *path, const struct stat *st, int type, struct
     if (free) return 0;
     /* ネットワークの向こうにあるファイル (NFS、SMB) では、書き込まれていなくても取れない */
     if (usable && kind != 0x6969 && kind != 0x517b && kind != 0xff534d42 && kind != 0xfe534d42) return 1;
-    unsure = true;
+    void *p = ndoubt % 256 ? doubt : realloc(doubt, (ndoubt + 256) * sizeof *doubt);
+    if (!p) return 1;
+    doubt = p;
+    doubt[ndoubt].dev = st->st_dev;
+    doubt[ndoubt++].ino = st->st_ino;
     return 0;
 }
 
@@ -808,8 +840,8 @@ static bool being_written(const char *path)
     if (lstat(path, &st)) return true;
     if (S_ISLNK(st.st_mode)) return false;
     signal(SIGIO, SIG_IGN);  /* 取ってから放すまでの間に開かれると届く */
-    unsure = false;
-    return nftw(path, visit_lease, 32, FTW_PHYS | FTW_MOUNT) || (unsure && written_by_mine(path));
+    ndoubt = 0;
+    return nftw(path, visit_lease, 32, FTW_PHYS | FTW_MOUNT) || (ndoubt && written_by_mine(path));
 }
 
 /* 一緒に貼り付けるものの行き先になっているか */
@@ -931,10 +963,10 @@ static bool drive_there(const char *info)
         line[strcspn(line, "\n")] = 0;
         if (strncmp(line, DRIVE_KEY "/", sizeof DRIVE_KEY)) continue;
         char *at = line + sizeof DRIVE_KEY - 1;
-        struct stat a, b;
+        struct stat st;
         there = decode(at);
         snprintf(up, sizeof up, "%s/..", at);
-        if (at[1]) there = there && !stat(at, &a) && !stat(up, &b) && a.st_dev != b.st_dev;
+        if (at[1]) there = there && !stat(at, &st) && !same_mount(at, up);
     }
     if (f) fclose(f);
     return there;
@@ -996,7 +1028,7 @@ static void reap(void)
     job = 0;
     load();
     redraw();
-    if (WIFEXITED(st) && WEXITSTATUS(st) & 2)
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 3)  /* start の子だけが返す */
         tell("ファイル窓", "%sできないものがあった。元の場所に戻せず、同じ場所の「.sxw-」で始まるフォルダに残した", job_name);
     else if (st) tell("ファイル窓", "%sできないものがあった", job_name);
 }
@@ -1034,6 +1066,13 @@ static void copy(bool cut, Time t)
             fputc('\n', f);
         }
     fclose(f);
+    const size_t most = (XExtendedMaxRequestSize(dpy) ? XExtendedMaxRequestSize(dpy) : XMaxRequestSize(dpy)) * 4 - 64;
+    if (n > most || nids * sizeof *ids > most) {  /* X サーバーに 1 回で送れる大きさ */
+        free(s);
+        free(ids);
+        tell("ファイル窓", "選んだものが多すぎて%sできない", cut ? "切り取り" : "コピー");
+        return;
+    }
     app_copy(win, s, t);
     free(s);
     XChangeProperty(dpy, win, XInternAtom(dpy, IDS, False), XA_CARDINAL, 8, PropModeReplace, (unsigned char *)ids,
@@ -1106,16 +1145,17 @@ static void paste(Time t)
 static bool other_drive(const char *path, char at[PATH_MAX])
 {
     char dir[8192], files[4096];
-    struct stat st, up;
+    struct stat st;
     const char *name = strrchr(path, '/');
     if (!name || snprintf(dir, sizeof dir, "%.*s", name == path ? 1 : (int)(name - path), path) >= (int)sizeof dir ||
-        !realpath(dir, at) || stat(at, &st) || !trash_dir(files, sizeof files, "files", false) || stat(files, &up) || st.st_dev == up.st_dev)
+        !realpath(dir, at) || !trash_dir(files, sizeof files, "files", false) || stat(files, &st) || same_mount(at, files))
         return false;
+    strcpy(dir, at);
     while (at[1]) {
         char *p = strrchr(at, '/');
         const char c = p[1];
         p[p == at] = 0;
-        if (!stat(at, &up) && up.st_dev == st.st_dev) continue;
+        if (same_mount(at, dir)) continue;
         if (p == at) p[1] = c;
         else *p = '/';
         break;
