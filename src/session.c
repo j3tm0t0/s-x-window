@@ -520,6 +520,74 @@ static bool names_here(const char *cwd, const char *a)
     return false;
 }
 
+/* cwd で path を実行しても、ほかの利用者が用意したものを実行しないか。arg から end までは 1 つ目からの引数、body はスクリプト
+   (なければ arg)。プログラム、スクリプト、引数にあるファイル (xterm -e ./script など) を調べる */
+static bool safe_command(const char *cwd, const char *path, const char *arg, const char *end, bool runs_script, const char *body)
+{
+    /* 作業ディレクトリにあるものを、引数に書かずに読み込むアプリもある (python3 -m app など) */
+    if (!safe_to_run(cwd, ".") || !safe_to_run(cwd, path)) return false;
+    if (body != arg && found_at(cwd, body) && !safe_to_run(cwd, body)) return false;
+    bool script = false;
+    for (const char *a = arg + strlen(arg) + 1; a < end; a += strlen(a) + 1) {
+        if (!safe_argument(cwd, a) || ((runs_script || script) && !safe_module(cwd, a, strlen(a)))) return false;
+        script |= interpreter(a);
+    }
+    return true;
+}
+
+/* quote で書いたものを 1 つ読んで out に入れ、その後ろに進む。書き方が違えば false */
+static bool unquote(const char **p, char **out)
+{
+    const char *s = *p;
+    char *o = *out;
+    if (*s++ != '\'') return false;
+    for (;; s++) {
+        if (!*s) return false;
+        if (*s != '\'') *o++ = *s;
+        else if (!strncmp(s, "'\\''", 4)) *o++ = '\'', s += 3;
+        else break;
+    }
+    *o++ = 0;
+    *p = s + 1;
+    *out = o;
+    return true;
+}
+
+static bool after(const char **p, const char *word)
+{
+    const size_t n = strlen(word);
+    if (strncmp(*p, word, n)) return false;
+    *p += n;
+    return true;
+}
+
+/* 登録したコマンドを、いま実行してよいか。command_of と write_command が書くとおりのもので、登録した後でほかの利用者が
+   書き換えられるようになっていないこと。壊れた行の、ほかのシェルの文は実行しない */
+static bool may_run(const char *cmd)
+{
+    static const char name[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+    const char *p = cmd;
+    if (after(&p, "exec \"$SXW_SELF\" -app ")) return *p && !p[strspn(p, "abcdefghijklmnopqrstuvwxyz")];
+    if (after(&p, "exec snap run ") || after(&p, "exec flatpak run ")) return *p && *p != '-' && !p[strspn(p, name)];
+    if (!strcmp(cmd, "exec gnome-terminal")) return true;
+    char *words = malloc(strlen(cmd) + 1), *out = words, real[PATH_MAX];
+    bool ok = words && after(&p, "cd ") && unquote(&p, &out) && *words == '/' && after(&p, " 2>/dev/null && ");
+    if (ok) {
+        const char *const cwd = words, *const arg = out;
+        after(&p, "export " EACH "=$$ && ");
+        ok = after(&p, "exec");
+        do ok = ok && after(&p, " ") && unquote(&p, &out);
+        while (ok && *p);
+        if (ok && *arg == '/') {
+            const bool runs_script = interpreter(arg) || (realpath(arg, real) && interpreter(real));
+            const char *body = runs_script ? script_in(arg, out, cwd) : arg;
+            ok = body && safe_command(cwd, arg, arg, out, runs_script, body);
+        } else ok = false;
+    }
+    free(words);
+    return ok;
+}
+
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
 static bool command_of(FILE *out, long pid, bool *each)
 {
@@ -544,8 +612,6 @@ static bool command_of(FILE *out, long pid, bool *each)
     if (!link_of(pid, "cwd", cwd, sizeof cwd) || strchr(cwd, '\n') || stat(link, &own) || stat(cwd, &st) ||
         st.st_dev != own.st_dev || st.st_ino != own.st_ino)  /* 消えたものは「名前 (deleted)」になる */
         return false;
-    /* 作業ディレクトリにあるものを、引数に書かずに読み込むアプリもある (python3 -m app など) */
-    if (!safe_to_run(cwd, ".")) return false;
     char path[4096];
     if (!program(pid, arg, cwd, path, sizeof path) || strchr(path, '\n')) return false;
     char *second = arg + strlen(arg) + 1, exe[4096];
@@ -562,14 +628,7 @@ static bool command_of(FILE *out, long pid, bool *each)
         here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v) || attached(cwd, a, NULL) || names_here(cwd, v));
     }
     if (here && !never_moved(pid, &own)) return false;
-    /* プログラム、スクリプト、引数にあるファイル (xterm -e ./script など) */
-    if (!safe_to_run(cwd, path)) return false;
-    if (body != arg && found_at(cwd, body) && !safe_to_run(cwd, body)) return false;
-    bool script = false;
-    for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
-        if (!safe_argument(cwd, a) || ((runs_script || script) && !safe_module(cwd, a, strlen(a)))) return false;
-        script |= interpreter(a);
-    }
+    if (!safe_command(cwd, path, arg, arg + n, runs_script, body)) return false;
     const char *subj = body, *slash = strrchr(subj, '/');
     if (slash) subj = slash + 1;
     if (strlen(subj) < sizeof subject) strcpy(subject, subj);  /* 長いものは、ファイルの名前ではなくプログラムの文 */
@@ -1330,6 +1389,10 @@ void session_restore(void)
         if (!c->unmanaged_type && !c->dialog && !c->transient_for) take(c->win, &unused);
     for (int i = 0; i < nwaiting; i++) {
         if (!*waiting[i].cmd || waiting[i].owner) continue;
+        if (!may_run(waiting[i].cmd)) {
+            fprintf(stderr, "s-x-window: 登録した画面のうち、安全に実行できると確かめられないコマンドを飛ばす: %s\n", waiting[i].cmd);
+            continue;
+        }
         /* 起動した後でセッションを分けるアプリもあるので、環境変数でも見分ける */
         char *cmd = NULL;
         if (asprintf(&cmd, "export " OPENED "=$$; %s", waiting[i].cmd) < 0) continue;
