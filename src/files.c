@@ -955,12 +955,13 @@ static bool fresh(char *out, size_t n, const char *dir, const char *name)
 static bool stranded;  /* 元の場所に戻せず、隠したフォルダに残したものがある */
 
 /* was を調べたときから中身が変わっていなければ、消す。先に unchanged で確かめておく。調べている間に保存されたものを消さないように、先に隠して、
-   ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す */
-static bool dispose(const char *path, int up, const Look *was, const char *from, const char *to)
+   ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す。
+   ごみ箱のものなら、info はその記録 */
+static bool dispose(const char *path, const char *info, const Look *was, const char *from, const char *to)
 {
     char dir[8192], in[8192], back[8192], folder[8192];
     Look now, copy;
-    if (mounted_below(path) || !hide_place(path, up, dir, in, sizeof dir)) return false;
+    if (mounted_below(path) || !hide_place(path, info ? 2 : 1, dir, in, sizeof dir)) return false;
     bool ok = !rename_new(path, in);
     if (ok) {
         /* 元のものを調べてから消すまでを短くするために、写したものを先に調べる */
@@ -974,7 +975,21 @@ static bool dispose(const char *path, int up, const Look *was, const char *from,
         struct stat st;
         if (!ok && !lstat(in, &st) && rename_new(in, path)) {
             stranded = true;
-            for (int i = 0; i < 3 && stranded && fresh(back, sizeof back, folder, name + 1); i++) stranded = rename_new(in, back);
+            char base[256], note[8192];
+            snprintf(base, sizeof base, "%s", name + 1);
+            if (info && strlen(base) > 235) {  /* 記録の名前 (後ろに .trashinfo が付く) も、長さの上限に収める */
+                int l = 235;
+                while (l > 0 && ((unsigned char)base[l] & 0xc0) == 0x80) l--;
+                base[l] = 0;
+            }
+            for (int i = 0; i < 3 && stranded && fresh(back, sizeof back, folder, base); i++) {
+                /* 記録の名前もそろえる。元のままだと、後からできたほうの記録になってしまう */
+                if (info && (snprintf(note, sizeof note, "%.*s%s.trashinfo", (int)(strrchr(info, '/') + 1 - info), info,
+                                      strrchr(back, '/') + 1) >= (int)sizeof note || rename_new(info, note)))
+                    break;
+                stranded = rename_new(in, back);
+                if (info && stranded && rename_new(note, info)) break;
+            }
         }
     }
     rmdir(dir);  /* 戻せなかったときは、中に残っている */
@@ -990,7 +1005,7 @@ static bool move(const Move *m)
     if (!rename_new(m->from, m->to)) return true;
     if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before) || before.locked) return false;
     if (!hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage)) return false;  /* ごみ箱との間では、files ではなく Trash の中 */
-    const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, m->info ? 2 : 1, &before, in, m->to);
+    const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, m->info, &before, in, m->to);
     perform('r', stage, NULL);
     return ok;
 }
@@ -1083,7 +1098,7 @@ static void start(const char *op, const char *name)
                 continue;
             }
             const bool ok = *op == 'm' ? move(&todo[i])
-                            : *op == 'r' ? dispose(todo[i].from, 2, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
+                            : *op == 'r' ? dispose(todo[i].from, todo[i].info, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
                             : perform('c', todo[i].from, todo[i].to);
             if (ok && todo[i].info) drop_record(todo[i].info, &todo[i].record);
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) drop_record(todo[i].undo, &todo[i].record);
@@ -1194,6 +1209,10 @@ static void paste(Time t)
         while (n > 1 && from[n - 1] == '/') from[--n] = 0;
         char *name = strrchr(from, '/');
         if (!name || !name[1]) continue;
+        if (name[1] == '.') {  /* ファイル窓に出ないので、なくなったように見える */
+            bad = true;
+            continue;
+        }
         char parent[8192];
         snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
         if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
