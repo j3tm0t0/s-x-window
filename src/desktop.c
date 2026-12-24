@@ -307,6 +307,8 @@ void desktop_press(const XButtonEvent *e)
         if (e->button == Button3) menu_open(&menu_desktop, e->x_root, e->y_root);
         return;
     }
+    /* ほかのボタンを押したまま外に出て押すと、外の座標で届く */
+    if (e->x < 0 || e->y < 0 || e->x >= CELL_W * scale) return;
     for (int i = 0; i < SHORTCUTS; i++)
         if (e->window == shortcut[i]) {
             shortcut_press(i, e);
@@ -345,8 +347,10 @@ int desktop_launcher_right(Rect m)
 void desktop_window_menu(Client *c, int rx, int ry, bool keys)
 {
     menu_clear(&menu_window);
-    if (!c->fixed)
+    if (!c->fixed) {
         menu_add(&menu_window, c->maximized ? "元の大きさに戻す" : "画面全体に広げる", ACT_MAXIMIZE, NULL);
+        if (menu_window.n) menu_window.item[menu_window.n - 1].win = !c->maximized;  /* 開いている間に変わっても、表示のとおりにする */
+    }
     menu_add(&menu_window, "閉じる", ACT_CLOSE, NULL);
     if (keys) menu_open_keys(&menu_window, true, 0);
     else menu_open(&menu_window, rx, ry);

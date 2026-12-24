@@ -170,9 +170,7 @@ void ewmh_state(Client *c)
         if (old) XFree(old);
         return;
     }
-    for (unsigned long i = 0; i < n; i++)
-        if (!ours(old[i])) v[k++] = old[i];
-    if (old) XFree(old);
+    /* 再起動で読み直すときに、読む量の上限で切られないように、先に書く */
     if (c->modal) v[k++] = _NET_WM_STATE_MODAL;
     if (c->fullscreen) v[k++] = _NET_WM_STATE_FULLSCREEN;
     if (c->maximized) {
@@ -181,6 +179,9 @@ void ewmh_state(Client *c)
     }
     c->shown_active = c == active;
     if (c->shown_active) v[k++] = _NET_WM_STATE_FOCUSED;
+    for (unsigned long i = 0; i < n; i++)
+        if (!ours(old[i])) v[k++] = old[i];
+    if (old) XFree(old);
     XChangeProperty(dpy, c->win, _NET_WM_STATE, XA_ATOM, 32, PropModeReplace, (unsigned char *)v, k);
     free(v);
 }

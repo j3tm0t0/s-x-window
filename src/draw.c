@@ -93,11 +93,14 @@ static uint32_t next_char(const char **s)
 
 static int by_code(const void *a, const void *b)
 {
-    return ((const struct glyph *)a)->code - ((const struct glyph *)b)->code;
+    int d = ((const struct glyph *)a)->code - ((const struct glyph *)b)->code;
+    return d ? d : memcmp(a, b, sizeof(struct glyph));
 }
 
 static struct glyph *extra;  /* 設定ファイルで指定したフォント。内蔵のものより先に探す */
-static int nextra;
+static int nextra, room;
+
+static const struct glyph *search(const struct glyph *t, size_t n, uint32_t u);
 
 static uint16_t to_unicode(iconv_t cd, unsigned int code)
 {
@@ -153,10 +156,11 @@ const char *font_load(const char *path)
             if (w < 1) w = bw;
             g.w = w < 0 ? 0 : w > 16 ? 16 : w;
             if (g.code < 0x20) continue;
-            if (nextra % 256 == 0) {
-                struct glyph *p = realloc(extra, (nextra + 256) * sizeof *p);
+            if (nextra == room) {
+                struct glyph *p = realloc(extra, (room + 256) * sizeof *p);
                 if (!p) break;
                 extra = p;
+                room += 256;
             }
             extra[nextra++] = g;
             added++;
@@ -165,7 +169,15 @@ const char *font_load(const char *path)
     fclose(f);
     if (cd != (iconv_t)-1) iconv_close(cd);
     if (why) nextra -= added;  /* 読めないフォントは、途中までの文字も使わない */
-    if (nextra) qsort(extra, nextra, sizeof *extra, by_code);
+    else {  /* 先に読んだフォントを優先する。同じフォントの中で重なっているものは、1 つだけ残す */
+        const int old = nextra - added;
+        int n = old;
+        if (added) qsort(extra + old, added, sizeof *extra, by_code);
+        for (int i = old; i < nextra; i++)
+            if (!search(extra, old, extra[i].code) && (n == old || extra[n - 1].code != extra[i].code)) extra[n++] = extra[i];
+        nextra = n;
+        if (nextra) qsort(extra, nextra, sizeof *extra, by_code);
+    }
     return why ? why : added ? NULL : "文字が入っていない";
 }
 

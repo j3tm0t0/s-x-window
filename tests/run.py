@@ -1544,12 +1544,15 @@ def embedded_while_exiting(t):
     home.map()
     t.settle()
     os.kill(t.wm.pid, signal.SIGSTOP)
-    a.reparent(home, 0, 0)
+    a.configure(x=30, y=40, width=150, height=90)       # 移す前の要求を、移した先で当てはめない
+    a.reparent(home, 5, 6)
     t.d.sync()
     t.wm.terminate()
     os.kill(t.wm.pid, signal.SIGCONT)
     t.wm.wait()
     eq(a.query_tree().parent.id, home.id)
+    g = a.get_geometry()
+    eq((g.x, g.y, g.width, g.height), (5, 6, 200, 100))
 
 
 @test()
@@ -1620,6 +1623,24 @@ def moved_maximized_stays(t):
 
 
 @test()
+def moved_maximized_after_fullscreen(t):
+    """最大化して動かしたウィンドウは、全画面表示の間にモニターが小さくなっていれば、解除したときに縮める"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    x, y, w, h = t.frame(win)
+    t.move(x + w - 10, y + h - 10)
+    t.double()
+    t.drag(300, 10, 330, 50)
+    change_state(t, win, 1, "FULLSCREEN")
+    t.run("xrandr", "--setmonitor", "M", "500/150x350/100+0+0", "screen").wait()
+    t.settle(0.5)
+    change_state(t, win, 0, "FULLSCREEN")
+    x, y, w, h = t.frame(win)
+    assert w <= 500 and h <= 350, (w, h)
+    assert set(MAX) <= {a.replace("_NET_WM_STATE_", "") for a in map(t.d.get_atom_name, win.get_full_property(
+        t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM).value)}
+
+
+@test()
 def maximized_unframed_refits(t):
     """広げたまま枠をなくしても戻しても、動かしていなければ、モニターの構成が変わったときに広げ直す"""
     win = t.window(200, 100, "w", pos=(100, 100))
@@ -1630,14 +1651,14 @@ def maximized_unframed_refits(t):
     win.change_property(t.d.intern_atom("_MOTIF_WM_HINTS"), t.d.intern_atom("_MOTIF_WM_HINTS"), 32, [2, 0, 0, 0, 0])
     t.settle()
     eq(t.frame(win), (0, 0, 768, 512))
-    t.run("xrandr", "--setmonitor", "M", "600/150x400/100+0+0", "none").wait()
+    t.run("xrandr", "--setmonitor", "M", "600/150x400/100+0+0", "screen").wait()
     t.settle(0.5)
     eq(t.frame(win), (0, 0, 600, 400))
     win.change_property(t.d.intern_atom("_MOTIF_WM_HINTS"), t.d.intern_atom("_MOTIF_WM_HINTS"), 32, [2, 0, 1, 0, 0])
     t.settle()
     eq(t.frame(win), (0, 0, 600, 400))
     t.run("xrandr", "--delmonitor", "M").wait()
-    t.run("xrandr", "--setmonitor", "N", "500/150x350/100+0+0", "none").wait()
+    t.run("xrandr", "--setmonitor", "N", "500/150x350/100+0+0", "screen").wait()
     t.settle(0.5)
     eq(t.frame(win), (0, 0, 500, 350))
 
@@ -3111,6 +3132,7 @@ BITMAP
     with_config("""# 試験
 color black #ff0000
 font @/a.bdf
+font @/b.bdf
 startup touch @/started
 bind Ctrl+F5 exec touch @/key
 bind Alt+F4 none
@@ -3118,7 +3140,7 @@ bind Alt+Shift+ISO_Left_Tab none
 maximize-beside-icons yes
 menu apps "試験 1" touch @/menu
 menu desktop 試験2 touch @/desk
-""", body, files={"a.bdf": bdf})
+""", body, files={"a.bdf": bdf, "b.bdf": bdf.replace("FC\n", "00\n")})  # 先に書いたフォントを使う
 
 
 @test()
@@ -3139,7 +3161,7 @@ def config_errors(t):
     """書き方の違う行は、場所と理由を出して読み飛ばす"""
     with tempfile.NamedTemporaryFile("w", suffix=".conf") as f:
         f.write("nothing 1\ncolor red #112233\ncolor black #-1-1-1\nbind Alt+Foo next\nbind Alt+x fly\nscale 9\n"
-                "menu apps\nfont /nonexistent\nbind Alt+x exec\nstartup\nscale 2 3\nbind Alt+F4 none x\n\n")
+                "menu apps\nfont /nonexistent\nbind Alt+x exec\nstartup\nscale 2 3\nbind Alt+F4 none x\ncolor black \"#112233\n\n")
         f.flush()
         p = subprocess.run([t.wm_path, "-config", f.name, "-app", "about"], env=dict(t.env(), DISPLAY=":none"),
                            capture_output=True, text=True)
@@ -3154,7 +3176,7 @@ def config_errors(t):
             err.seek(0)
             lines = err.read().splitlines()
         os.remove(f.name + ".err")
-    eq([l.split(":")[2] for l in lines if f.name in l], [str(i) for i in range(1, 13)])
+    eq([l.split(":")[2] for l in lines if f.name in l], [str(i) for i in range(1, 14)])
     t.start_wm()
 
 
@@ -3206,18 +3228,23 @@ def announce_scale(t):
     t.start_wm()
     eq(res().count("192"), 1)
     stop()
-    eq(res(), "XTerm*foo: 1\n")
+    eq(res(), "XTerm*foo: 1")
     mine = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)       # デスクトップ環境が提供しているとき
     sel = t.d.intern_atom("_XSETTINGS_S0")
     mine.set_selection_owner(sel, X.CurrentTime)
     t.settle()
     t.start_wm()
-    eq((t.d.get_selection_owner(sel).id, res()), (mine.id, "XTerm*foo: 1\n"))
+    eq((t.d.get_selection_owner(sel).id, res()), (mine.id, "XTerm*foo: 1"))
 
 
 @test()
 def scale_follows_monitor(t):
     u = Session(scale=0, size="1920x1280", start=False)
+    def width():
+        try:
+            return win.query_tree().parent != u.root and u.frame(win)[2]
+        except (error.BadWindow, error.BadDrawable):    # 再起動の間に、枠がなくなった
+            return None
     def monitor(dpi):
         mm = round(1920 * 25.4 / dpi)
         subprocess.run(["xrandr", "--setmonitor", "eDP-1", f"1920/{mm}x1280/{mm * 2 // 3}+0+0", "screen"], env=u.env(),
@@ -3229,10 +3256,392 @@ def scale_follows_monitor(t):
         eq(u.frame(win)[2], 202)
         subprocess.run(["xrandr", "--delmonitor", "eDP-1"], env=u.env(), check=True)
         monitor(220)
-        wait(lambda: win.query_tree().parent != u.root and u.frame(win)[2] == 204, "倍率が変わらない")
-        eq(u.wm.poll(), None)
+        wait(lambda: width() == 204, "倍率が変わらない")
+        eq((u.wm.poll(), xsettings(u)["Gdk/WindowScalingFactor"]), (None, 2))
+        subprocess.run(["xrandr", "--delmonitor", "eDP-1"], env=u.env(), check=True)
+        monitor(96)
+        wait(lambda: width() == 202, "倍率が戻らない")
+        u.settle(0.5)
+        change_state(u, win, 1, *MAX)                   # 最大化してから動かしたものは、枠が太くなっても画面に収める
+        u.drag(400, 10, 380, 60)
+        subprocess.run(["xrandr", "--delmonitor", "eDP-1"], env=u.env(), check=True)
+        monitor(220)
+        wait(lambda: win.query_tree().parent != u.root and (xsettings(u) or {}).get("Gdk/WindowScalingFactor") == 2, "倍率が変わらない")
+        u.settle(0.5)
+        x, y, w, h = u.frame(win)
+        assert w > 1500 and x >= 0 and y >= 0 and x + w <= 1920 and y + h <= 1280, u.frame(win)
+        subprocess.run(["xrandr", "--delmonitor", "eDP-1"], env=u.env(), check=True)
+        monitor(96)
+        wait(lambda: (xsettings(u) or {}).get("Gdk/WindowScalingFactor") == 1, "倍率が戻らない")
+        u.settle(0.5)                                   # GTK は、知らせがなくなっても前の倍率のままにする
+        eq(xsettings(u)["Gdk/WindowScalingFactor"], 1)
+        assert not u.root.get_full_property(u.d.intern_atom("RESOURCE_MANAGER"), Xatom.STRING)
     finally:
         u.close()
+
+
+@test()
+def scale_floor_on_primary(t):
+    """倍率の上限は、画面全体ではなく、主なモニターの幅で決める"""
+    u = Session(scale=0, size="1920x1280", start=False)
+    subprocess.run(["xrandr", "--setmonitor", "*P", "1000/264x1280/338+0+0", "screen"], env=u.env(), check=True,
+                   stdout=subprocess.DEVNULL)
+    u.root.change_property(u.d.intern_atom("RESOURCE_MANAGER"), Xatom.STRING, 8, b"Xft.dpi:\t192\n")
+    u.settle()
+    try:
+        u.start_wm()
+        eq(u.frame(u.window(200, 100))[2], 202)
+    finally:
+        u.close()
+
+
+@test()
+def announce_off(t):
+    """倍率を知らせない設定に変えて再起動すると、1 倍だと 1 回だけ知らせる"""
+    def body(u, tmp):
+        eq(xsettings(u)["Gdk/WindowScalingFactor"], 2)
+        with open(tmp + "/config", "w") as f:
+            f.write("announce-scale no\n")
+        for want in ({"Gdk/UnscaledDPI": 96 * 1024, "Gdk/WindowScalingFactor": 1, "Xft/DPI": 96 * 1024}, None):
+            u.press_menu(22, 15, LOGO["再起動"])
+            time.sleep(0.7)
+            u.settle()
+            eq(xsettings(u), want)
+    with_config("", body, scale=2)
+
+
+@test(2)
+def dpi_after_merge(t):
+    """xrdb -merge で目印の行が消えても、書き足した Xft.dpi を取り除く"""
+    rm = t.d.intern_atom("RESOURCE_MANAGER")
+    t.root.change_property(rm, Xatom.STRING, 8, b"XTerm*foo:\t1\nXft.dpi:\t192\n")
+    t.settle()
+    t.wm.send_signal(signal.SIGTERM)
+    eq(t.wm.wait(10), 0)
+    t.settle()
+    eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), b"XTerm*foo:\t1\n")
+    t.start_wm()
+    now = bytes(t.root.get_full_property(rm, Xatom.STRING).value)
+    assert b"Xft.dpi:\t192\n" in now, now
+    t.root.change_property(rm, Xatom.STRING, 8, now.replace(b"192", b"288"))    # 利用者が値を変えたら残す
+    t.settle()
+    now = b"XTerm*foo:\t1\nXft.dpi:\t288\nMyApp.label:\tHello! s-x-window\nMyApp.color:\tblue\n"    # 目印と紛らわしい行
+    for _ in range(2):                                  # 次に起動した後も残す
+        stop_wm(t)
+        eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), b"XTerm*foo:\t1\nXft.dpi:\t288\n")
+        t.start_wm()
+    t.root.change_property(rm, Xatom.STRING, 8, now)
+    stop_wm(t)
+    t.start_wm()
+    stop_wm(t)
+    eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), now)
+    t.start_wm()
+
+
+@test()
+def unmap_gravity(t):
+    """属性 win_gravity が UnmapGravity のウィンドウも、大きさを変えて消えない"""
+    win = toplevel(t, w=200, h=100, win_gravity=0)
+    win.configure(width=260, height=140)
+    t.settle()
+    eq((t.frame(win)[2:], win.get_attributes().map_state, client_list(t)), ((262, 181), X.IsViewable, [win.id]))
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 8, y + h - 8, x + w + 22, y + h + 12)
+    eq((t.frame(win)[2:], win.get_attributes().map_state), ((w + 30, h + 20), X.IsViewable))
+    field = win.create_window(10, 10, 50, 20, 0, X.CopyFromParent)      # 入力欄のフォーカスが枠に移ったままにならない
+    field.map()
+    t.d.sync()
+    field.set_input_focus(X.RevertToParent, X.CurrentTime)
+    t.settle()
+    win.configure(width=280, height=150)
+    t.settle()
+    assert t.focus() in (win.id, field.id), t.focus()
+    os.kill(t.wm.pid, signal.SIGSTOP)                   # 終わる直前に大きさを変えても消えない
+    win.configure(width=300, height=160)
+    t.d.sync()
+    t.wm.send_signal(signal.SIGTERM)
+    os.kill(t.wm.pid, signal.SIGCONT)
+    eq(t.wm.wait(10), 0)
+    eq(win.get_attributes().map_state, X.IsViewable)
+    t.start_wm()
+
+
+@test()
+def center_gravity_steps(t):
+    """中央を基準に 1 画素ずつ大きさを変えても、ずれがたまらない"""
+    win = t.window(100, 100, "c", pos=(300, 200), win_gravity=X.CenterGravity)
+    x, y, _, _ = t.frame(win)
+    for n in range(101, 121):
+        win.configure(width=n, height=n)
+        t.d.sync()
+    t.settle()
+    eq(t.frame(win)[:2], (x - 10, y - 10))
+
+
+@test()
+def aspect_over_frame_minimum(t):
+    """枠の最小の幅と縦横比が両立しなければ、縦横比を守る"""
+    win = t.root.create_window(200, 20, 40, 400, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PMaxSize, max_width=500, max_height=400,
+                            min_aspect={"num": 1, "denum": 10}, max_aspect={"num": 1, "denum": 10})
+    win.map()
+    t.settle()
+    x, y, w, h = t.frame(win)
+    t.drag(x + w - 8, y + h - 8, x + w - 8, y + h - 108)
+    g = win.get_geometry()
+    eq((g.width * 10, g.height < 400), (g.height, True))
+
+
+@test()
+def aspect_with_keys(t):
+    """キーボードのサイズ変更でも、枠の最小の幅より縦横比を優先する。範囲が逆の縦横比は無視する"""
+    win = t.root.create_window(200, 20, 40, 400, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PMaxSize, max_width=500, max_height=400,
+                            min_aspect={"num": 1, "denum": 10}, max_aspect={"num": 1, "denum": 10})
+    win.map()
+    t.settle()
+    last = 400
+    for keys in (["Left"], ["Left", "Left"]):
+        t.key("Alt_L", "F8")
+        for k in keys:
+            t.key(k)
+        t.key("Return")
+        g = win.get_geometry()
+        eq((g.width * 10, g.height < last), (g.height, True))
+        last = g.height
+    win.destroy()
+    win = t.root.create_window(200, 20, 200, 100, 0, X.CopyFromParent)
+    win.set_wm_normal_hints(flags=Xutil.PAspect | Xutil.PMaxSize, max_width=200, max_height=400,
+                            min_aspect={"num": 3, "denum": 1}, max_aspect={"num": 1, "denum": 1})
+    win.map()
+    t.settle()
+    t.key("Alt_L", "F8")
+    t.key("Right")
+    t.key("Return")
+    g = win.get_geometry()
+    eq((g.width, g.height), (200, 100))
+
+
+@test()
+def many_modals(t):
+    """同じグループにモーダルなウィンドウがたくさんあっても、待たせない"""
+    state = [t.d.intern_atom("_NET_WM_STATE_MODAL")]
+    for i in range(120):
+        w = t.root.create_window(100 + i, 100, 100, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=1000)
+        w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, state)
+        w.map()
+    t.d.sync()
+    wait(lambda: len(client_list(t)) == 120, "開くのに時間がかかる", 30)
+    start = time.time()
+    t.key("Alt_L", "Tab")
+    t.settle(0)
+    assert time.time() - start < 3, time.time() - start
+
+
+@test()
+def modals_in_a_circle(t):
+    """互いに遮り合っているモーダルなウィンドウは、どれも操作できる"""
+    def make(x, group, parent=None):
+        w = t.root.create_window(x, 100, 100, 80, 0, X.CopyFromParent)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=group)
+        w.set_wm_normal_hints(flags=Xutil.USPosition)
+        if parent:
+            w.set_wm_transient_for(parent)
+        w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    g = make(50, 1000)
+    c = make(200, 1001, g)
+    m = make(350, 1001)
+    k = make(500, 1000, m)
+    for w in (g, c, m, k, g):
+        x, y, _, _ = t.frame(w)
+        t.click(x + 50, y + 60)
+        eq(t.focus(), w.id)
+    seen = []
+    for _ in range(4):                                  # 右の矢印でも切り替わる
+        t.click(32, 75)
+        seen.append(t.focus())
+    assert {g.id, c.id} & set(seen) and {m.id, k.id} & set(seen), seen     # どちらの親子も前に出る
+    t.click(*(v + 60 for v in t.frame(g)[:2]))
+    dock = t.root.create_window(0, 480, 768, 32, 0, X.CopyFromParent)
+    dock.change_property(t.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                         [t.d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
+    dock.map()
+    t.settle()
+    change_state(t, k, 1, "FULLSCREEN")                 # 遮り合っていて g は k を遮らないので、k をパネルより前に出さない
+    eq(t.focus(), g.id)
+    order = [f.id for f in t.root.query_tree().children]
+    assert order.index(k.query_tree().parent.id) < order.index(dock.query_tree().parent.id)
+
+
+@test()
+def frame_menu_as_shown(t):
+    """枠のメニューを開いている間に、アプリが自分で最大化しても、表示した項目のとおりにする"""
+    win = t.window(200, 100, "w", pos=(200, 100))
+    t.click(300, 110, 3)
+    mx, my, _, _ = menu_rect(t)
+    change_state(t, win, 1, *MAX)
+    if menu_rect(t)[:2] == (mx, my):
+        t.click(mx + 20, my + 10)                       # 「画面全体に広げる」
+    eq(t.frame(win), (0, 0, 768, 512))
+
+
+@test()
+def wheel_keeps_switch(t):
+    """Alt+Tab の途中で、一覧の外でホイールを回しても、キーで選んだウィンドウは変わらない"""
+    wins = [t.window(60, 40, str(i), pos=(60 + i * 5, 40 + i * 5)) for i in range(35)]
+    t.move(760, 500)
+    def wheel():
+        t.press(5)
+        t.release(5)
+    t.key("Alt_L", "Tab", hold=wheel)
+    eq(t.focus(), wins[-2].id)
+
+
+@test()
+def switch_with_two_modifiers(t):
+    """修飾キーが 2 つの割り当てでは、両方を離すまで決まらない"""
+    def body(u, tmp):
+        a, b, c = (u.window(150, 80, n, pos=(60 + i * 200, 300)) for i, n in enumerate("abc"))
+        def rest():
+            xtest.fake_input(u.d, X.KeyRelease, u.d.keysym_to_keycode(XK.string_to_keysym("Control_L")))
+            u.settle()
+            eq(u.focus(), c.id)
+        u.key("Control_L", "Alt_L", "Tab", hold=rest)
+        eq(u.focus(), b.id)
+    with_config("bind Ctrl+Alt+Tab next\n", body)
+
+
+@test()
+def press_beside_launcher(t):
+    """左端のアイコンでボタンを押したまま外に出て、ほかのボタンを押しても、メニューは開かない"""
+    t.move(22, 15)
+    t.press(2)
+    t.move(400, 15)
+    n = len(t.root.query_tree().children)
+    t.press(3)
+    eq(len(t.root.query_tree().children), n)
+    t.release(3)
+    t.release(2)
+
+
+@test()
+def moveresize_out_of_range(t):
+    win = t.window(200, 100, "w", pos=(200, 200), motif=0)
+    at = t.frame(win)
+    t.move(300, 210)
+    xtest.fake_input(t.d, X.ButtonPress, 1)
+    t.settle()
+    t.d.ungrab_pointer(X.CurrentTime)
+    for p in (0x7fffffff, 0x80000000):
+        message(t, win, "_NET_WM_MOVERESIZE", p, p, 8, 1, 1)
+    t.move(330, 230)
+    t.release()
+    eq((t.wm.poll(), t.frame(win)), (None, at))
+
+
+@test()
+def order_over_restart(t):
+    """再起動しても、_NET_CLIENT_LIST は開いた順のまま"""
+    wins = [t.window(150, 80, n, pos=(60 + i * 200, 300)) for i, n in enumerate("abc")]
+    t.click(100, 360)
+    t.press_menu(22, 15, LOGO["再起動"])
+    time.sleep(0.7)
+    d = t.window(150, 80, "d", pos=(300, 100))
+    eq(client_list(t), [w.id for w in (*wins, d)])
+
+
+@test()
+def many_states(t):
+    """長い _NET_WM_STATE も、最後まで読む"""
+    win = t.root.create_window(100, 100, 200, 100, 0, X.CopyFromParent)
+    a = t.d.intern_atom("_NET_WM_STATE")
+    win.change_property(a, Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_STICKY")] * 1500 +
+                        [t.d.intern_atom("_NET_WM_STATE_FULLSCREEN")])
+    win.map()
+    t.settle()
+    eq(t.frame(win), (0, 0, 768, 512))
+
+
+@test()
+def border_width_then_exit(t):
+    """起動した後で境界線の幅を変えても、終了したときに外側の左上は動かない"""
+    def prepare():
+        win = t.root.create_window(300, 200, 200, 100, 0, X.CopyFromParent)
+        win.map()
+        return win
+    win = restart_around(t, prepare)
+    win.configure(border_width=7)
+    t.settle()
+    stop_wm(t)
+    g = win.get_geometry()
+    eq((g.x, g.y, g.border_width), (300, 200, 7))
+    t.start_wm()
+
+
+@test()
+def hidden_while_filled(t):
+    """最大化や全画面表示のまま隠して開き直しても、元の大きさに戻せる"""
+    for state_names in (MAX, ("FULLSCREEN",), (*MAX, "FULLSCREEN")):
+        win = t.window(200, 100, "w", pos=(200, 100))
+        change_state(t, win, 1, *state_names)
+        win.unmap()
+        t.settle()
+        win.map()
+        t.settle()
+        eq(t.frame(win)[2:], (202, 141))
+        win.destroy()
+        t.settle()
+
+
+@test()
+def hidden_at_exit(t):
+    """終わる直前にアプリが隠したウィンドウは、隠したことにする"""
+    win = t.window(200, 100, "w", pos=(200, 100))
+    os.kill(t.wm.pid, signal.SIGSTOP)
+    win.unmap()
+    t.d.sync()
+    t.wm.send_signal(signal.SIGTERM)
+    os.kill(t.wm.pid, signal.SIGCONT)
+    eq(t.wm.wait(10), 0)
+    p = win.get_full_property(t.d.intern_atom("WM_STATE"), X.AnyPropertyType)
+    eq((p is None or p.value[0] == 0, win.get_attributes().map_state), (True, X.IsUnmapped))
+    t.start_wm()
+
+
+@test()
+def moved_max_on_smaller_screen(t):
+    """最大化してから動かしたウィンドウも、画面が小さくなったら、画面より大きいままにしない"""
+    win = t.window(200, 100, "w", pos=(100, 100))
+    change_state(t, win, 1, *MAX)
+    t.drag(400, 10, 420, 60)
+    for args in (["--newmode", "small", "25", "640", "656", "752", "800", "400", "401", "404", "420"],
+                 ["--addmode", "screen", "small"], ["--output", "screen", "--mode", "small"]):
+        subprocess.run(["xrandr", *args], env=t.env(), check=True)
+    t.settle(0.5)
+    eq(t.frame(win), (0, 0, 640, 400))                  # サイズ変更ボタンまで見える
+
+
+@test()
+def power_menu_held(t):
+    """電源ボタンにメニューを割り当てて押し続けても、開いたメニューは閉じない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        power_session(t, tmp, "bind XF86PowerOff system-menu\n")
+        code = t.d.keysym_to_keycode(XF86_POWER)
+        n = len(t.root.query_tree().children)
+        xtest.fake_input(t.d, X.KeyPress, code)
+        t.settle(1.5)
+        got = len(t.root.query_tree().children)
+        xtest.fake_input(t.d, X.KeyRelease, code)
+        t.settle()
+        eq(got, n + 1)
+        t.key("Escape")
+        t.wm.send_signal(signal.SIGTERM)
+        t.wm.wait(10)
+    power_end(t)
 
 
 @test()
@@ -3254,14 +3663,14 @@ def quick_menu_on_inactive(t):
 @test()
 def menu_needs_own_press(t):
     """メニューを開く前から押していた左ボタンを、項目の上で離しても選ばれない"""
-    t.move(600, 400)
+    t.move(22, 15)
     t.press(1)
-    xtest.fake_input(t.d, X.MotionNotify, x=22, y=15)
     xtest.fake_input(t.d, X.ButtonPress, 3)
     xtest.fake_input(t.d, X.ButtonRelease, 3)
     t.settle()
     n = len(t.root.query_tree().children)
-    mx, my, _, _ = menu_rect(t)
+    mx, my, _, mh = menu_rect(t)
+    eq(mh, len(LOGO) * 16 + 4)                          # メニューが開いている
     t.move(mx + 20, my + LOGO["終了"])                   # 終了
     t.release(1)
     eq((t.wm.poll(), len(t.root.query_tree().children)), (None, n))
@@ -7747,7 +8156,7 @@ def foreign_states(t):
     win.change_property(a, Xatom.ATOM, 32, many)
     t.settle()
     change_state(t, win, 1, *MAX)
-    eq(list(win.get_full_property(a, Xatom.ATOM).value)[:100], many)
+    eq(list(win.get_full_property(a, Xatom.ATOM).value)[-100:], many)
 
 
 @test(2)
@@ -7921,6 +8330,110 @@ def frame_off_while_maximized(t):
     t.settle()
     g = win.get_geometry()
     eq((g.width, g.height), (400, 300))
+
+
+@test()
+def move_across_stacked(t):
+    """上下に並んだモニターの境目を、キーボードの移動で越えられる。画面の端では止まる"""
+    for name, y, out in (("T", 0, "screen"), ("B", 256, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"768/200x256/65+0+{y}", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    t.settle(0.5)
+    win = t.window(200, 60, "w", pos=(300, 256))
+    eq(t.frame(win)[1], 256)
+    for keys, want in ((["Up"], 240), (["Down"], 256), (["Shift_L", "Up"], 240), (["Shift_L", "Down"], 256)):
+        t.key("Alt_L", "F7")
+        t.key(*keys)
+        t.key("Return")
+        eq((keys, t.frame(win)[:2]), (keys, (300, want)))
+    win.configure(y=0)
+    t.settle()
+    t.key("Alt_L", "F7")
+    for _ in range(3):
+        t.key("Up")
+    t.key("Down")
+    t.key("Return")
+    eq(t.frame(win)[:2], (300, 8))
+    for name, y, h in (("T", 0, 200), ("B", 260, 252)):     # 間が空いていても越える
+        subprocess.run(["xrandr", "--delmonitor", name], env=t.env(), check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["xrandr", "--setmonitor", name, f"768/200x{h}/65+0+{y}", "screen" if name == "T" else "none"],
+                       env=t.env(), check=True, stdout=subprocess.DEVNULL)
+    t.settle(0.5)
+    win.configure(y=184)
+    t.settle()
+    eq(t.frame(win)[1], 184)
+    for key, want in (("Down", 260), ("Up", 184)):
+        t.key("Alt_L", "F7")
+        t.key(key)
+        t.key("Return")
+        eq((key, t.frame(win)[:2]), (key, (300, want)))
+
+
+@test()
+def filled_after_mirror(t):
+    """ミラー表示を経ても、広げたウィンドウは元のモニターに戻る"""
+    def monitors(*places):
+        os.kill(t.wm.pid, signal.SIGSTOP)
+        for m in ("L", "R"):
+            subprocess.run(["xrandr", "--delmonitor", m], env=t.env(), stderr=subprocess.DEVNULL)
+        for name, x, out in zip("LR", places, ("screen", "none")):
+            subprocess.run(["xrandr", "--setmonitor", name, f"384/100x512/130+{x}+0", out], env=t.env(), check=True,
+                           stdout=subprocess.DEVNULL)
+        os.kill(t.wm.pid, signal.SIGCONT)
+        t.settle(0.5)
+    monitors(0, 384)
+    win = t.window(200, 100, "w", pos=(450, 200))
+    change_state(t, win, 1, *MAX)
+    eq(t.frame(win)[0], 384)
+    monitors(0, 0)
+    eq(t.frame(win)[0], 0)
+    monitors(0, 384)
+    eq(t.frame(win)[0], 384)
+
+
+@test()
+def filled_stays_on_monitor(t):
+    """広げたウィンドウは、再起動や、モニターの幅の変更の後も、同じモニターに広げる。画面より大きくても移らない"""
+    def monitors(left):
+        os.kill(t.wm.pid, signal.SIGSTOP)               # 途中の、モニターが 1 つだけの状態を見せない
+        for m in ("L", "R"):
+            subprocess.run(["xrandr", "--delmonitor", m], env=t.env(), stderr=subprocess.DEVNULL)
+        for name, x, w, out in (("L", 0, left, "screen"), ("R", left, 768 - left, "none")):
+            subprocess.run(["xrandr", "--setmonitor", name, f"{w}/100x512/130+{x}+0", out], env=t.env(), check=True,
+                           stdout=subprocess.DEVNULL)
+        os.kill(t.wm.pid, signal.SIGCONT)
+        t.settle(0.5)
+    for names in (("FULLSCREEN",), MAX, (*MAX, "FULLSCREEN")):
+        monitors(384)
+        win = t.window(200, 100, "w", pos=(450, 200))
+        change_state(t, win, 1, *names)
+        eq((names, t.frame(win)), (names, (384, 0, 384, 512)))
+        t.press_menu(22, 15, LOGO["再起動"])
+        time.sleep(0.7)
+        eq((names, t.frame(win)), (names, (384, 0, 384, 512)))
+        monitors(500)
+        eq((names, t.frame(win)), (names, (500, 0, 268, 512)))
+        win.destroy()
+        t.settle()
+    monitors(384)
+    win = t.window(200, 100, "w", pos=(100, 200))
+    change_state(t, win, 1, *MAX)
+    win.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=900, min_height=50)
+    t.settle()
+    monitors(380)
+    eq(t.frame(win)[0], 0)
+    win.destroy()
+    monitors(600)
+    win = t.window(100, 100, "w", pos=(100, 200))
+    win.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=150, max_height=150)
+    t.settle()
+    change_state(t, win, 1, *MAX)
+    x = t.frame(win)[0]
+    monitors(250)                                       # 前の左のモニターの中央は、いまは右のモニターにある
+    eq(t.frame(win)[0], x)
+    change_state(t, win, 0, *MAX)
+    change_state(t, win, 1, *MAX)
+    eq(t.frame(win)[0], x)
 
 
 @test()

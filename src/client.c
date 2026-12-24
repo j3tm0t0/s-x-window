@@ -7,6 +7,7 @@
 
 #define MAX_SIZE 30000  /* X のウィンドウの大きさの上限 (32767) から、枠の分の余裕を引いた値 */
 
+static unsigned long last_serial;  /* 最後に開いたウィンドウの番号 */
 static Client *focused;  /* 最後にフォーカスを移したウィンドウ */
 
 static void set_extents(Client *c)
@@ -39,6 +40,7 @@ static Client *transient_target(const Client *c)
 
 /* 管理しているウィンドウか、その WM_TRANSIENT_FOR が変わったら真にする */
 static bool families_stale;
+static bool circles_stale;  /* 遮り合っている組を、求め直す。親子、グループ、モーダル、開いた順のどれかが変わったとき */
 
 /* c の親。c から親をたどって c に戻る (循環している) ときは、親がないものとして扱う */
 static Client *parent_of(const Client *c)
@@ -66,7 +68,7 @@ long *get_prop(Window w, Atom prop, Atom type, unsigned long *n)
     unsigned long left;
     unsigned char *p = NULL;
     *n = 0;
-    if (XGetWindowProperty(dpy, w, prop, 0, 1024, False, type, &t, &fmt, n, &left, &p) != Success || fmt != 32 || !*n) {
+    if (XGetWindowProperty(dpy, w, prop, 0, (1 << 16) + 8, False, type, &t, &fmt, n, &left, &p) != Success || fmt != 32 || !*n) {
         if (p) XFree(p);
         *n = 0;
         return NULL;
@@ -126,6 +128,7 @@ static void read_wm_hints(Client *c)
 {
     XWMHints *h = XGetWMHints(dpy, c->win);
     c->input_hint = !h || !(h->flags & InputHint) || h->input;
+    circles_stale = true;
     c->group = h && h->flags & WindowGroupHint ? h->window_group : None;
     if (h) XFree(h);
 }
@@ -136,7 +139,7 @@ static void read_type(Client *c)
     Window t = None;
     c->transient_for = XGetTransientForHint(dpy, c->win, &t) ? t : None;
     c->parent = transient_target(c);  /* まだ一覧に入れていないとき */
-    families_stale = true;
+    families_stale = circles_stale = true;
     c->modal = c->unmanaged_type = false;
     c->dialog = t != None;
     c->layer = LAYER_NORMAL;
@@ -195,6 +198,13 @@ static int fit(int want, int min, int max, int base, int inc)
     return v;
 }
 
+/* 縦横比の指定があり、満たせる値になっているか */
+bool aspect_valid(const XSizeHints *s)
+{
+    return s->flags & PAspect && s->min_aspect.x > 0 && s->min_aspect.y > 0 && s->max_aspect.x > 0 && s->max_aspect.y > 0 &&
+           (long long)s->min_aspect.x * s->max_aspect.y <= (long long)s->max_aspect.x * s->min_aspect.y;
+}
+
 /* 縦横比が指定の範囲にあるか。画素に丸めた 1 画素未満のずれは認める。そうしないと、同じ大きさに当てはめ直すたびに縮む */
 static bool aspect_ok(const XSizeHints *s, int w, int h)
 {
@@ -206,9 +216,7 @@ static bool aspect_ok(const XSizeHints *s, int w, int h)
 /* 縦横比の指定に収まるまで、長すぎる辺を縮める。最小 (minw、minh) を下回るときは、もう一方を伸ばす */
 static void fit_aspect(const XSizeHints *s, int minw, int minh, int maxw, int maxh, int *w, int *h)
 {
-    if (!(s->flags & PAspect) || s->min_aspect.x < 1 || s->min_aspect.y < 1 || s->max_aspect.x < 1 ||
-        s->max_aspect.y < 1)
-        return;
+    if (!aspect_valid(s)) return;
     double bw = s->flags & PBaseSize ? s->base_width : 0, bh = s->flags & PBaseSize ? s->base_height : 0;
     double min = (double)s->min_aspect.x / s->min_aspect.y, max = (double)s->max_aspect.x / s->max_aspect.y;
     if (maxw > 0 && *w > maxw) *w = maxw;
@@ -216,7 +224,7 @@ static void fit_aspect(const XSizeHints *s, int minw, int minh, int maxw, int ma
     if (*w < minw) *w = minw;
     if (*h < minh) *h = minh;
     double dw = *w - bw, dh = *h - bh;
-    if (dw < 0 || dh < 0 || dw + dh < 1 || min > max) return;
+    if (dw < 0 || dh < 0 || dw + dh < 1) return;
     if (aspect_ok(s, *w, *h)) return;
     if (dw < dh * min) {
         dh = dw / min;
@@ -245,7 +253,7 @@ static void aspect_range(const XSizeHints *s, long long dw, long long *lo, long 
 static void fit_aspect_grid(const XSizeHints *s, int minw, int minh, int maxw, int maxh, int bw, int bh,
                             int iw, int ih, int *w, int *h)
 {
-    if (s->min_aspect.x < 1 || s->min_aspect.y < 1 || s->max_aspect.x < 1 || s->max_aspect.y < 1) return;
+    if (!aspect_valid(s)) return;
     int ow = s->flags & PBaseSize ? s->base_width : 0, oh = s->flags & PBaseSize ? s->base_height : 0;
     if (*w == ow && *h == oh) return;
     if (*w > ow && *h > oh && aspect_ok(s, *w, *h)) return;
@@ -285,8 +293,7 @@ static void fit_aspect_grid(const XSizeHints *s, int minw, int minh, int maxw, i
     }
 }
 
-/* アプリが求める最小、最大、刻みに合わせる。min_w はそれとは別の幅の下限 */
-void client_constrain(const Client *c, int min_w, int *w, int *h)
+static void constrain(const Client *c, int min_w, int *w, int *h)
 {
     const XSizeHints *s = &c->hints;
     int minw = 0, minh = 0, maxw = 0, maxh = 0, bw = 0, bh = 0, iw = 0, ih = 0;
@@ -309,6 +316,17 @@ void client_constrain(const Client *c, int min_w, int *w, int *h)
     if (iw > 1 && (*w - bw) % iw && (own - bw) % iw == 0) *w = own;
     *h = fit(*h, minh, maxh, bh, ih);
     if (s->flags & PAspect && (iw > 1 || ih > 1)) fit_aspect_grid(s, minw, minh, maxw, maxh, bw, bh, iw, ih, w, h);
+}
+
+/* アプリが求める最小、最大、刻み、縦横比に合わせる。min_w はそれとは別の幅の下限で、縦横比と両立しなければ使わない */
+void client_constrain(const Client *c, int min_w, int *w, int *h)
+{
+    const int w0 = *w, h0 = *h;
+    constrain(c, min_w, w, h);
+    if (min_w < 1 || !aspect_valid(&c->hints) || aspect_ok(&c->hints, *w, *h)) return;
+    int w1 = w0, h1 = h0;
+    constrain(c, 0, &w1, &h1);
+    if (aspect_ok(&c->hints, w1, h1)) *w = w1, *h = h1;
 }
 
 /* 最小と最大だけを当てはめる */
@@ -334,19 +352,25 @@ void client_send_configure(const Client *c)
     XSendEvent(dpy, c->win, False, StructureNotifyMask, &ev);
 }
 
-/* タイトルバーがモニターの外に出て、つかめなくならないようにする */
+/* 幅が fw の枠の位置を、タイトルバーがモニターの外に出て、つかめなくならないように直す */
+void client_reachable(int fw, int *x, int *y)
+{
+    const int keep = 16 * scale;
+    desktop_clear_launcher(fw, x, *y);
+    if (monitor_shows(*x, *y, fw, keep)) return;
+    Rect m = monitor_at(*x + fw / 2, *y + keep / 2);
+    if (*x > m.x + m.w - keep) *x = m.x + m.w - keep;
+    if (*x < m.x + keep - fw) *x = m.x + keep - fw;
+    if (*y > m.y + m.h - keep) *y = m.y + m.h - keep;
+    if (*y < m.y) *y = m.y;
+    desktop_clear_launcher(fw, x, *y);
+}
+
 void client_keep_reachable(Client *c)
 {
     Extents e = frame_extents(c);
-    int fw = e.l + c->w + e.r, keep = 16 * scale, x = c->x, y = c->y;
-    desktop_clear_launcher(fw, &x, y);
-    if (x == c->x && monitor_shows(x, y, fw, keep)) return;
-    Rect m = monitor_at(x + fw / 2, y + keep / 2);
-    if (x > m.x + m.w - keep) x = m.x + m.w - keep;
-    if (x < m.x + keep - fw) x = m.x + keep - fw;
-    if (y > m.y + m.h - keep) y = m.y + m.h - keep;
-    if (y < m.y) y = m.y;
-    desktop_clear_launcher(fw, &x, y);
+    int x = c->x, y = c->y;
+    client_reachable(e.l + c->w + e.r, &x, &y);
     if (x != c->x || y != c->y) client_place(c, x, y, c->w, c->h);
 }
 
@@ -386,6 +410,7 @@ static void place_resized(Client *c, int x, int y, int w, int h)
 }
 
 static Rect fill_size(Client *c, Rect home, int *w, int *h);
+static void shrink_moved(Client *c);
 
 /* 位置をアプリに任せるウィンドウか。パネルなどは、画面の端に隠れていることもある */
 static bool app_places(const Client *c)
@@ -393,7 +418,7 @@ static bool app_places(const Client *c)
     return c->unmanaged_type && c->layer != LAYER_NORMAL;
 }
 
-static bool group_blocks(const Client *k, const Client *c);
+static bool group_stops(const Client *k, const Client *c);
 static bool group_modal(const Client *k);
 static bool descends(const Client *c, const Client *a);
 
@@ -406,14 +431,13 @@ static void order_modals(void)
         Client *at = NULL, *m = NULL;
         for (Client *k = clients; k && !m; k = k->next)
             for (Client *j = k->next; j && !m; j = j->next)
-                if (group_blocks(j, k)) m = j, at = k;
+                if (group_stops(j, k)) m = j, at = k;
         if (!m) return;
         Client *in = NULL, **it = &in, **p = &clients;
-        while (*p) {
-            Client *k = *p;
-            if (k == m || descends(k, m)) k->mark = true;
-            else k->mark = false;
-            p = &k->next;
+        bool behind = false;  /* すでに at より前にある子孫は、動かすと、間にあるほかのウィンドウの後ろに移ってしまう */
+        for (Client *k = clients; k; k = k->next) {
+            if (k == at) behind = true;
+            k->mark = behind && (k == m || descends(k, m));
         }
         for (p = &clients; *p;) {
             Client *k = *p;
@@ -431,7 +455,7 @@ static bool full_front(const Client *f)
 {
     if (!f->fullscreen) return false;
     for (const Client *p = active; p; p = parent_of(p))
-        if (p == f || group_blocks(p, f)) return true;
+        if (p == f || group_stops(p, f)) return true;
     return false;
 }
 
@@ -444,7 +468,7 @@ static int type_layer(const Client *c)
     for (const Client *f = clients; f && l < LAYER_FULL; f = f->next) {
         if (!full_front(f)) continue;
         for (const Client *p = c; p; p = parent_of(p))
-            if (p == f || group_blocks(p, f)) l = LAYER_FULL;
+            if (p == f || group_stops(p, f)) l = LAYER_FULL;
     }
     return l;
 }
@@ -465,7 +489,7 @@ static void rank_all(void)
             const Client *p = parent_of(c);
             int l = p && p->rank > c->rank ? p->rank : c->rank;
             for (const Client *k = group_modal(c) ? clients : NULL; k; k = k->next)
-                if (k->rank > l && group_blocks(c, k)) l = k->rank;
+                if (k->rank > l && group_stops(c, k)) l = k->rank;
             if (l > c->rank) {
                 c->rank = l;
                 any = true;
@@ -561,14 +585,64 @@ static bool group_blocks(const Client *k, const Client *c)
     return !(group_modal(t) && t->group == k->group && t->serial > k->serial);
 }
 
+/* k がモーダルとして c を遮るか */
+static bool covers(const Client *k, const Client *c)
+{
+    return k != c && k->modal && !k->unmanaged_type && !c->unmanaged_type && (parent_of(k) == c || group_blocks(k, c));
+}
+
+/* 遮るウィンドウをたどって戻ってこられるものどうしに、同じ circle の番号を付ける (Tarjan の強連結成分) */
+static int visited, circles;
+static Client *chain;
+
+static void find_circle(Client *c)
+{
+    c->order = c->low = ++visited;
+    c->below = chain;
+    chain = c;
+    c->on_chain = true;
+    for (Client *k = clients; k; k = k->next) {
+        if (!covers(k, c)) continue;
+        if (!k->order) find_circle(k);
+        if (k->on_chain && k->low < c->low) c->low = k->low;
+    }
+    if (c->low != c->order) return;
+    circles++;
+    for (Client *k = NULL; k != c;) {
+        k = chain;
+        chain = k->below;
+        k->on_chain = false;
+        k->circle = circles;
+    }
+}
+
+/* k が c を遮るか。互いに遮り合っていると、どれも操作できなくなるので、その間では遮らないものとする */
+static bool blocks(const Client *k, const Client *c)
+{
+    if (!covers(k, c)) return false;
+    if (circles_stale) {
+        circles_stale = false;
+        visited = circles = 0;
+        for (Client *j = clients; j; j = j->next) j->order = 0;
+        for (Client *j = clients; j; j = j->next)
+            if (!j->order) find_circle(j);
+    }
+    return k->circle != c->circle;
+}
+
+/* k が、グループに対してモーダルなウィンドウとして c を遮るか。互いに遮り合っているものは除く */
+static bool group_stops(const Client *k, const Client *c)
+{
+    return group_blocks(k, c) && blocks(k, c);
+}
+
 /* c の代わりにアクティブにするモーダルなウィンドウ。なければ c */
 static Client *modal_for(Client *c)
 {
-    if (c->unmanaged_type) return c;
     Client *top = c;
     bool ranked = false;
     for (Client *k = clients; k; k = k->next) {
-        if (k == c || !k->modal || k->unmanaged_type || !(parent_of(k) == c || group_blocks(k, c))) continue;
+        if (!blocks(k, c)) continue;
         if (top != c && !ranked) {
             rank_all();
             ranked = true;
@@ -650,6 +724,8 @@ static void settle_focus(bool push)
     /* 持っていたウィンドウが消えると PointerRoot になり、ポインターの下のアプリに入力が届いてしまう */
     bool nowhere = w == None || w == PointerRoot || w == root || w == no_focus;
     Client *holder = nowhere ? NULL : holder_of(w);
+    /* 入力欄が隠れると、サーバーが枠に移すことがある。枠に届いたキーは、どのアプリにも届かない */
+    if (holder && w == holder->frame) nowhere = true, holder = NULL;
     bool bad = nowhere || mute() || (holder && holder != active && modal_for(holder) != holder);
     Client *c = active;
     if (c && (mute() || !accepts_input(c))) {  /* 受け取らないウィンドウでは、元のウィンドウに残す */
@@ -724,7 +800,7 @@ static void unlink_client(Client *c)
     for (Client **p = &clients; *p; p = &(*p)->next)
         if (*p == c) {
             *p = c->next;
-            families_stale = true;
+            families_stale = circles_stale = true;
             return;
         }
 }
@@ -789,9 +865,9 @@ static void reactivate(bool push)
 }
 
 /* c がモーダルとしてアクティブなウィンドウを遮っているか */
-static bool blocks_active(const Client *c)
+static bool blocks_active(Client *c)
 {
-    return active && c != active && c->modal && !c->unmanaged_type && (parent_of(c) == active || group_blocks(c, active));
+    return active && blocks(c, active);
 }
 
 bool client_blocked(Client *c)
@@ -851,7 +927,7 @@ void client_lower(Client *c, bool next)
         again = false;
         for (Client *k = clients; k; k = k->next)
             for (Client *j = clients; j; j = j->next) {
-                if (k->mark == j->mark || !(group_blocks(k, j) || group_blocks(j, k) || top_parent(k) == top_parent(j)))
+                if (k->mark == j->mark || !(group_stops(k, j) || group_stops(j, k) || top_parent(k) == top_parent(j)))
                     continue;
                 k->mark = j->mark = again = true;
             }
@@ -947,11 +1023,17 @@ static void restore_state(Client *c)
         if ((Atom)p[i] == _NET_WM_STATE_FULLSCREEN) full = true;
     }
     if (p) XFree(p);
+    p = get_prop(c->win, _SXW_SAVED, XA_CARDINAL, &n);
+    bool sane = p && (n == 13 || n == 18);  /* アプリも書けるので、範囲を確かめる */
+    for (int i = 0; sane && i < (n == 18 ? 17 : 13); i++) sane = (int)p[i] >= -2 * MAX_SIZE && (int)p[i] <= 2 * MAX_SIZE;
+    if (sane && n == 18) {  /* 再起動の前に広げていたモニターに広げ直す */
+        c->home = (Rect){(int)p[13], (int)p[14], (int)p[15], (int)p[16]};
+        c->home_name = (Atom)(uint32_t)p[17];
+        c->homed = full || p[11];
+    }
     if (max) client_set_maximized(c, true);
     if (full) client_set_fullscreen(c, true);
-    p = get_prop(c->win, _SXW_SAVED, XA_CARDINAL, &n);
-    bool sane = p && n == 13;  /* アプリも書けるので、範囲を確かめる */
-    for (int i = 0; sane && i < 13; i++) sane = (int)p[i] >= -2 * MAX_SIZE && (int)p[i] <= 2 * MAX_SIZE;
+    c->homed = false;
     if (sane) {
         if (c->maximized) c->saved = (Rect){(int)p[0], (int)p[1], (int)p[2], (int)p[3]};
         if (c->fullscreen) c->normal = (Rect){(int)p[4], (int)p[5], (int)p[6], (int)p[7]};
@@ -966,6 +1048,7 @@ static void restore_state(Client *c)
             client_place(c, x, y, w, h);
             client_keep_reachable(c);
             c->filled = false;
+            shrink_moved(c);  /* 倍率が変わると、枠の太さも変わる */
         }
     }
     if (p) XFree(p);
@@ -994,10 +1077,10 @@ static bool declines_focus(const Client *c)
 static void open_quietly(Client *c)
 {
     Client *p = parent_of(c);
-    bool blocks = active && c->modal && (p == active || group_blocks(c, active));
-    if (!blocks && !p && active) p = top_parent(active);
+    bool over = blocks_active(c);
+    if (!over && !p && active) p = top_parent(active);
     if (p == c) p = NULL;  /* アクティブなウィンドウの親が後から開いた */
-    if (!blocks && p) {
+    if (!over && p) {
         bool child = parent_of(c) == p;
         unlink_client(c);
         Client **at = &clients;
@@ -1006,12 +1089,12 @@ static void open_quietly(Client *c)
         c->next = *at;
         *at = c;
     }
-    if (blocks) hushed = true;
+    if (over) hushed = true;
     drag_check();
     restack();
     update_grabs();
     frame_draw(c);
-    settle_focus(blocks);  /* 遮られたウィンドウに入力させない */
+    settle_focus(over);  /* 遮られたウィンドウに入力させない */
 }
 
 /* アプリのウィンドウに加えた変更を元に戻し、root の (x, y) に置いて、枠を消す */
@@ -1086,8 +1169,7 @@ static void manage(Window w, bool existing, const Place *back)
     Client *c = calloc(1, sizeof *c);
     if (!c) return;
     trap_errors();
-    static unsigned long serial;
-    c->serial = ++serial;
+    c->serial = ++last_serial;
     c->win = w;
     XSelectInput(dpy, w, PropertyChangeMask | StructureNotifyMask | FocusChangeMask);  /* 読んでいる間の変更も受け取る */
     c->w = a.width;
@@ -1146,7 +1228,7 @@ static void manage(Window w, bool existing, const Place *back)
     c->shaped = shaped;
     c->next = clients;
     clients = c;
-    families_stale = true;
+    families_stale = circles_stale = true;
     client_place(c, c->x, c->y, c->w, c->h);
     set_extents(c);
     read_strut(c);
@@ -1210,6 +1292,7 @@ void client_manage(Window w, bool existing)
    フォーカスを持っていたウィンドウ */
 void client_adopted(Window focus)
 {
+    circles_stale = true;  /* 開いた順を直した */
     order_families();
     Client *c = holder_of(focus);
     if (c && c->unmanaged_type) c = NULL;
@@ -1238,6 +1321,14 @@ void client_unmanage(Client *c, bool withdrawn)
     trap_errors();
     if (withdrawn) {
         XUnmapWindow(dpy, c->win);  /* 合成の UnmapNotify だけが届いたときは、まだ表示されている */
+        if (c->maximized || c->fullscreen) {  /* 開き直したとき、元の大きさから始められるようにする */
+            Rect r = c->maximized ? c->saved : c->normal;
+            c->maximized = c->fullscreen = false;
+            c->type = choose_type(c);
+            if (c->rehinted) client_constrain(c, 0, &r.w, &r.h);
+            c->x = r.x, c->y = r.y;
+            XResizeWindow(dpy, c->win, r.w, r.h);
+        }
         /* もう一度開いたとき、win_gravity に従って同じ位置になるように戻す */
         int gx = 0, gy = 0;
         apply_gravity(c, c->old_border, &gx, &gy);
@@ -1284,10 +1375,11 @@ void client_release_all(bool restarting)
         unlink_client(c);
         trap_errors();
         if (restarting && (c->maximized || c->fullscreen) && !away) {
-            long v[13] = {c->saved.x, c->saved.y, c->saved.w, c->saved.h, c->normal.x, c->normal.y, c->normal.w, c->normal.h,
+            long v[18] = {c->saved.x, c->saved.y, c->saved.w, c->saved.h, c->normal.x, c->normal.y, c->normal.w, c->normal.h,
                           c->sdx, c->sdy, c->rehinted,
-                          c->fullscreen ? c->normal_filled : c->filled, c->sunmoved};
-            XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 13);
+                          c->fullscreen ? c->normal_filled : c->filled, c->sunmoved,
+                          c->home.x, c->home.y, c->home.w, c->home.h, (long)c->home_name};
+            XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 18);
         }
         if (away) forget_window(c);
         else let_go(c, c->x - c->dx + e.l - c->old_border, c->y - c->dy + e.t - c->old_border);
@@ -1310,6 +1402,11 @@ static Rect frame_rect(const Client *c)
 
 static Rect own_monitor(const Client *c)
 {
+    /* 広げたウィンドウが画面より大きいと、中央が隣のモニターに入ることがあるので、広げた先のモニターで決める。
+       モニターの大きさや並びが変わっても、同じ名前のものがあれば移さない */
+    Rect m;
+    if (c->homed || c->fullscreen || (c->maximized && c->filled))
+        return monitor_named(c->home_name, &m) ? m : monitor_at(c->home.x + c->home.w / 2, c->home.y + c->home.h / 2);
     Rect r = frame_rect(c);
     return monitor_at(r.x + r.w / 2, r.y + r.h / 2);
 }
@@ -1365,6 +1462,9 @@ static Rect fill_size(Client *c, Rect home, int *w, int *h)
 /* 全画面表示と最大化の大きさを当てはめる */
 static void fill_screen(Client *c, Rect home)
 {
+    c->home = home;
+    Rect named;  /* ミラー表示では、同じところに 2 つある。前と同じほうの名前を残す */
+    if (!monitor_named(c->home_name, &named) || memcmp(&named, &home, sizeof home)) c->home_name = monitor_name(home);
     if (c->fullscreen) {
         client_place(c, home.x, home.y, home.w, home.h);
         return;
@@ -1405,17 +1505,35 @@ void client_set_maximized(Client *c, bool on)
     if (c->maximized == on || c->unmanaged_type || (on && c->fixed)) return;
     drag_client_gone(c);
     if (on && !c->fullscreen) remember_origin(c);
+    const Rect home = own_monitor(c);  /* maximized を替える前に決める。前に広げた先は、もう関係ない */
     c->maximized = on;
     if (c->fullscreen) {  /* 全画面表示をやめたときに当てはめる */
         if (on) c->saved = c->normal, c->normal_filled = true;
         else c->normal = c->saved;
     } else if (on) {
         c->saved = (Rect){c->x, c->y, c->w, c->h};
-        fill_screen(c, own_monitor(c));
+        fill_screen(c, home);
     } else {
         place_back(c, c->saved);
     }
     ewmh_state(c);
+}
+
+/* 広げてから動かしたもの。画面より大きいと、サイズ変更ボタンが外に残る */
+static void shrink_moved(Client *c)
+{
+    int w, h;
+    if (!c->maximized) return;
+    const Rect m = fill_size(c, own_monitor(c), &w, &h);
+    if (w >= c->w && h >= c->h) return;
+    if (w > c->w) w = c->w;
+    if (h > c->h) h = c->h;
+    /* 枠の右下まで、モニターに入れる */
+    const Extents e = frame_extents(c);
+    int x = c->x, y = c->y;
+    if (x > m.x + m.w - e.l - w - e.r) x = m.x + m.w - e.l - w - e.r;
+    if (y > m.y + m.h - e.t - h - e.b) y = m.y + m.h - e.t - h - e.b;
+    client_place(c, x < m.x ? m.x : x, y < m.y ? m.y : y, w, h);
 }
 
 void client_set_fullscreen(Client *c, bool on)
@@ -1432,6 +1550,8 @@ void client_set_fullscreen(Client *c, bool on)
     } else {
         place_back(c, c->normal);
         c->filled = false;
+        shrink_moved(c);  /* 全画面表示の間に、モニターが小さくなった */
+        client_keep_reachable(c);
     }
     set_extents(c);
     ewmh_state(c);
@@ -1443,6 +1563,7 @@ void client_set_modal(Client *c, bool on)
     if (c->modal == on) return;
     if (!on && blocks_active(c)) hushed = false;
     c->modal = on;
+    circles_stale = true;
     ewmh_state(c);
     if (active) {
         reactivate(false);
@@ -1458,7 +1579,10 @@ static void refit(void)
     for (Client *c = clients; c; c = c->next) {
         Rect old = {c->x, c->y, c->w, c->h};
         if (c->fullscreen || (c->maximized && c->filled)) fill_screen(c, own_monitor(c));
-        else if (!app_places(c)) client_keep_reachable(c);
+        else if (!app_places(c)) {
+            shrink_moved(c);
+            client_keep_reachable(c);
+        }
         /* 操作しているウィンドウが変わったときだけ取り消す。押したときの位置と大きさは、もう使えない */
         if (c->x != old.x || c->y != old.y || c->w != old.w || c->h != old.h) drag_client_gone(c);
     }
@@ -1617,9 +1741,9 @@ static void keep_gravity(const Client *c, int w, int h, int *x, int *y)
 {
     int g = c->hints.flags & PWinGravity ? c->hints.win_gravity : NorthWestGravity;
     if (g == NorthEastGravity || g == EastGravity || g == SouthEastGravity) *x -= w - c->w;
-    if (g == NorthGravity || g == CenterGravity || g == SouthGravity) *x -= (w - c->w) / 2;
+    if (g == NorthGravity || g == CenterGravity || g == SouthGravity) *x -= w / 2 - c->w / 2;  /* 1 画素ずつ変えても、ずれがたまらない */
     if (g == SouthWestGravity || g == SouthGravity || g == SouthEastGravity) *y -= h - c->h;
-    if (g == WestGravity || g == CenterGravity || g == EastGravity) *y -= (h - c->h) / 2;
+    if (g == WestGravity || g == CenterGravity || g == EastGravity) *y -= h / 2 - c->h / 2;
 }
 
 void client_configure_request(XConfigureRequestEvent *e)
@@ -1633,7 +1757,12 @@ void client_configure_request(XConfigureRequestEvent *e)
         untrap_errors();
         return;
     }
-    if (e->value_mask & CWBorderWidth) c->old_border = e->border_width;
+    if (e->value_mask & CWBorderWidth) {
+        const int d = e->border_width - c->old_border;  /* 境界線の幅を変えても、外側の左上は動かない */
+        if (c->unmoved) c->dx -= d, c->dy -= d;
+        if ((c->maximized || c->fullscreen) && c->sunmoved) c->sdx -= d, c->sdy -= d;
+        c->old_border = e->border_width;
+    }
     int x = c->x, y = c->y, w = c->w, h = c->h;
     if (!c->maximized && !c->fullscreen) {
         if (e->value_mask & CWWidth) w = e->width;

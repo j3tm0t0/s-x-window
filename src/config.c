@@ -9,6 +9,7 @@ Config conf = {.announce = true, .beside = true};
 
 static const char *file;
 static int line;
+static bool unclosed;   /* この行に、閉じる引用符のない語があった */
 
 static void bad(const char *why, const char *what)
 {
@@ -22,6 +23,10 @@ static char *word(char **p)
     if (*s == '"') {
         s++;
         e = s + strcspn(s, "\"");
+        if (!*e && !unclosed) {
+            bad("閉じる引用符がない", s);
+            unclosed = true;
+        }
     } else {
         e = s + strcspn(s, " \t");
     }
@@ -60,22 +65,26 @@ static void set_menu(char *p)
 {
     char *which = word(&p), *label = word(&p);
     Menu *m = !strcmp(which, "apps") ? &conf.apps : !strcmp(which, "desktop") ? &conf.desktop : NULL;
+    if (unclosed) return;
     if (!m) bad("メニューの名前が違う", which);
     else if (!strcmp(label, "-") && !*p) menu_add(m, "", ACT_SEPARATOR, NULL);
     else if (!*label || !*p) bad("項目名とコマンドが要る", label);
     else menu_add(m, label, ACT_EXEC, p);
 }
 
-/* 値の後に余分な語があれば、理由を出して真を返す */
+/* 値の後に余分な語があれば、理由を出して真を返す。引用符が閉じていないときも真 */
 static bool extra(const char *rest)
 {
+    if (unclosed) return true;
     if (*rest) bad("余分な語がある", rest);
     return *rest;
 }
 
 static void parse(char *p)
 {
+    unclosed = false;
     char *key = word(&p);
+    if (unclosed) return;
     if (!strcmp(key, "menu")) {
         set_menu(p);
     } else if (!strcmp(key, "startup")) {
@@ -83,7 +92,7 @@ static void parse(char *p)
         else bad("コマンドが要る", key);
     } else if (!strcmp(key, "bind")) {
         char *k = word(&p), *act = word(&p);
-        if (strcmp(act, "exec") && extra(p)) return;
+        if (unclosed || (strcmp(act, "exec") && extra(p))) return;
         const char *why = keys_bind(k, act, p);
         if (why) bad(why, *act ? act : k);
     } else if (!strcmp(key, "color")) {

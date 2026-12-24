@@ -137,6 +137,19 @@ static int ratio(int n, int num, int den)
     return n < 0 ? -r : r;
 }
 
+/* ポインターが (x, y) にあるときの、破線の位置。タイトルバーが画面の外に出て、つかめなくならないようにする */
+static void title_place(int *x, int *y)
+{
+    const int keep = 16 * scale;
+    *x += d.from.x - d.rx;
+    *y += d.from.y - d.ry;
+    if (*x > screen_w - keep) *x = screen_w - keep;
+    if (*x < keep - d.r.w) *x = keep - d.r.w;
+    if (*y > screen_h - keep) *y = screen_h - keep;
+    if (*y < 0) *y = 0;
+    client_reachable(d.r.w, x, y);  /* 離したときと同じ位置に出す */
+}
+
 bool drag_key(KeySym k, unsigned int state)
 {
     if (!d.c || !d.keys) return false;
@@ -160,13 +173,24 @@ bool drag_key(KeySym k, unsigned int state)
     d.moved = true;
     const Rect old = d.r;
     drag_motion(d.kx, d.ky);
+    if (d.part == PART_TITLE && d.r.x == old.x && d.r.y == old.y) {
+        /* 上下に並んだモニターの境目では、タイトルバーが見えるところまで一度に移る。その先がなければ動かない */
+        const int sx = (d.kx > kx) - (d.kx < kx), sy = (d.ky > ky) - (d.ky < ky);
+        for (int gap = 16 * scale; gap <= screen_w + screen_h; gap += 16 * scale) {  /* モニターの間が空いていることもある */
+            int x = kx + sx * gap, y = ky + sy * gap;
+            title_place(&x, &y);
+            if ((x - old.x) * sx <= 0 && (y - old.y) * sy <= 0) continue;
+            drag_motion(kx + sx * gap, ky + sy * gap);
+            break;
+        }
+    }
     if (d.part == PART_TITLE) {  /* 画面の端で止まった分を数えると、逆の向きに同じ回数だけ押すまで動かなくなる */
         d.kx = d.r.x - d.from.x;
         d.ky = d.r.y - d.from.y;
         return true;
     }
     const int dx = d.kx - kx, dy = d.ky - ky;
-    if (d.r.w == old.w && d.r.h == old.h && s->flags & PAspect && d.from.w > 0 && d.from.h > 0) {
+    if (d.r.w == old.w && d.r.h == old.h && aspect_valid(s) && d.from.w > 0 && d.from.h > 0) {
         /* 縦横比が決まっていると、片方だけを変えても元に戻される。もう片方も同じ割合で変える */
         if (dx) d.ky += ratio(dx, d.from.h, d.from.w);
         else d.kx += ratio(dy, d.from.w, d.from.h);
@@ -176,9 +200,11 @@ bool drag_key(KeySym k, unsigned int state)
        最小や最大に達したときはためず、逆の向きのキーですぐに戻れるようにする */
     int w = d.from.w + d.kx, h = d.from.h + d.ky;
     const int rw = w, rh = h;
-    client_limit(d.c, min_w(d.c), &w, &h);
-    if (w == rw && h == rh) return true;
     const Extents e = frame_extents(d.c);
+    /* 縦横比を守るために枠の最小の幅より狭くなっていれば、量もその幅では止めない */
+    const int least = min_w(d.c);
+    client_limit(d.c, d.r.w - e.l - e.r < least ? 0 : least, &w, &h);
+    if (w == rw && h == rh) return true;
     const bool stuck = d.r.w == old.w && d.r.h == old.h;
     d.kx = (stuck ? d.r.w - e.l - e.r : w) - d.from.w;
     d.ky = (stuck ? d.r.h - e.t - e.b : h) - d.from.h;
@@ -193,6 +219,7 @@ void drag_request(Client *c, long rx, long ry, long dir, long button)
         if (d.c == c) drag_cancel();
         return;
     }
+    if (labs(rx) > 32767 || labs(ry) > 32767) return;  /* 画面の外。計算もあふれる */
     if (dir < 0 || dir > 10 || d.c || menu_active() || c->fullscreen || c->unmanaged_type) return;
     client_raise(c);
     if (c != active) return;
@@ -240,16 +267,9 @@ void drag_motion(int rx, int ry)
         bool reshape = d.r.w != e.l + c->w + e.r || d.r.h != e.t + c->h + e.b;
         d.r.w = e.l + c->w + e.r;
         d.r.h = e.t + c->h + e.b;
-        int x = d.from.x + rx - d.rx, y = d.from.y + ry - d.ry;
-        /* タイトルバーが画面の外に出て、つかめなくならないようにする */
-        int sw = screen_w, sh = screen_h, keep = 16 * scale;
-        if (x > sw - keep) x = sw - keep;
-        if (x < keep - d.r.w) x = keep - d.r.w;
-        if (y > sh - keep) y = sh - keep;
-        if (y < 0) y = 0;
-        desktop_clear_launcher(d.r.w, &x, y);
-        d.r.x = x;
-        d.r.y = y;
+        title_place(&rx, &ry);
+        d.r.x = rx;
+        d.r.y = ry;
         show_outline(reshape);
     } else {
         int w = d.from.w + d.sx * (rx - d.rx), h = d.from.h + d.sy * (ry - d.ry);
@@ -257,6 +277,7 @@ void drag_motion(int rx, int ry)
         d.want_h = h;
         client_constrain(c, min_w(c), &w, &h);
         d.r = (Rect){d.sx < 0 ? c->x + c->w - w : c->x, d.sy < 0 ? c->y + c->h - h : c->y, e.l + w + e.r, e.t + h + e.b};
+        client_reachable(d.r.w, &d.r.x, &d.r.y);
         show_outline(true);
     }
 }

@@ -56,12 +56,19 @@ struct Client {
     char *title;
     int ignore_unmap;
     bool mapped;
+    int circle;            /* 遮り合っている組の番号 */
+    int order, low;        /* 組を求めるときの作業用 */
+    bool on_chain;
+    struct Client *below;
     bool visited;          /* 代わりのモーダルなウィンドウを探すときの作業用 */
     Client *redirect;
     Time asked;            /* 閉じると、同じ接続のほかのウィンドウも閉じると知らせた時刻 */
     bool shaped;           /* 四角でない形を持つ (SHAPE) */
     bool grabbed;          /* 枠でボタンをグラブしている */
     int sdx, sdy;          /* 最大化する前の dx、dy */
+    Rect home;             /* 広げた先のモニター */
+    Atom home_name;        /* その名前 */
+    bool homed;            /* 次に広げるとき、home にあるモニターを使う */
     bool filled;           /* 最大化した位置から動かしていない */
     bool normal_filled;    /* 全画面表示にする前の filled */
     bool rehinted;         /* 最大化している間に WM_NORMAL_HINTS が変わった */
@@ -100,6 +107,8 @@ Time server_time(void);
 ATOMS(X)
 #undef X
 Rect monitor_at(int x, int y);
+Atom monitor_name(Rect r);
+bool monitor_named(Atom name, Rect *r);
 bool monitor_shows(int x, int y, int w, int keep);
 Rect work_area(Rect m);    /* m からパネルの分を除いた領域 */
 void trap_errors(void);
@@ -165,10 +174,12 @@ void client_raise(Client *c);             /* 最前面に出してアクティ�
 void client_lower(Client *c, bool next);
 void client_focus_lost(const Client *c);
 void client_focus_gained(Client *c);
+void client_reachable(int fw, int *x, int *y);
 void client_keep_reachable(Client *c);    /* タイトルバーをつかめる位置まで戻す */
 void client_place(Client *c, int x, int y, int w, int h);
 void client_constrain(const Client *c, int min_w, int *w, int *h);
 void client_limit(Client *c, int min_w, int *w, int *h);
+bool aspect_valid(const XSizeHints *s);
 void client_close(Client *c, Time when);
 bool client_has_siblings(const Client *c);
 void client_send_configure(const Client *c);
