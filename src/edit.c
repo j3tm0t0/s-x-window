@@ -500,17 +500,23 @@ static bool create(const char *name, const char *data, size_t n, bool *able)
     char dir[sizeof path], self[64];
     const char *slash = strrchr(name, '/');
     snprintf(dir, sizeof dir, "%.*s", slash == name ? 1 : slash ? (int)(slash - name) : 1, slash ? name : ".");
-    const int fd = getenv("SXW_NO_TMPFILE") ? -1 : open(dir, O_TMPFILE | O_WRONLY | O_CLOEXEC, 0666);  /* 環境変数は試験用 */
+    /* フォルダは 1 回だけ開く。書いている間に同じ場所が別のフォルダに替わると、前のフォルダの ACL のまま、新しいほうに入ってしまう */
+    const int at = getenv("SXW_NO_TMPFILE") ? -1 : open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);  /* 環境変数は試験用 */
+    const int fd = at < 0 ? -1 : openat(at, ".", O_TMPFILE | O_WRONLY | O_CLOEXEC, 0666);
     *able = fd >= 0;
-    if (fd < 0) return false;
+    if (fd < 0) {
+        if (at >= 0) close(at);
+        return false;
+    }
     snprintf(self, sizeof self, "/proc/self/fd/%d", fd);
     bool ok = put(fd, data, n);
-    if (ok && linkat(AT_FDCWD, self, AT_FDCWD, name, AT_SYMLINK_FOLLOW)) {
+    if (ok && linkat(AT_FDCWD, self, at, slash ? slash + 1 : name, AT_SYMLINK_FOLLOW)) {
         ok = false;
         *able = errno == EEXIST;  /* ハードリンクを作れない場所では、名前を付けられない */
     }
     const int e = errno;
     close(fd);
+    close(at);
     errno = e;
     return ok;
 }
