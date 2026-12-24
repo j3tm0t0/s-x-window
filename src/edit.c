@@ -460,6 +460,24 @@ static bool replaced(const struct stat *st, const struct stat *was)
            memcmp(&st->st_mtim, &was->st_mtim, sizeof st->st_mtim) || memcmp(&st->st_ctim, &was->st_ctim, sizeof st->st_ctim);
 }
 
+/* name がまだない場所を指すリンクなら、たどった先を out に入れる。リンクでなければ、そのまま入れる */
+static bool follow(char *out, size_t n, const char *name)
+{
+    char to[sizeof path], next[2 * sizeof path];
+    struct stat st;
+    if (snprintf(out, n, "%s", name) >= (int)n) return false;
+    for (int i = 0; !lstat(out, &st) && S_ISLNK(st.st_mode); i++) {
+        const ssize_t l = readlink(out, to, sizeof to - 1);
+        if (l <= 0 || i > 40) return errno = ELOOP, false;
+        to[l] = 0;
+        const char *slash = strrchr(out, '/');
+        if (*to == '/' || !slash) snprintf(next, sizeof next, "%s", to);
+        else snprintf(next, sizeof next, "%.*s/%s", (int)(slash - out), out, to);
+        if (snprintf(out, n, "%s", next) >= (int)n) return errno = ENAMETOOLONG, false;
+    }
+    return true;
+}
+
 /* 書き終えてから名前を替える。できない場所では、直接書く。was は、上書きしてよいかを確かめたときの様子。なかったなら NULL */
 static const char *write_to(const char *name, const struct stat *was)
 {
@@ -508,8 +526,13 @@ static const char *write_to(const char *name, const struct stat *was)
         free(coded);
         return late;
     }
-    snprintf(tmp, sizeof tmp, "%s.XXXXXX", to);
-    int fd = had && st.st_nlink == 1 && st.st_uid == getuid() ? mkostemp(tmp, O_CLOEXEC) : -1;
+    /* 元の名前が長くても作れるように、短い名前にする */
+    const char *slash = strrchr(to, '/');
+    if (slash) snprintf(tmp, sizeof tmp, "%.*s/.sxw-XXXXXX", (int)(slash - to), to);
+    else snprintf(tmp, sizeof tmp, ".sxw-XXXXXX");
+    const bool replace = had && st.st_nlink == 1 && st.st_uid == getuid();
+    int fd = replace ? mkostemp(tmp, O_CLOEXEC) : -1;
+    bool direct = !replace || (fd < 0 && (errno == EACCES || errno == EPERM));  /* 途中で失敗すると元の文書が壊れるので、ほかの理由では直接書かない */
     if (fd >= 0) {
         ok = put(fd, data, n);
         struct stat made_as;  /* フォルダに setgid があると、フォルダのグループになっている */
@@ -529,21 +552,30 @@ static const char *write_to(const char *name, const struct stat *was)
         if (ok && rename(tmp, to)) ok = false, e = errno;
         if (!ok) unlink(tmp);
         errno = e;
+        direct = !ok && e == EPERM;
     }
-    if (!ok && (fd < 0 || errno == EPERM)) {
+    if (direct) {
         /* 新しい文書は、ふつうに作る。読める人は、umask かフォルダの既定の ACL で決まる。その間にほかのアプリが作ったものには
            上書きしない。まだない場所を指しているリンクなら、その場所に作る */
-        struct stat link;
-        const bool dangling = !had && !lstat(to, &link) && S_ISLNK(link.st_mode);
-        fd = open(to, O_WRONLY | O_CREAT | O_CLOEXEC | (had || dangling ? 0 : O_EXCL), 0666);
-        const bool made_new = fd >= 0 && !had && !dangling;
+        char end[sizeof path];
+        struct stat last;
+        fd = had ? open(to, O_WRONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+             : follow(end, sizeof end, to) ? open(end, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666) : -1;
+        const bool made_new = fd >= 0 && !had;
+        if (had && fd >= 0 && (fstat(fd, &last) || !S_ISREG(last.st_mode) || replaced(&last, was))) {  /* 開くまでの間に替わった */
+            close(fd);
+            free(real);
+            free(made);
+            free(coded);
+            return late;
+        }
         ok = fd >= 0 && put(fd, data, n) && !ftruncate(fd, n);
         int e = errno;
         if (fd >= 0 && close(fd)) ok = false;
         else errno = e;
         if (!ok && made_new) {  /* 途中までのものを残さない */
             e = errno;
-            unlink(to);
+            unlink(end);
             errno = e;
         }
     }

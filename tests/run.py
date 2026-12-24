@@ -6349,6 +6349,22 @@ def edit_files(t):
             assert f.read() == big, "保存した"
         app_window(t, "edit").kill_client()
         t.settle(0.3)
+        long = home + "/" + "n" * 255                               # 名前が長くても、別のファイルに書き終えてから置き換える
+        with open(long, "w") as f:
+            f.write("a")
+        before = os.stat(long).st_ino
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", long)
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        t.key("x")
+        t.key("Control_L", "s")
+        t.settle(0.4)
+        with open(long) as f:
+            eq(f.read(), "xa")
+        assert os.stat(long).st_ino != before, "直接書いた"
+        eq([n for n in os.listdir(home) if n.startswith(".sxw")], [])
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
         kanji = ("あ" * 40 + "\n").encode("euc-jp") * 36000          # 3 M バイト弱。UTF-8 では 4 M バイトを超える
         with open(home + "/kanji", "wb") as f:
             f.write(kanji)
@@ -6673,6 +6689,7 @@ def iconmnt_app(t):
         t.settle(0.3)
         t.key("Return")
         wait(lambda: not app_window(t, "iconmnt"), "閉じない")
+        os.chmod(tmp + "/home/b c.txt", 0o755)                              # 実行できるファイルでも、決めた絵とコマンドを使う
         files = open_app(t, "files")
         fx, fy = item_at(t, files, 1)
         t.move(0, 0)

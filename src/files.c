@@ -154,6 +154,12 @@ void draw_cleaner(Canvas *v, int x, int y)
 
 static void picture(Canvas *v, const Item *it, int x, int y)
 {
+    const Type *t = it->type == FILE_ || it->type == PROGRAM ? type_for(it) : NULL;
+    if (t && t->drawn) {
+        for (int j = 0; j < ICON_H; j++)
+            for (int i = 0; i < ICON_W; i++) dot(v, x + i, y + j, t->dot[j][i]);
+        return;
+    }
     switch (it->type) {
     case FOLDER:
         box(v, x + 6, y + 3, x + 20, y + 12, L);
@@ -161,14 +167,7 @@ static void picture(Canvas *v, const Item *it, int x, int y)
         fill(v, x + 9, y + 11, x + 35, y + 11, D);
         fill(v, x + 9, y + 12, x + 35, y + 12, W);
         break;
-    case FILE_: {
-        const Type *t = type_for(it);
-        if (t && t->drawn) {
-            for (int j = 0; j < ICON_H; j++)
-                for (int i = 0; i < ICON_W; i++) dot(v, x + i, y + j, t->dot[j][i]);
-        } else draw_paper(v, x, y);
-        break;
-    }
+    case FILE_: draw_paper(v, x, y); break;
     case PROGRAM:
         box(v, x + 7, y + 3, x + 37, y + 26, L);
         fill(v, x + 9, y + 5, x + 35, y + 8, D);
@@ -599,7 +598,7 @@ static void open_item(int i)
     char p[8192];
     if (!join(p, sizeof p, here, it->name)) return;
     if (it->type == FOLDER) open_own("files", p);
-    else if (it->type == FILE_ && type_for(it) && *type_for(it)->command) {
+    else if (type_for(it) && *type_for(it)->command) {
         char cmd[TYPE_COMMAND + 8];
         snprintf(cmd, sizeof cmd, "%s \"$1\"", type_for(it)->command);
         if (found(cmd)) app_run((const char *const[]){"/bin/sh", "-c", cmd, "sh", p, NULL});
