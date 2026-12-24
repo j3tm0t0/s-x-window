@@ -6,6 +6,8 @@ s-x-window (0.2.0) resolute; urgency=medium
   * Keep maximized windows clear of the icons at the left by default.
   * Add a clock, a calculator, a character picker, a clipboard viewer and memory
     information that look like the ones of SX-Window.
+  * Add file windows, a drive tray and a trash can.
+  * Add a text editor, a terminal, a control panel and an icon editor.
   * Register the open windows, and open them again at the next login.
   * Fix window placement, modal windows, scaling and menus in rare cases.
   * Suspend with the power button, and ask how to quit when quitting.

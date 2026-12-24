@@ -10,8 +10,8 @@ Rules-Requires-Root: no
 Package: s-x-window
 Architecture: any
 Depends: ${misc:Depends}, ${shlibs:Depends}
-Recommends: xserver-xorg | xserver, xterm | x-terminal-emulator, wireplumber
-Suggests: lightdm | x-display-manager, xinit
+Recommends: xserver-xorg | xserver, wireplumber, xdg-utils
+Suggests: lightdm | x-display-manager, xinit, udisks2
 Provides: x-window-manager
 Description: window manager that looks and works like SX-Window on the X68000
  S-X-Window recreates the look and the operation of SX-Window, the GUI of the

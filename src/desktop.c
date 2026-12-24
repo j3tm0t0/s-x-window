@@ -11,7 +11,8 @@
 #define CELL_W 45
 #define CELL_H 31
 
-Window launcher;
+Window launcher, shortcut[SHORTCUTS];
+static const char *const shortcut_app[SHORTCUTS] = {"files", "trash"};
 static Menu menu_logo, menu_machine, menu_desktop, menu_window, menu_quit;
 
 /* 幅 2 ドットの線を引く */
@@ -169,17 +170,13 @@ static void add_own(Menu *m, const char *label, const char *name)
 
 static void add_default_apps(void)
 {
-    add_app("文書編集", CMDS("gnome-text-editor --standalone", "mousepad", "gedit", "featherpad", "kate", "xedit"));
-    /* ptyxis は、外側のデスクトップで動いていると、そちらにウィンドウを開いてしまう */
-    char *term = realpath("/usr/bin/x-terminal-emulator", NULL);
-    bool ptyxis = term && strstr(term, "/ptyxis");
-    free(term);
-    add_app("コンソール", CMDS(ptyxis ? "ptyxis --standalone" : "x-terminal-emulator", "ptyxis --standalone", "gnome-terminal", "xterm"));
+    add_own(&menu_machine, "文書編集", "edit");
+    add_own(&menu_machine, "コンソール", "console");
     add_own(&menu_machine, "文字選択", "chars");
     add_own(&menu_machine, "電卓", "calc");
     add_own(&menu_machine, "時計", "clock");
-    add_app("コントロールパネル",
-            CMDS("XDG_CURRENT_DESKTOP=GNOME gnome-control-center", "xfce4-settings-manager", "lxqt-config"));
+    add_own(&menu_machine, "コントロールパネル", "panel");
+    add_own(&menu_machine, "アイコンメンテ", "iconmnt");
     add_app("ブラウザ", CMDS("x-www-browser", "firefox", "chromium", "google-chrome"));  /* SX-Window にはない */
 }
 
@@ -192,6 +189,7 @@ static void build_menus(void)
 {
     menu_add(&menu_logo, "シェル情報", ACT_ABOUT, NULL);
     add_own(&menu_logo, "メモリ情報", "meminfo");
+    add_own(&menu_logo, "ドライブトレイ", "drives");
     add_own(&menu_logo, "画面状態の記憶", "screenstate");
     add_own(&menu_logo, "クリップボード", "clipboard");
     menu_add(&menu_logo, "全クローズ", ACT_CLOSE_ALL, NULL);
@@ -228,6 +226,10 @@ void desktop_init(void)
     launcher = XCreateWindow(dpy, root, m.x, m.y, CELL_W * scale, 3 * CELL_H * scale, 0, CopyFromParent, InputOutput,
                              CopyFromParent, CWOverrideRedirect | CWBackPixmap | CWEventMask | CWCursor, &a);
     XMapRaised(dpy, launcher);
+    for (int i = 0; i < SHORTCUTS; i++)
+        shortcut[i] = XCreateWindow(dpy, root, m.x, m.y, CELL_W * scale, CELL_H * scale, 0, CopyFromParent, InputOutput,
+                                    CopyFromParent, CWOverrideRedirect | CWBackPixmap | CWEventMask | CWCursor, &a);
+    desktop_place();
 }
 
 /* モニターの構成が変わったとき、左端のアイコンを見える位置に移す */
@@ -235,16 +237,62 @@ void desktop_place(void)
 {
     Rect m = monitor_at(0, 0);
     XMoveWindow(dpy, launcher, m.x, m.y);
+    for (int i = 0; i < SHORTCUTS; i++) {
+        int y = m.h - (SHORTCUTS - i) * (CELL_H + 14) * scale;
+        XMoveWindow(dpy, shortcut[i], m.x, m.y + y);
+        if (y < 3 * CELL_H * scale) XUnmapWindow(dpy, shortcut[i]);  /* 上のアイコンと重なる */
+        else {
+            XLowerWindow(dpy, shortcut[i]);
+            XMapWindow(dpy, shortcut[i]);
+        }
+    }
+}
+
+bool desktop_owns(Window w)
+{
+    for (int i = 0; i < SHORTCUTS; i++)
+        if (w == shortcut[i]) return true;
+    return w == launcher;
+}
+
+static void shortcut_draw(int i)
+{
+    Canvas v = canvas_new(CELL_W, CELL_H, K);
+    fill(&v, 0, 0, CELL_W - 2, CELL_H - 2, W);
+    fill(&v, 1, 1, CELL_W - 2, CELL_H - 2, D);
+    if (i == 0) draw_home(&v, 0, 0);
+    else draw_cleaner(&v, 0, -1);
+    blit(&v, shortcut[i], 0, 0, 0);
+    canvas_free(&v);
 }
 
 void desktop_expose(Window w)
 {
     if (w == launcher) launcher_draw();
+    for (int i = 0; i < SHORTCUTS; i++)
+        if (w == shortcut[i]) shortcut_draw(i);
+}
+
+/* 続けて 2 回押したら開く */
+static void shortcut_press(int i, const XButtonEvent *e)
+{
+    static int last = -1;
+    static Time at;
+    if (e->button != Button1) return;
+    if (i == last && (uint32_t)(e->time - at) < 500) {
+        char cmd[96];
+        snprintf(cmd, sizeof cmd, "exec \"$SXW_SELF\" -scale %d -app %s", scale, shortcut_app[i]);
+        spawn(cmd);
+        i = -1;
+    }
+    last = i;
+    at = e->time;
 }
 
 void desktop_tini(void)
 {
     XDestroyWindow(dpy, launcher);
+    for (int i = 0; i < SHORTCUTS; i++) XDestroyWindow(dpy, shortcut[i]);
     menu_clear(&menu_logo);
     menu_clear(&menu_machine);
     menu_clear(&menu_desktop);
@@ -261,6 +309,11 @@ void desktop_press(const XButtonEvent *e)
     }
     /* ほかのボタンを押したまま外に出て押すと、外の座標で届く */
     if (e->x < 0 || e->y < 0 || e->x >= CELL_W * scale) return;
+    for (int i = 0; i < SHORTCUTS; i++)
+        if (e->window == shortcut[i]) {
+            shortcut_press(i, e);
+            return;
+        }
     int cell = e->y / scale / CELL_H;
     if (e->button == Button3) {
         if (cell == 0) menu_open(&menu_logo, e->x_root, e->y_root);

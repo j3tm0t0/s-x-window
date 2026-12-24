@@ -9,10 +9,13 @@ import select
 import shlex
 import shutil
 import signal
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import traceback
 
@@ -59,8 +62,8 @@ def rows(*labels):
     return {name: 16 * i + 10 for i, name in enumerate(labels)}
 
 
-LOGO = rows("シェル情報", "メモリ情報", "画面状態の記憶", "クリップボード", "全クローズ", "", "再起動", "終了")
-MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "ブラウザ")
+LOGO = rows("シェル情報", "メモリ情報", "ドライブトレイ", "画面状態の記憶", "クリップボード", "全クローズ", "", "再起動", "終了")
+MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "アイコンメンテ", "ブラウザ")
 
 class Session:
     def __init__(self, scale=1, size="768x512", wm_args=(), start=True, server=()):
@@ -2778,9 +2781,9 @@ def menu_looks(t):
     t.grab()
     px = lambda i, j: t.px(x + i * s, y + j * s)
     eq([px(i, 1) for i in range(1, 152)], [W] * 151)
-    eq([px(1, j) for j in range(1, 130)], [W] * 129)
-    eq([px(i, 130) for i in range(1, 153)], [K] * 152)
-    eq([px(152, j) for j in range(2, 131)], [K] * 129)
+    eq([px(1, j) for j in range(1, 146)], [W] * 145)
+    eq([px(i, 146) for i in range(1, 153)], [K] * 152)
+    eq([px(152, j) for j in range(2, 147)], [K] * 145)
     eq({px(i, 18) for i in range(2, 13)}, {D})
     eq({px(i, 33) for i in range(80, 152)}, {D})
     eq({px(i, 34) for i in range(2, 152)}, {L})
@@ -3987,18 +3990,18 @@ def restart_without_binary(t):
 
 @test()
 def launch_app(t):
-    t.press_menu(22, 45, 16 * 4 + 10)                   # 時計
+    t.press_menu(22, 45, MACHINE["時計"])
     wait(lambda: app_window(t, "clock"), "時計が開かない")
 
 
 @test()
-def control_panel_and_display(t):
+def launch_candidates(t):
     """-display の指定が子にも伝わる。1 つ目の候補がなければ、次の候補を使う"""
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
     with tempfile.TemporaryDirectory() as tmp:
-        app = os.path.join(tmp, "xfce4-settings-manager")
-        os.mkdir(os.path.join(tmp, "gnome-control-center"))     # 同じ名前のディレクトリは起動できない
+        app = os.path.join(tmp, "firefox")
+        os.mkdir(os.path.join(tmp, "x-www-browser"))     # 同じ名前のディレクトリは起動できない
         with open(app, "w") as f:
             f.write(f'#!/bin/sh\necho "$DISPLAY $GDK_BACKEND $WAYLAND_DISPLAY" > {tmp}/out.tmp\n/bin/mv {tmp}/out.tmp {tmp}/out\n')
         os.chmod(app, 0o755)
@@ -4006,8 +4009,8 @@ def control_panel_and_display(t):
         del env["DISPLAY"]
         t.wm_env = env
         t.start_wm("-display", t.name)
-        t.press_menu(22, 45, 16 * 5 + 10)
-        wait(lambda: os.path.exists(tmp + "/out"), "コントロールパネルが起動しない")
+        t.press_menu(22, 45, MACHINE["ブラウザ"])
+        wait(lambda: os.path.exists(tmp + "/out"), "ブラウザが起動しない")
         with open(tmp + "/out") as f:
             eq(f.read().split(), [t.name, "x11"])
 
@@ -4239,7 +4242,7 @@ def browser_item(t):
         os.chmod(tmp + "/x-www-browser", 0o755)
         t.wm_env = dict(t.env(), PATH=tmp + ":" + FAKE_BIN + ":/usr/bin:/bin")
         t.start_wm()
-        t.press_menu(22, 45, 16 * 6 + 10)
+        t.press_menu(22, 45, MACHINE["ブラウザ"])
         wait(lambda: os.path.exists(tmp + "/out"), "ブラウザが起動しない")
 
 
@@ -4416,6 +4419,61 @@ while True:
     open_app(t, "clipboard")
     assert select.select([p.stdout], [], [], 8)[0], "最後まで受け取らない"
     eq(p.stdout.readline(), b"sent\n")
+
+
+@test()
+def clipboard_mixed_incr(t):
+    """分けて送られてきた中身の種類が途中で変われば、受け取らない。終わりを知らせる空のものだけなら、種類が違ってもよい"""
+    code = """
+import sys
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+a = d.intern_atom
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+text, raw, parts, to = a("UTF8_STRING"), a("RAW"), [], None
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionRequest:
+        if e.target == text:
+            parts = ([(text, b"12"), (raw, b"34"), (text, b"")] if sys.argv[1] == "mixed" else [(text, b"12"), (raw, b"")]
+                     if sys.argv[1] == "plain" else [(text, b"12")])
+            to = e.requestor.id, e.property
+            e.requestor.change_attributes(event_mask=X.PropertyChangeMask)
+            e.requestor.change_property(e.property, a("INCR"), 32, [4])
+        else:
+            e.property = X.NONE
+        e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                     target=e.target, property=e.property))
+    elif e.type == X.PropertyNotify and e.state == X.PropertyDelete and to == (e.window.id, e.atom) and parts:
+        kind, data = parts.pop(0)
+        e.window.change_property(e.atom, kind, 8, data)
+    d.flush()
+"""
+    open_app(t, "calc")
+    for how, want in (("mixed", b"0"), ("plain", b"12")):
+        p = subprocess.Popen([sys.executable, "-c", code, how], env=t.env(), stdout=subprocess.PIPE)
+        t.procs.append(p)
+        eq(p.stdout.readline(), b"ok\n")
+        t.key("Control_L", "v")
+        t.settle(1)
+        t.key("Control_L", "c")
+        t.settle(0.3)
+        eq((how, clipboard(t).encode()), (how, want))
+        p.kill()
+    p = subprocess.Popen([sys.executable, "-c", code, "stalled"], env=t.env(), stdout=subprocess.PIPE)   # 途中で止まる
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+    t.run(t.wm_path, "-scale", "1", "-app", "clipboard")
+    wait(lambda: app_window(t, "clipboard"), "開かない")
+    t.settle(0.5)
+    began = time.time()
+    t.key("Escape")                                     # 5 秒待つ間も閉じられる
+    wait(lambda: not app_window(t, "clipboard"), "閉じない")
+    assert time.time() - began < 2, "すぐに閉じない"
 
 
 @test()
@@ -4627,6 +4685,12 @@ def chars_app(t):
     t.drag(x + 366 * s, y + 110 * s, x + 366 * s, y - 50 * s)       # 先頭まで戻る
     cell(2, 1)
     eq(send()[-1], "A")
+    n = len(send())
+    t.drag(x + 366 * s, y + 20 * s, x + 366 * s, y + 190 * s)
+    t.key("space")                                      # 選んだ文字が見えていなければ、入れずに見えるところへ戻す
+    eq(len(send()), n)
+    t.key("space")
+    eq(send()[n - 1:], "AA")
     t.key("Escape")
     wait(lambda: not app_window(t, "chars"), "Esc で閉じない")
 
@@ -4722,6 +4786,19 @@ def stop_wm(t):
     t.wm.wait(10)
 
 
+def screen_command(cwd, *args, each=False):
+    """登録するときと同じ書き方のコマンド"""
+    q = lambda s: "'" + str(s).replace("'", "'\\''") + "'"
+    args = [shutil.which(args[0]), *args[1:]]
+    return f"cd {q(cwd)} 2>/dev/null && " + "export SXW_EACH=$$ && " * each + "exec " + " ".join(map(q, args))
+
+
+def shell_file(path, code):
+    with open(path, "w") as f:
+        f.write(code + "\n")
+    return path
+
+
 def saved_screen(tmp):
     try:
         with open(tmp + "/s-x-window/screen") as f:
@@ -4778,7 +4855,7 @@ def start_screen_dialog(t):
         t.click(x + 60 * s, y + 57 * s)                 # 現在の画面を登録。ダイアログ自身は含まない
         closed()
         wait(lambda: saved_screen(tmp), "登録しない")
-        eq([r[1:] for r in saved_screen(tmp)], [["clock", "S-x-window", 'exec "$SXW_SELF" -app clock']])
+        eq([r[1:] for r in saved_screen(tmp)], [["clock", "S-x-window", "exec \"$SXW_SELF\" '-app' 'clock'"]])
         with open(settings, "w") as f:                  # 開いた後で、もう一方の設定が変わっても戻さない
             f.write("always 0\nat-exit 0\n")
         x, y = dialog()
@@ -4853,14 +4930,17 @@ def session_real_command(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # 開かないままのアプリ
-            f.write("1 2 30 40 0 7\tgone\tGone\ttrue\n5 6 30 40 0 -7\tother\tGone\ttrue\n1 2 30 40 0 7\tgone\tGone\t\n")
+            true = screen_command(tmp, "true")
+            f.write(f"1 2 30 40 0 7\tgone\tGone\t{true}\n5 6 30 40 0 -7\tother\tGone\t{true}\n1 2 30 40 0 7\tgone\tGone\t\n")
         state_home(t, tmp)
         code = ("import sys, time; from Xlib import X, Xatom, display; d = display.Display(); "
                 "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); w.set_wm_class('forged', 'Forged'); "
                 "w.change_property(d.intern_atom('WM_COMMAND'), Xatom.STRING, 8, b'evil\\0'); "
                 "w.change_property(d.intern_atom('_NET_WM_PID'), Xatom.CARDINAL, 32, [int(sys.argv[1])]); "
                 "w.map(); d.sync(); time.sleep(100)")
-        args = ["python3", "-c", code, str(t.wm.pid)]
+        with open(tmp + "/forged.py", "w") as f:
+            f.write(code)
+        args = ["python3", tmp + "/forged.py", str(t.wm.pid)]
         t.procs.append(subprocess.Popen(args, env=t.env()))
         wait(lambda: len(client_list(t)) == 1, "開かない")
         far = t.window(100, 60, "far")
@@ -4869,7 +4949,7 @@ def session_real_command(t):
         t.d.sync()
         stop_wm(t)
         forged, *gone = saved_screen(tmp)                       # 待っている間は残す。番号は重ならない
-        eq([r[1:] for r in gone], [["gone", "Gone", "true"], ["other", "Gone", "true"], ["gone", "Gone", ""]])
+        eq([r[1:] for r in gone], [["gone", "Gone", true], ["other", "Gone", true], ["gone", "Gone", ""]])
         a, b, c = (int(r[0].split()[5]) for r in gone)
         assert a == c and a < 0 and b < 0 and a != b, (a, b, c)
         eq(forged[1:3], ["forged", "Forged"])
@@ -4886,9 +4966,9 @@ def session_same_class(t):
                 f.writelines("\t".join(r) + "\n" for r in rows)
         def positions():
             return sorted(t.frame(w)[:2] for w in client_windows(t))
-        cd = f"cd {shlex.quote(os.getcwd())} 2>/dev/null && ".replace("cd /", "cd '/", 1).replace(" 2>", "' 2>", 1)
-        late = "sleep 1.5; exec xclock -geometry 60x60"
-        rows(("50 60 100 100 0 0", "xclock", "XClock", late), ("300 200 120 120 0 0", "xclock", "XClock", "exec xclock"))
+        late = screen_command(tmp, "sh", shell_file(tmp + "/late.sh", "sleep 1.5; exec xclock -geometry 60x60"))
+        rows(("50 60 100 100 0 0", "xclock", "XClock", late),
+             ("300 200 120 120 0 0", "xclock", "XClock", screen_command(tmp, "xclock")))
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.3)
@@ -4899,8 +4979,8 @@ def session_same_class(t):
         t.wm.kill()                                     # 異常終了。ウィンドウは残る
         t.wm.wait()
         t.settle(0.3)
-        rows(("50 60 100 100 0 0", "xclock", "XClock", cd + "exec '/usr/bin/xclock' '-geometry' '60x60'"),
-             ("300 200 120 120 0 0", "xclock", "XClock", cd + "exec '/usr/bin/xclock'"),
+        rows(("50 60 100 100 0 0", "xclock", "XClock", screen_command(tmp, "xclock", "-geometry", "60x60")),
+             ("300 200 120 120 0 0", "xclock", "XClock", screen_command(tmp, "xclock")),
              ("400 50 145 149 0 0", "calc", "S-x-window", 'exec "$SXW_SELF" -app calc'))
         t.start_wm()
         wait(lambda: len(client_list(t)) == 3, "開かない")
@@ -4932,7 +5012,7 @@ time.sleep(100)
         with open(tmp + "/s-x-window/screen", "w") as f:
             for n, (name, delay) in enumerate((("a", 1.5), ("b", 0))):
                 for i in range(2):
-                    cmd = f"cd {tmp}; exec {sys.executable} two.py {delay} {name}" if not i else ""
+                    cmd = screen_command(tmp, sys.executable, "two.py", delay, name) if not i else ""
                     f.write(f"{100 + 200 * i} {100 + 150 * n} 80 50 0 {n + 1}\ttwo{i}\tTwo\t{cmd}\n")
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 4, "開かない")
@@ -4974,9 +5054,11 @@ time.sleep(100)
         try:
             os.makedirs("/snap/web/1")
             shutil.copy(os.path.realpath(sys.executable), "/snap/web/1/python")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
             for exe, name, env in (("/snap/web/1/python", "good", "web"), ("/snap/web/1/python", "bad", "web;x"),
                                    (sys.executable, "plain", "web")):
-                t.procs.append(subprocess.Popen([exe, "-c", code.replace("\n", ";").strip(";"), name],
+                t.procs.append(subprocess.Popen([exe, tmp + "/app.py", name],
                                                 env=dict(t.env(), SNAP_INSTANCE_NAME=env, PYTHONHOME=sys.base_prefix)))
             wait(lambda: len(client_list(t)) == 3, "開かない")
             stop_wm(t)
@@ -5018,6 +5100,18 @@ time.sleep(100)
         stop_wm(t)
         rows = saved_screen(tmp)
         eq([(r[1], shlex.split(r[3])[5]) for r in rows], [("stayed", tmp + "/./python")])
+        os.remove(tmp + "/s-x-window/screen")
+        t.start_wm()                                    # 絶対パスのスクリプトに、相対パスの引数を渡したとき
+        for p in t.procs:
+            if p.args[0] == "./python":
+                p.kill()
+        wait(lambda: not client_list(t), "閉じない")
+        for name in ("stayed", "moved"):
+            t.procs.append(subprocess.Popen([shutil.which("python3"), tmp + "/app.py", name, "docs/data.txt"], cwd=tmp,
+                                            env=dict(t.env(), PWD=tmp)))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq([r[1] for r in saved_screen(tmp)], ["stayed"])
         for p in t.procs:
             p.kill()
         t.settle(0.3)
@@ -5059,6 +5153,7 @@ int main(int n, char **v) {
             t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=at, env=dict(t.env(), PWD=pwd)))
         os.rmdir(tmp + "/gone")
         os.mkdir(tmp + "/gone (deleted)")
+        # 引数に直接書いたプログラムは、何を実行するか調べられないので登録しない
         t.procs.append(subprocess.Popen(["python3", "-c", "import time; from Xlib import X, display; d = display.Display(); "
                                          "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); "
                                          "w.set_wm_class('inline', 'Inline'); w.map(); d.sync(); time.sleep(100)  # " + "x" * 300],
@@ -5071,7 +5166,7 @@ int main(int n, char **v) {
         t.procs.append(subprocess.Popen([tmp + "/alias", "app.py", "alias"], cwd=tmp, env=dict(t.env(), PWD="/")))
         wait(lambda: len(client_list(t)) == 11, "開かない")
         stop_wm(t)
-        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "-c", "app.py"]))
+        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "app.py"]))
 
 
 @test()
@@ -5388,10 +5483,21 @@ time.sleep(100)
         os.symlink(shared + "/app.py", tmp + "/link.py")
         os.symlink(shared + "/gone", tmp + "/dangling")
         os.symlink(shared + "/app.py", tmp + "/module.py")
+        os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
+        os.symlink(shared + "/app.py", tmp + "/-app.py")
+        os.mkfifo(shared + "/fifo")
+        os.symlink(shared + "/run", tmp + "/linked.sh")
+        os.symlink(shared + "/run", tmp + "/linked file")
+        shutil.copy(tmp + "/run", tmp + "/own.sh")
+        os.mkdir(tmp + "/my share")
+        shutil.copy(tmp + "/run", tmp + "/my share")
+        os.chmod(tmp + "/my share", 0o777)
+        shutil.copy(tmp + "/app.py", tmp + "/-own.py")
         os.mkdir(tmp + "/deep")
         os.symlink(shared + "/app.py", tmp + "/deep/__main__.py")
         os.mkdir(shared + "/pack")
-        open(shared + "/a b.txt", "w").close()              # 実行しない文書
+        for at in (shared, tmp):
+            open(at + "/a b.txt", "w").close()
         os.symlink(tmp + "/app.py", shared + "/middle")     # リンクの途中だけが、書き換えられるところにある
         os.symlink(shared + "/middle", tmp + "/twice.py")
         os.mkdir(tmp + "/open")
@@ -5404,27 +5510,47 @@ time.sleep(100)
         if not os.getuid():
             os.chown(tmp + "/team", 0, 100)             # 利用者のいるグループ (users)
             subprocess.run(["useradd", "-M", "-g", "100", "sxw-other"], check=False, capture_output=True)
-        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sleep 1 2>/dev/null; cd /usr/bin"), tmp),
+        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sh " + tmp + "/run /dev/null"), tmp),
                           ((tmp + "/app.py", "m", "cd " + shared + " && ./run"), tmp),
-                          ((tmp + "/app.py", "ok5", "--log=" + shared + "/a b.txt", shared + "/a b.txt"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
+                          ((tmp + "/app.py", "v", shared + "/a b.txt"), tmp), ((tmp + "/app.py", "w", "--log=" + shared + "/a b.txt"), tmp),
+                          ((tmp + "/app.py", "ok5", "--log=" + tmp + "/a b.txt", tmp + "/a b.txt", "/dev/null"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
                           ((tmp + "/team/app.py", "g" if not os.getuid() else "ok6"), tmp),
                           ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp),
                           ((tmp + "/app.py", "i", "-e", tmp + "/dangling"), tmp),
                           ((tmp + "/twice.py", "j"), tmp), ((tmp + "/app.py", "k", "sh", "gone"), shared),
                           ((tmp + "/app.py", "n", "python3", "-m", "pack"), shared),
                           (("-m", "module", "p"), tmp), (("-m", "deep", "q"), tmp), (("-m", "app", "ok7"), tmp),
-                          ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
+                          (("--", "-app.py", "y4"), tmp),
+                          ((tmp + "/app.py", "y5", f"sh '{tmp}/my share/run'"), tmp),
+                          ((tmp + "/app.py", "y6", f"sh {tmp}/my\\ share/run"), tmp),
+                          ((tmp + "/app.py", "y7", "sh $PWD/run"), tmp),
+                          ((tmp + "/app.py", "y8", f"sh -c \"sh '{tmp}/my share/run'\""), tmp),
+                          ((tmp + "/app.py", "y9", "cd deep && sh run.sh"), tmp), (("--", "-own.py", "ok9"), tmp),
+                          ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
+                          ((tmp + "/app.py", "yg", "sh linked.sh"), tmp), ((tmp + "/app.py", "ok93", "sh own.sh"), tmp),
+                          ((tmp + "/app.py", "yj", "./run;true"), tmp),
+                          ((tmp + "/app.py", "ok94", "mailto:a@example.com?subject=x&body=y"), tmp),
+                          ((tmp + "/app.py", "yh", 'sh "linked file"'), tmp), ((tmp + "/app.py", "yi", "sh linked\\ file"), tmp),
+                          ((tmp + "/app.py", "yd", "-Iopen"), tmp), ((tmp + "/app.py", "ye", "-Iopen/none"), tmp),
+                          ((tmp + "/app.py", "yf", "--lib:open"), tmp), ((tmp + "/app.py", "ok92", "-Ideep"), tmp),
+                          ((tmp + "/app.py", "yc", "~/run"), tmp), ((tmp + "/app.py", "ok91", "https://example.com/?a=1&b=~2*"), tmp),
+                          ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "u", "python3", "-m", "bytes"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
                           ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
                           ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
-                          ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
+                          ((tmp + "/app.py", "ok2", tmp + "/run", tmp + "/app.py"), tmp),
+                          ((tmp + "/app.py", "x", "-jar", shared + "/app.py"), tmp),
+                          ((tmp + "/app.py", "y", "-cp", tmp + "/run:" + shared + "/run"), tmp),
+                          ((tmp + "/app.py", "z", "-I" + shared), tmp),
+                          ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
+                          ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 25, "開かない")
+        wait(lambda: len(client_list(t)) == 55, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92", "ok93", "ok94"])
 
 
 @test()
@@ -5435,7 +5561,7 @@ def session_closed_while_opening(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:
-            f.write("100 100 100 100 0 7\txclock\tXClock\texec xclock\n200 100 100 100 0 7\tother\tXClock\t\n")
+            f.write(f"100 100 100 100 0 7\txclock\tXClock\t{screen_command(tmp, 'xclock')}\n200 100 100 100 0 7\tother\tXClock\t\n")
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.3)
@@ -5448,12 +5574,42 @@ def session_closed_while_opening(t):
 
 
 @test()
+def session_renamed_class(t):
+    """アプリの更新で WM_CLASS が変わっても、開き直している間の登録で、コマンドを 2 つ書かない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # D-Bus から起動されるものは、ウィンドウごとに書いてある
+            f.write(f"100 100 100 100 0 0\told\tXClock\t{screen_command(tmp, 'xclock', '-name', 'new', each=True)}\n" * 2)
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        stop_wm(t)
+        eq([row[1] for row in saved_screen(tmp)], ["new", "new"])
+        for w in t.root.query_tree().children:
+            if w.get_wm_class() == ("new", "XClock"):
+                w.kill_client()
+        t.settle(0.5)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"100 100 100 100 0 7\told\tXClock\t{screen_command(tmp, 'xclock', '-name', 'new')}\n")
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq([row[1] for row in rows], ["new", "old"])
+        eq([bool(row[3]) for row in rows], [True, False])
+
+
+@test()
 def session_handed_over(t):
-    """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す"""
+    """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す。終わるのが後でもよい"""
     code = """import os, sys, time
 from Xlib import X, display
 if os.path.exists("resident"):                          # 頼んで終わる
     open("asked", "w").close()
+    time.sleep(0 if sys.argv[1:] == [] else float(sys.argv[1]))
     sys.exit()
 open("resident", "w").close()
 while not os.path.exists("asked"):
@@ -5462,22 +5618,217 @@ time.sleep(0.5)
 d = display.Display()
 w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
 w.set_wm_class("a", "A")
+w.set_wm_normal_hints(flags=16, min_width=90, min_height=60)
 w.map()
 d.sync()
 time.sleep(100)
 """
+    for late in ("0", "2", "20"):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && "
+                        f"exec '{shutil.which('python3')}' 'app.py' '{late}'\n")
+            t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py", late], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+            wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
+            state_home(t, tmp)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            if late == "20":                            # 待っている間に登録しても、コマンドは 1 つだけ書く
+                t.settle(0.3)
+                client_windows(t)[0].configure(x=200, y=200)
+                t.settle(0.8)
+                with open(tmp + "/s-x-window/settings", "w") as f:
+                    f.write("at-exit 1\n")
+                stop_wm(t)
+                eq([bool(r[3]) for r in saved_screen(tmp)], [True, False])
+                break
+            wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
+            g = client_windows(t)[0].get_geometry()     # 登録したときより最小の大きさが増えていれば、それに従う
+            eq((g.width, g.height), (90, 60))
+            client_windows(t)[0].kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_unsafe_later(t):
+    """開き直した後で、ほかの利用者が書き換えられるようになったアプリのコマンドは、まだ開いていない分にも残さない"""
+    code = """import time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    for mode, count in ((0o644, 2), (0o666, 0)):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' '{tmp}/app.py'\n"
+                        "200 300 80 50 0 7\tb\tA\t\n")
+            state_home(t, tmp)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            t.settle(0.3)
+            os.chmod(tmp + "/app.py", mode)
+            with open(tmp + "/s-x-window/settings", "w") as f:
+                f.write("at-exit 1\n")
+            stop_wm(t)
+            eq(len(saved_screen(tmp)), count)
+            t.start_wm()
+            client_windows(t)[0].kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_checked_again(t):
+    """登録した後で書き換えられるようになったものと、登録するときの書き方と違うコマンドは、実行しない"""
     with tempfile.TemporaryDirectory() as tmp:
-        os.mkdir(tmp + "/s-x-window")
-        with open(tmp + "/app.py", "w") as f:
-            f.write(code)
+        for d in ("s-x-window", "ours", "theirs"):
+            os.mkdir(f"{tmp}/{d}")
+        os.chmod(tmp + "/theirs", 0o777)
+        good = shell_file(tmp + "/ours/it's.sh", 'touch "$1"; exec xclock')
+        bad = shell_file(tmp + "/theirs/a.sh", 'touch "$1"')
+        os.symlink(tmp + "/theirs", tmp + "/link")
+        open_file = shell_file(tmp + "/open.sh", 'touch "$1"')
+        os.chmod(open_file, 0o666)
+        cmd = screen_command(tmp, "sh", good, tmp + "/ran-0")
+        cmds = [cmd, screen_command(tmp, "sh", bad, tmp + "/ran-1"), screen_command(tmp, "sh", open_file, tmp + "/ran-2"),
+                screen_command(tmp + "/theirs", "sh", good, tmp + "/ran-3"),
+                screen_command(tmp, "sh", tmp + "/link/a.sh", tmp + "/ran-4"),
+                cmd.replace("ran-0", "ran-5") + f"; touch '{tmp}/ran-6'", cmd.replace("ran-0'", "ran-7"),
+                f"cd '{tmp}' 2>/dev/null && touch '{tmp}/ran-8'", f"touch '{tmp}/ran-9'", f"exec snap run a; touch '{tmp}/ran-10'",
+                f"exec \"$SXW_SELF\" -app calc; touch '{tmp}/ran-11'", f"cd '{tmp}' 2>/dev/null && exec 'touch' '{tmp}/ran-12'"]
         with open(tmp + "/s-x-window/screen", "w") as f:
-            f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
-        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
-        wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
+            for c in cmds:
+                f.write(f"300 200 120 120 0 0\txclock\tXClock\t{c}\n")
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(1)
+        eq([n for n in os.listdir(tmp) if n.startswith("ran")], ["ran-0"])
+        t.log.seek(0)
+        eq(t.log.read().count("飛ばす"), len(cmds) - 1)
+        t.log.truncate(0)
+        client_windows(t)[0].kill_client()
+        t.d.sync()
+        wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_own_apps(t):
+    """付属アプリも、引数を付けて開いたものも、次に始めたときに開き直す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        os.mkdir(tmp + "/it's")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        t.run(t.wm_path, "-scale", "1", "-app", "calc")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", tmp + "/it's")
+        t.procs.append(subprocess.Popen([t.wm_path, "-scale", "1", "-app", "files", "it's"], cwd=tmp, env=t.env()))
+        wait(lambda: len(client_list(t)) == 3, "開かない")
+        t.settle(0.5)
+        stop_wm(t)
+        eq(len(saved_screen(tmp)), 3)
+        for w in t.root.query_tree().children:
+            if w.get_wm_class() and w.get_wm_class()[1] == "S-x-window":
+                w.kill_client()
+        t.settle(0.5)
+        t.start_wm()
+        wait(lambda: sorted(w.get_wm_class()[0] for w in client_windows(t)) == ["calc", "files", "files"], "開き直さない")
         t.settle(0.3)
-        eq(t.frame(client_windows(t)[0])[:2], (400, 300))
+
+
+@test()
+def session_console_command(t):
+    """コンソールに書いたコマンドは、ほかの利用者が書き換えられるなら登録せず、後でそうなれば実行しない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        good, bad = (shell_file(f"{tmp}/{n}.sh", f"echo >> {tmp}/{n}; sleep 100") for n in ("good", "bad"))
+        os.chmod(bad, 0o666)
+        state_home(t, tmp)
+
+        def close():
+            for w in t.root.query_tree().children:
+                if w.get_wm_class() and w.get_wm_class()[1] == "S-x-window":
+                    w.kill_client()
+            t.settle(0.5)
+
+        def ran(n):
+            with open(f"{tmp}/{n}") as f:
+                return len(f.read())
+        for name in ("good.sh", "bad.sh"):              # 調べるのも実行するのも、起動したときのフォルダにあるもの
+            t.procs.append(subprocess.Popen([t.wm_path, "-scale", "1", "-app", "console", "sh " + name], cwd=tmp, env=t.env()))
+        wait(lambda: len(client_list(t)) == 2 and os.path.exists(tmp + "/good") and os.path.exists(tmp + "/bad"), "開かない")
+        t.settle(0.5)
+        stop_wm(t)
+        eq(["good.sh" in r[3] for r in saved_screen(tmp)], [True])
+        close()
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 1 and ran("good") == 2, "開き直さない")
+        t.settle(0.5)
+        stop_wm(t)
+        close()
+        os.chmod(good, 0o666)
+        t.start_wm()
+        t.settle(1)
+        eq((len(client_list(t)), ran("good"), ran("bad")), (0, 2, 1))
+        t.log.seek(0)
+        assert "飛ばす" in t.log.read()
+        t.log.truncate(0)
+
+
+@test()
+def edit_odd_line_ends(t):
+    """文書編集: 改行ではない CR も、切り取って貼り戻せば元のまま"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        name = tmp + "/a.txt"
+        for data in (b"A\r\r\nB", b"A\rB\r\nC\r\n", b"A\nB\r\nC\r"):
+            with open(name, "wb") as f:
+                f.write(data)
+            t.run(t.wm_path, "-scale", "1", "-app", "edit", name)
+            wait(lambda: app_window(t, "edit"), "開かない")
+            t.settle(0.4)
+            for k in ("a", "x", "v"):
+                t.key("Control_L", k)
+            before = os.stat(name).st_ino
+            t.key("Control_L", "s")
+            wait(lambda: os.stat(name).st_ino != before, "保存しない")
+            t.settle(0.3)
+            with open(name, "rb") as f:
+                eq(f.read(), data)
+            app_window(t, "edit").kill_client()
+            wait(lambda: not app_window(t, "edit"), "閉じない")
+
+
+@test()
+def files_self(t):
+    """s-x-window が動いていないところで開いたファイル窓でも、$SXW_SELF を使うコマンドで開ける"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        os.makedirs(tmp + "/conf/s-x-window/icons")
+        with open(tmp + "/conf/s-x-window/icons/txt", "w") as f:
+            f.write('exec "$SXW_SELF" -app edit\n')
+        os.mkdir(tmp + "/one")
+        open(tmp + "/one/a.txt", "w").close()
+        env = dict(t.env(), XDG_CONFIG_HOME=tmp + "/conf")
+        env.pop("SXW_SELF", None)
+        t.procs.append(subprocess.Popen([t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/one"], env=env))
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Return")
+        wait(lambda: app_window(t, "edit"), "文書編集で開かない")
+        t.settle(0.4)
 
 
 @test()
@@ -5562,7 +5913,8 @@ def session_unknown_pids(t):
         os.mkdir(tmp + "/s-x-window")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
-        row = f"300 200 120 120 0 0\txclock\tXClock\ttouch '{tmp}/ran'; exec 'xclock'\n"
+        run = shell_file(tmp + "/run.sh", f"touch '{tmp}/ran'; exec xclock")
+        row = f"300 200 120 120 0 0\txclock\tXClock\t{screen_command(tmp, 'sh', run)}\n"
         with open(tmp + "/s-x-window/screen", "w") as f:
             f.write(row)
         for server, ran in ((("-extension", "X-Resource"), False), ((), True)):
@@ -5593,7 +5945,8 @@ def session_startup_twin(t):
         with open(state + "/settings", "w") as f:
             f.write("at-exit 1\n")
         with open(state + "/screen", "w") as f:
-            f.write(f"300 200 120 120 0 0\txclock\tXClock\tsleep 1.2; cd '{tmp}' 2>/dev/null && exec 'xclock'\n")
+            late = shell_file(tmp + "/late.sh", "sleep 1.2; exec xclock")
+            f.write(f"300 200 120 120 0 0\txclock\tXClock\t{screen_command(tmp, 'sh', late)}\n")
         stop_wm(u)
         u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
         u.start_wm()
@@ -5632,7 +5985,7 @@ time.sleep(100)
         os.mkdir(tmp + "/s-x-window")
         with open(tmp + "/one.py", "w") as f:
             f.write(code)
-        cmd = f"exec {sys.executable} {tmp}/one.py"
+        cmd = screen_command(tmp, sys.executable, tmp + "/one.py")
         with open(tmp + "/s-x-window/screen", "w") as f:
             f.write(f"100 100 80 50 0 1\tone0\tOne\t{cmd}\n300 100 80 50 0 1\tone1\tOne\t\n")
         with open(tmp + "/s-x-window/settings", "w") as f:
@@ -5685,7 +6038,7 @@ def session_always(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("always 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # 壊れた行は読み飛ばす
-            f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0 0\ta\tb\ttouch @/bad\n60 70 145 149 0 0\tcalc\tS-x-window\t"
+            f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0 0\ta\tb\ttouch @/bad\n10 10 10 10 0 0\ta\tb\ttouch @/bad\0 x\n60 70 145 149 0 0\tcalc\tS-x-window\t"
                     'exec "$SXW_SELF" -app calc\n10 10 10 10 0 0\ta\tb\ttouch @/bad'.replace("@", tmp))
         state_home(t, tmp)
         wait(lambda: app_window(t, "calc"), "開かない")
@@ -5719,6 +6072,1404 @@ def session_always(t):
         t.press_menu(22, 15, LOGO["シェル情報"])   # 電源が切れずに使い続けたら、また登録する
         wait(lambda: saved_screen(tmp) == [], "書かない")
         stop_wm(t)
+
+
+def file_home(t, tmp):
+    """ホームとごみ箱を tmp に置き、xdg-open と udisksctl を偽物にする"""
+    os.makedirs(tmp + "/home/書類/中")
+    for name, mode in (("メモ.txt", 0o644), ("b c.txt", 0o644), ("run", 0o755), (".hidden", 0o644)):
+        with open(tmp + "/home/" + name, "w") as f:
+            f.write(name)
+        os.chmod(tmp + "/home/" + name, mode)
+    for name in ("xdg-open", "udisksctl"):
+        with open(f"{tmp}/{name}", "w") as f:
+            f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp}/{name}.new; mv {tmp}/{name}.new {tmp}/{name}.log\n')
+        os.chmod(f"{tmp}/{name}", 0o755)
+    old = t.env()
+    t.env = lambda: dict(old, HOME=tmp + "/home", XDG_DATA_HOME=tmp + "/data", PATH=tmp + ":" + old["PATH"],
+                         SXW_MOUNTINFO=tmp + "/mounts", SXW_SELF=t.wm_path)
+
+
+def item_at(t, win, i, columns=4):
+    """ファイル窓の i 番目の絵の中央"""
+    x, y, _, _ = t.frame(win)
+    return x + (1 + 80 * (i % columns) + 40) * t.s, y + (22 + 27 + 56 * (i // columns) + 15) * t.s
+
+
+def file_menu(t, at, row):
+    t.press_menu(*at, 16 * row + 10)
+    t.settle(0.25)
+
+
+def dialog_button(t, n, title=None):
+    """ダイアログの右から n 番目 (0 から) のボタンを押す。どれも 2 文字"""
+    wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
+    t.settle(0.3)
+    win = app_window(t, "dialog")
+    x, y, w, h = t.frame(win)
+    t.click(x + w - (4 + 10 + 18 + 42 * n) * t.s, y + h - (4 + 17) * t.s)
+    wait(lambda: win.id not in client_list(t), "ダイアログが閉じない")      # 続けて別のものが開くことがある
+    t.settle(0.3)
+
+
+def app_windows(t, name):
+    found = []
+    for w in client_windows(t):
+        try:
+            if w.get_wm_class()[0] == name: found.append(w)
+        except (error.BadWindow, TypeError):            # 調べている間に閉じた
+            pass
+    return found
+
+
+@test(1, 2)
+def files_app(t):
+    """ファイル窓: 並び方、選択、開く、上のフォルダ"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        win = open_app(t, "files")
+        x, y, w, h = t.frame(win)
+        eq((w, h), (386 * s, (240 + 41) * s))
+        x, y = x + s, y + 22 * s
+        t.check(x, y, [(W, 0, 19, 383, 19), (K, 0, 20, 383, 20), (W, 366, 21, 381, 21), (K, 382, 23, 383, 239)])
+
+        def labels():
+            """名前を反転して (選んで) あるもの"""
+            t.move(0, 0)
+            t.settle(0.1)
+            t.grab()
+            return [i for i in range(4) if t.px(x + (80 * i + 40) * s, y + (27 + 33) * s) == K]
+        eq(labels(), [])
+        t.click(*item_at(t, win, 1))
+        eq(labels(), [1])
+        t.key("Right")
+        eq(labels(), [2])
+        t.key("Control_L", "a")
+        eq(labels(), [0, 1, 2, 3])
+        t.click(x + 200 * s, y + 200 * s)
+        eq(labels(), [])
+        t.click(*item_at(t, win, 1))                    # 書類、b c.txt、run、メモ.txt の順
+        t.key("Return")
+        wait(lambda: os.path.exists(tmp + "/xdg-open.log"), "ファイルを開かない")
+        with open(tmp + "/xdg-open.log") as f:
+            eq(f.read(), tmp + "/home/b c.txt\n")
+        t.move(*item_at(t, win, 0))
+        for _ in range(2):
+            t.press()
+            t.release()
+        wait(lambda: len(app_windows(t, "files")) == 2, "フォルダが開かない")
+        t.settle(0.4)
+        inner = [w for w in app_windows(t, "files") if w.id != win.id][0]
+        eq(inner.get_full_text_property(t.d.intern_atom("_NET_WM_NAME")), "書類")
+        ix, iy, _, _ = t.frame(inner)
+        t.click(ix + 13 * s, iy + 32 * s)               # 上のフォルダ。いままでいたところを選ぶ
+        t.settle(0.2)
+        eq(inner.get_full_text_property(t.d.intern_atom("_NET_WM_NAME")), "home")
+        x, y = ix + s, iy + 22 * s
+        eq(labels(), [0])
+
+
+@test()
+def files_operations(t):
+    """ファイル窓: 名前、フォルダ、コピー、移動、ごみ箱"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        home = tmp + "/home"
+
+        def tree():
+            return sorted(os.path.relpath(os.path.join(a, n), home) for a, d, f in os.walk(home) for n in d + f)
+        base = tree()
+        win = open_app(t, "files")
+        empty = (t.frame(win)[0] + 200, t.frame(win)[1] + 240)
+        file_menu(t, empty, 8)                          # フォルダを作る
+        for k in ("n", "e", "w"):
+            t.key(k)
+        t.key("Return")
+        wait(lambda: os.path.isdir(home + "/new"), "フォルダができない")
+        t.settle(0.3)                                   # new、書類、b c.txt、run、メモ.txt の順
+        t.key("F2")                                     # 作ったものが選ばれている。同じ名前には変えられない
+        wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+        t.settle(0.3)
+        for k in ("r", "u", "n"):
+            t.key(k)
+        t.key("Return")
+        t.settle(0.4)
+        t.key("Return")                                 # 「同じ名前のものがある」
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("d")
+        dialog_button(t, 1)                             # 確認
+        eq(tree(), sorted(base + ["d"]))
+        file_menu(t, item_at(t, win, 2), 4)             # b c.txt をコピー
+        t.move(*empty)                                  # メニューを開いている間も渡す
+        t.press(3)
+        t.settle(0.3)
+        assert "b%20c.txt" in clipboard(t)
+        t.move(empty[0] - 100, empty[1] - 3)
+        t.release(3)
+        t.settle(0.3)
+        eq(clipboard(t), f"x-special/nautilus-clipboard\ncopy\nfile://{home}/b%20c.txt\n")
+        file_menu(t, empty, 5)                          # 同じ場所に貼り付けると、別の名前になる
+        wait(lambda: os.path.exists(home + "/b c (2).txt"), "コピーしない")
+        t.settle(0.5)
+        file_menu(t, item_at(t, win, 2), 3)             # 切り取り (d、書類、b c (2).txt、b c.txt …)
+        t.run(t.wm_path, "-scale", "1", "-app", "files", home + "/d")
+        wait(lambda: len(app_windows(t, "files")) == 2, "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "v")
+        wait(lambda: os.path.exists(home + "/d/b c (2).txt"), "移動しない")
+        t.settle(0.5)
+        eq(tree(), sorted(base + ["d", "d/b c (2).txt"]))
+        t.key("Escape")
+        wait(lambda: len(app_windows(t, "files")) == 1, "閉じない")
+        t.settle(1.2)
+        t.click(*item_at(t, win, 0))                    # d をごみ箱に入れる
+        t.key("Delete")
+        wait(lambda: not os.path.exists(home + "/d"), "ごみ箱に入れない")
+        with open(tmp + "/data/Trash/info/d.trashinfo") as f:
+            lines = f.read().splitlines()
+        eq(lines[:2], ["[Trash Info]", f"Path={home}/d"])
+        t.settle(0.3)
+        t.key("Escape")
+        os.rename(home + "/run", tmp + "/data/Trash/files/run")     # 記録のないもの
+        trash = open_app(t, "trash")
+        eq(len(client_list(t)), 1)
+        file_menu(t, item_at(t, trash, 1), 0)           # 記録がないので、元に戻せない
+        dialog_button(t, 0)
+        file_menu(t, item_at(t, trash, 0), 0)
+        wait(lambda: os.path.exists(home + "/d/b c (2).txt"), "元に戻さない")
+        t.settle(0.5)
+        eq(os.listdir(tmp + "/data/Trash/info"), [])
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)                             # 取消
+        eq(os.listdir(tmp + "/data/Trash/files"), ["run"])
+        file_menu(t, item_at(t, trash, 0), 3)           # 空にする。確認の間に入れ替わったものは消さない
+        wait(lambda: app_window(t, "dialog"), "確認しない")
+        ran = tmp + "/data/Trash/files/run"
+        os.rename(ran, home + "/kept")
+        with open(ran, "w") as f:
+            f.write("new")
+        dialog_button(t, 1)
+        t.settle(0.8)
+        with open(ran) as f:
+            eq(f.read(), "new")
+        os.remove(home + "/kept")
+        t.key("Return")                                 # 「できないものがあった」
+        os.remove(ran)
+        os.mkdir(tmp + "/data/Trash/files/z")
+        time.sleep(1.5)
+        file_menu(t, item_at(t, trash, 0), 3)           # 確認の間に、フォルダの中に足された
+        wait(lambda: app_window(t, "dialog"), "確認しない")
+        open(tmp + "/data/Trash/files/z/more", "w").close()
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        eq((os.listdir(tmp + "/data/Trash/files/z"), len(os.listdir(tmp + "/data/Trash"))), (["more"], 2))
+        files = tmp + "/data/Trash/files"
+        os.link(files + "/z/more", files + "/z2")       # ハードリンクも一緒に消える
+        os.mkfifo(tmp + "/data/Trash/info/z.trashinfo")     # 記録が正しくなくても止まらない
+        if os.getuid():                                 # 書き込めないフォルダがあれば、一部だけを消さない
+            os.mkdir(files + "/z3")
+            open(files + "/z3/a", "w").close()
+            os.mkdir(files + "/z3/b")
+            open(files + "/z3/b/c", "w").close()
+            os.chmod(files + "/z3/b", 0o555)
+            time.sleep(1.3)
+            file_menu(t, item_at(t, trash, 0), 3)
+            dialog_button(t, 1)
+            dialog_button(t, 0)
+            eq((os.listdir(files), sorted(os.listdir(files + "/z3"))), (["z3"], ["a", "b"]))
+            os.chmod(files + "/z3/b", 0o755)
+        time.sleep(1.3)
+        file_menu(t, item_at(t, trash, 0), 3)
+        dialog_button(t, 1)
+        wait(lambda: not os.listdir(tmp + "/data/Trash/files"), "空にしない")
+        eq(tree(), sorted(set(base) - {"run"} | {"d", "d/b c (2).txt"}))
+
+
+@test()
+def files_paste(t):
+    """一緒に貼り付けるものどうしも重ならない。ふつうの文章では動かさない。長い名前もごみ箱に入れられる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        to, src, other = tmp + "/to", tmp + "/src", tmp + "/other"
+        for d in (to, src, other):
+            os.mkdir(d)
+        for path, text in ((to + "/a.txt", "0"), (src + "/a.txt", "1"), (src + "/a (2).txt", "2"), (other + "/a.txt", "3")):
+            with open(path, "w") as f:
+                f.write(text)
+        uris = f"file://{src}/a.txt\nfile://{src}/a%20(2).txt\nfile://{other}/a.txt\n"
+        t.run(t.wm_path, "-scale", "1", "-app", "files", to)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        own_clipboard(t, ("cut\n" + uris).encode())
+        t.key("Control_L", "v")
+        t.settle(0.7)
+        eq((os.listdir(to), len(os.listdir(src))), (["a.txt"], 2))
+        own_clipboard(t, ("x-special/nautilus-clipboard\ncopy\n" + uris).encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 1)                             # ほかのアプリから来たものは、確かめてから写す
+        wait(lambda: len(os.listdir(to)) == 4, "コピーしない")
+        t.settle(0.5)
+        def read(name):
+            with open(to + "/" + name) as f:
+                return f.read()
+        eq(read("a.txt"), "0")
+        eq(sorted(map(read, os.listdir(to))), ["0", "1", "2", "3"])
+        for n in os.listdir(to):
+            os.remove(to + "/" + n)
+        with open(to + "/a.txt", "w") as f:             # 切り取った後で別のファイルに替わると、動かさない
+            f.write("cut")
+        os.mkdir(to + "/in")
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Control_L", "x")
+        os.rename(to + "/a.txt", src + "/older")
+        with open(to + "/a.txt", "w") as f:
+            f.write("other")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", to + "/in")
+        wait(lambda: len(app_windows(t, "files")) == 2, "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "v")                         # in を in の中へも入れない
+        t.settle(0.8)
+        eq((sorted(os.listdir(to)), os.listdir(to + "/in")), (["a.txt", "in"], []))
+        for _ in range(2):                              # 「できないものがあった」
+            if app_window(t, "dialog"):
+                t.key("Return")
+                t.settle(0.4)
+        t.key("Escape")
+        wait(lambda: len(app_windows(t, "files")) == 1, "閉じない")
+        os.rmdir(to + "/in")
+        os.remove(to + "/a.txt")
+        time.sleep(1.3)
+        with open(to + "/a.txt", "w") as f:             # 同じ名前の別のファイルに替わると、選んだままにしない
+            f.write("new")
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        os.rename(to + "/a.txt", src + "/old")
+        with open(to + "/a.txt", "w") as f:
+            f.write("newer")
+        time.sleep(1.4)
+        t.key("Delete")
+        t.settle(0.5)
+        eq(os.listdir(to), ["a.txt"])
+        os.remove(to + "/a.txt")
+        time.sleep(1.3)
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncut\nfile://{src}/old%00.txt\n".encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 0)                             # %00 で切れた名前のものを動かさない
+        eq((os.listdir(to), os.path.exists(src + "/old")), ([], True))
+        with open(src + "/moved", "w") as f:            # ほかのアプリで切り取ったものは、確かめてから動かす
+            f.write("m")
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncut\nfile://{src}/moved\n".encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 0)                             # 取消
+        eq(os.listdir(to), [])
+        t.key("Control_L", "v")
+        dialog_button(t, 1)
+        wait(lambda: os.listdir(to) == ["moved"], "動かさない")
+        t.settle(0.5)
+        os.remove(to + "/moved")
+        time.sleep(1.3)
+        long = "あ" * 85                                 # 255 バイト
+        open(to + "/" + long, "w").close()
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")                         # 同じ場所に写すと、番号の分だけ短くする
+        t.key("Control_L", "v")
+        wait(lambda: sorted(os.listdir(to)) == sorted([long, "あ" * 83 + " (2)"]), "短くしない")
+        t.settle(0.5)
+        os.remove(to + "/" + "あ" * 83 + " (2)")
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        wait(lambda: not os.listdir(to), "ごみ箱に入れない")
+        eq(len(os.listdir(tmp + "/data/Trash/files")), 1)
+        t.key("Escape")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", tmp + "/data/Trash")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")                         # ごみ箱そのものは入れない
+        t.key("Delete")
+        t.settle(0.5)
+        eq(sorted(os.listdir(tmp + "/data/Trash")), ["files", "info"])
+        t.key("Escape")
+        os.rename(tmp + "/data/Trash", tmp + "/data/old")
+        os.mkdir(src + "/files")
+        open(src + "/files/keep", "w").close()
+        for link, target in (("Trash", src), ("Trash/files", src + "/files")):      # ほかの場所へのリンクなら、中を見せない
+            if link == "Trash/files":
+                os.remove(tmp + "/data/Trash")
+                os.mkdir(tmp + "/data/Trash")
+            os.symlink(target, tmp + "/data/" + link)
+            t.settle(0.3)
+            trash = open_app(t, "trash")
+            file_menu(t, item_at(t, trash, 0), 3)
+            t.settle(0.3)
+            assert not app_window(t, "dialog"), "リンク先を消そうとした"
+            eq(os.listdir(src + "/files"), ["keep"])
+            t.key("Escape")
+            t.key("Escape")
+            wait(lambda: not app_window(t, "trash"), "閉じない")
+
+
+@test()
+def files_replaced_folder(t):
+    """開いているフォルダが別のものに替わったら (ドライブが外れたときなど)、そこへは移さない。上へ移ると、元のフォルダが見える"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        to, src = tmp + "/many/z", tmp + "/src"
+        os.makedirs(to)
+        os.mkdir(src)
+        for i in range(60):
+            os.mkdir(f"{tmp}/many/a{i:02}")
+        open(src + "/a.txt", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", to)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        win = app_window(t, "files")
+
+        x0, y0, _, _ = t.frame(win)
+
+        def swap():
+            os.rename(to, tmp + "/gone")
+            os.mkdir(to)
+
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncut\nfile://{src}/a.txt\n".encode())
+        t.key("Control_L", "v")
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        swap()
+        dialog_button(t, 1)
+        dialog_button(t, 0)                             # 「できないものがあった」
+        eq((os.listdir(src), os.listdir(to), os.listdir(tmp + "/gone")), (["a.txt"], [], []))
+        time.sleep(1.3)
+        t.key("Control_L", "v")                         # 確かめる間に、切り取ったものが替わる
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        open(src + "/new", "w").close()
+        os.rename(src + "/new", src + "/a.txt")
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        eq((os.listdir(src), os.listdir(to)), (["a.txt"], []))
+        t.key("Control_L", "v")                         # 読み直した後は、いまのフォルダに入れる
+        dialog_button(t, 1)
+        wait(lambda: os.listdir(to) == ["a.txt"], "動かさない")
+        t.settle(0.5)
+        os.remove(to + "/a.txt")
+        os.rmdir(to)
+        os.mkdir(tmp + "/one")
+        os.symlink(tmp + "/one", to)                    # リンクに替わり、その後で指す先が替わる
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        file_menu(t, (x0 + 40, y0 + 100), 8)            # フォルダを作る
+        wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+        os.rename(tmp + "/one", tmp + "/two")
+        os.mkdir(tmp + "/one")
+        t.key("Return")
+        t.settle(0.4)
+        eq((os.listdir(tmp + "/one"), os.listdir(tmp + "/two")), ([], []))
+        t.key("Return")                                 # 「別のものに替わった」
+        t.settle(0.3)
+        t.key("Escape")
+        wait(lambda: not app_window(t, "dialog"), "閉じない")
+        os.remove(to)
+        os.mkdir(to)
+        time.sleep(1.3)
+        t.key("BackSpace")
+        t.settle(0.4)
+        t.move(0, 0)
+        t.settle(0.1)
+        t.grab()
+        x, y, w, h = t.frame(win)
+
+        def label(a, b):                                # 選んだ名前の左端。13 画素の黒い縦の線
+            return [t.px(x + a, y + b + k) == K for k in range(-1, 14)] == [False] + [True] * 13 + [False]
+        assert any(label(a, b) for a in range(8, w - 40) for b in range(56, h - 20)), "選んだものが見えない"
+
+
+@test()
+def trash_of_unplugged_drive(t):
+    """別のドライブから入れたものは、そのドライブがつながっていなければ、元に戻さない"""
+    if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
+        return
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
+        file_home(t, tmp)
+        open(far + "/a.txt", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        info = tmp + "/data/Trash/info/a.txt.trashinfo"
+        wait(lambda: not os.listdir(far) and os.path.exists(info), "移さない")
+        t.settle(0.5)
+        with open(info) as f:
+            record = f.read()
+        eq(record.splitlines()[3:], ["X-SXW-Drive=/dev/shm"])
+        win = open_app(t, "trash")
+        with open(info, "w") as f:                      # 何もつながっていないフォルダ
+            f.write(record.replace("=/dev/shm\n", f"={far}\n"))
+        file_menu(t, item_at(t, win, 0), 0)
+        dialog_button(t, 0)
+        eq((os.listdir(far), os.path.exists(info)), ([], True))
+        with open(info, "w") as f:
+            f.write(record)
+        file_menu(t, item_at(t, win, 0), 0)
+        wait(lambda: os.listdir(far) == ["a.txt"], "元に戻さない")
+
+
+@test()
+def files_copy_source_changed(t):
+    """コピーした後で、入っていたフォルダが別のものに替わっていれば、同じ名前のファイルがあっても写さない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        for d in ("from", "to"):
+            os.mkdir(f"{tmp}/{d}")
+        shell = lambda: open(tmp + "/from/a", "w").close()
+        shell()
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/from")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        first = app_window(t, "files")
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")
+        t.settle(0.3)
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/to")
+        wait(lambda: len(app_windows(t, "files")) == 2, "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "v")                         # 替わっていなければ、確かめずに写す
+        wait(lambda: os.listdir(tmp + "/to") == ["a"], "写さない")
+        time.sleep(1.3)
+        os.rename(tmp + "/from", tmp + "/away")
+        os.mkdir(tmp + "/from")
+        shell()
+        t.key("Control_L", "v")
+        dialog_button(t, 0)
+        t.settle(0.5)
+        eq(os.listdir(tmp + "/to"), ["a"])
+        first.kill_client()
+
+
+@test()
+def files_rename_link(t):
+    """大文字と小文字だけが違う名前のハードリンクがあれば、その名前には変えられない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        os.mkdir(tmp + "/two")
+        open(tmp + "/two/a", "w").close()
+        os.link(tmp + "/two/a", tmp + "/two/A")
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/two")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.click(*item_at(t, app_window(t, "files"), 0))
+        shown = []
+        for name in (("a",), ("Shift_L", "a")):         # どちらが先に並んでも、片方はもう一方の名前になる
+            t.key("F2")
+            wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+            t.settle(0.3)
+            t.key(*name)
+            t.key("Return")
+            t.settle(0.4)
+            shown.append(len(app_windows(t, "dialog")))
+            while app_window(t, "dialog"):
+                t.key("Escape")
+                t.settle(0.3)
+        eq((sorted(shown), sorted(os.listdir(tmp + "/two"))), ([0, 1], ["A", "a"]))
+
+
+@test()
+def files_damaged_copy(t):
+    """別のドライブへ写したものが欠けていれば、元のものを消さない。戻す前に同じ名前ができていれば、番号を付けて戻す"""
+    if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
+        return
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
+        file_home(t, tmp)
+        name = "n" * 235
+        with open(tmp + "/cp", "w") as f:               # 写した後で、1 つがなくなる
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nfor x; do :; done\n"
+                    f"[ -e '{tmp}/lose' ] && /usr/bin/rm \"$x/b\"\nexit 0\n")
+        trash = tmp + "/data/Trash/files"
+        os.chmod(tmp + "/cp", 0o755)
+        os.mkdir(far + "/from")                         # 写している間に、同じ名前のフォルダができる
+        os.mkdir(far + "/to")
+        os.mkdir(far + "/from/d")
+        os.mkdir(far + "/from/d/in")
+        os.chmod(far + "/from/d", 0o555)                # 書き込めないフォルダも写せる
+        with open(tmp + "/cp") as f:
+            script = f.read()
+        with open(tmp + "/cp", "w") as f:
+            f.write(script.replace("exit 0\n", f"[ -e '{tmp}/race' ] && /usr/bin/mkdir '{far}/to/d'\nexit 0\n"))
+        open(tmp + "/race", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far + "/to")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncopy\nfile://{far}/from/d\n".encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 1)
+        dialog_button(t, 0)                             # 「できないものがあった」
+        eq((os.listdir(far + "/to"), os.listdir(far + "/to/d")), (["d"], []))
+        os.remove(tmp + "/race")
+        os.rmdir(far + "/to/d")
+        time.sleep(1.3)
+        t.key("Control_L", "v")
+        dialog_button(t, 1)
+        wait(lambda: os.listdir(far + "/to") == ["d"], "写さない")
+        t.settle(0.4)
+        eq((os.listdir(far + "/to/d"), os.stat(far + "/to/d").st_mode & 0o777), (["in"], 0o555))
+        app_window(t, "files").kill_client()
+        wait(lambda: not app_window(t, "files"), "閉じない")
+        for d in ("from", "to"):
+            os.chmod(f"{far}/{d}/d", 0o755)
+            shutil.rmtree(f"{far}/{d}")
+        os.mkdir(far + "/d")
+        for n in ("a", "b"):
+            open(f"{far}/d/{n}", "w").close()
+        open(tmp + "/lose", "w").close()
+        with open(tmp + "/cp") as f:
+            script = f.read()
+        with open(tmp + "/cp", "w") as f:
+            f.write(script.replace("/usr/bin/cp", f"[ -e '{tmp}/slow' ] && sleep 1\n/usr/bin/cp", 1))
+        open(tmp + "/slow", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        t.key("Escape")                                 # 途中で閉じても、できなかったことを知らせる
+        wait(lambda: not app_windows(t, "files"), "閉じない")
+        dialog_button(t, 0)
+        eq((os.listdir(far), sorted(os.listdir(far + "/d"))), (["d"], ["a", "b"]))
+        os.remove(tmp + "/slow")
+        wait(lambda: not app_window(t, "files"), "終わらない")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)
+        eq((os.listdir(far), sorted(os.listdir(far + "/d")), os.listdir(tmp + "/data/Trash/files")), (["d"], ["a", "b"], []))
+        os.remove(tmp + "/lose")
+        for leases in (True, False):                    # 消し始めた後で、書き込むために開いたものは残す
+            if not leases:                              # リースを使えないファイルシステムと同じにする
+                app_window(t, "files").kill_client()
+                wait(lambda: not app_window(t, "files"), "閉じない")
+                t.procs.append(subprocess.Popen([t.wm_path, "-scale", "1", "-app", "files", far], env=dict(t.env(), SXW_NO_LEASE="1")))
+                wait(lambda: app_window(t, "files"), "開かない")
+                t.settle(0.4)
+            os.mkdir(far + "/many")
+            for i in range(5000):
+                open(f"{far}/many/{i}", "w").close()
+            many = os.open(far + "/many", os.O_RDONLY)
+            last = os.listdir(many)[0]                      # 一覧の後ろのものから消える
+            wrote = []
+
+            def write():
+                while len(os.listdir(many)) == 5000:
+                    pass
+                out = os.open(last, os.O_WRONLY, dir_fd=many)
+                time.sleep(1)
+                wrote.append(os.write(out, b"late"))
+                os.close(out)
+            time.sleep(1.3)
+            t.click(*item_at(t, app_window(t, "files"), 1))
+            thread = threading.Thread(target=write, daemon=True)
+            thread.start()
+            t.key("Delete")
+            dialog_button(t, 0)
+            thread.join(5)
+            os.close(many)
+            with open(f"{far}/many/{last}") as f:
+                eq((f.read(), wrote), ("late", [4]))
+            shutil.rmtree(far + "/many")
+            shutil.rmtree(trash)
+            shutil.rmtree(tmp + "/data/Trash/info")
+        os.rename(far + "/d", far + "/" + name)
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        wait(lambda: os.listdir(trash) == [name] and not os.listdir(far), "移さない")
+        t.settle(0.5)
+        info = f"{tmp}/data/Trash/info/{name}.trashinfo"
+        with open(info) as f:
+            record = f.read()
+        with open(info, "w") as f:                      # ドライブが外れていても、消すことはできる
+            f.write(record.replace("Drive=/dev/shm", "Drive=" + far))
+        for i in range(5000):
+            open(f"{trash}/{name}/{i}", "w").close()
+        fd = os.open(f"{trash}/{name}", os.O_RDONLY)
+        count = len(os.listdir(fd))
+
+        def intrude():                                  # 消し始めた後で、中に足し、同じ名前のものも作る
+            while len(os.listdir(fd)) == count:
+                pass
+            os.close(os.open("late", os.O_CREAT | os.O_WRONLY, dir_fd=fd))
+            open(f"{trash}/{name}", "w").close()
+        win = open_app(t, "trash")
+        file_menu(t, item_at(t, win, 0), 3)
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        thread = threading.Thread(target=intrude, daemon=True)
+        thread.start()
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        thread.join(5)
+        os.close(fd)
+        eq(sorted(os.listdir(trash)), [name, name + " (2)"])
+        eq(os.listdir(f"{trash}/{name} (2)"), ["late"])
+        eq(os.listdir(tmp + "/data/Trash/info"), [name + " (2).trashinfo"])     # 記録は、元のもののほうに付く
+        time.sleep(1.3)
+        file_menu(t, item_at(t, win, 0), 3)
+        dialog_button(t, 1)
+        wait(lambda: not os.listdir(trash), "消さない")
+
+
+@test()
+def files_from_other_drive(t):
+    """別のドライブからごみ箱へ移す間、写している途中のものは見えない。ダイアログの間に親を閉じる求めも通る"""
+    if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
+        return
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
+        file_home(t, tmp)
+        with open(far + "/a.txt", "w") as f:
+            f.write("a")
+        with open(tmp + "/cp", "w") as f:               # 写している間に、元のものが変わる
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\n[ -e '{tmp}/calm' ] || echo more >> '{far}/a.txt'\n")
+        os.chmod(tmp + "/cp", 0o755)
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        trash = tmp + "/data/Trash"
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)
+        eq((os.listdir(far), os.listdir(trash + "/files"), os.listdir(trash + "/info"), len(os.listdir(trash))),
+           (["a.txt"], [], [], 2))
+        open(tmp + "/calm", "w").close()
+        with open(far + "/a.txt", "a"):                 # 書き込むために開いている間は、移さない
+            time.sleep(1.3)
+            t.key("Control_L", "a")
+            t.key("Delete")
+            dialog_button(t, 0)
+            eq((os.listdir(far), os.listdir(trash + "/files"), os.listdir(trash + "/info")), (["a.txt"], [], []))
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        wait(lambda: not os.listdir(far), "移さない")
+        t.settle(0.4)
+        eq((os.listdir(trash + "/files"), os.listdir(trash + "/info"), sorted(os.listdir(trash))),
+           (["a.txt"], ["a.txt.trashinfo"], ["files", "info"]))
+        with open(tmp + "/mounts", "w") as f:           # 中に別のものがマウントしてあれば、消さない
+            f.write(f"9 1 8:1 / {trash}/files/a.txt/in rw - ext4 /dev/sda1 rw\n")
+        win = open_app(t, "trash")
+        file_menu(t, item_at(t, win, 0), 3)
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        eq(os.listdir(trash + "/files"), ["a.txt"])
+        t.key("Escape")
+        wait(lambda: not app_window(t, "trash"), "閉じない")
+        os.remove(tmp + "/mounts")
+        os.symlink("../nowhere", far + "/broken")       # リンクは、指している先に関係なく、それ自体を移す
+        os.symlink("a.txt", far + "/link")
+        time.sleep(2)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        wait(lambda: not os.listdir(far), "リンクを移さない")
+        t.settle(0.4)
+        eq([os.readlink(f"{trash}/files/{n}") for n in ("broken", "link")], ["../nowhere", "a.txt"])
+        with open(far + "/b", "w") as f:
+            f.write("b")
+        time.sleep(2)
+        t.key("Control_L", "a")
+        t.key("F2")
+        wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+        t.settle(0.3)
+        t.key("Control_L", "c")
+        t.key("Control_L", "v")
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")                         # 閉じた後も貼り付けられる
+        t.key("Escape")
+        wait(lambda: not app_window(t, "dialog"), "閉じない")
+        eq(clipboard(t), "b")
+        t.key("F2")
+        wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+        win = app_window(t, "files")
+        a = t.d.intern_atom
+        win.send_event(event.ClientMessage(window=win, client_type=a("WM_PROTOCOLS"),
+                                           data=(32, [a("WM_DELETE_WINDOW"), 0, 0, 0, 0])))
+        wait(lambda: not app_windows(t, "files") and not app_window(t, "dialog"), "閉じない")
+
+
+@test()
+def drives_app(t):
+    """ドライブトレイ: 差してあるものを並べ、取り出せる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        with open(tmp + "/mounts", "w") as f:
+            f.write("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+                    "2 1 8:17 / /media/u/MY\\040USB rw shared:1 - vfat /dev/sdb1 rw\n"
+                    "3 1 0:5 / /proc rw - proc proc rw\n4 1 0:6 / /mnt/nas rw - nfs nas:/x rw\n")
+        win = open_app(t, "drives")                     # ごみ箱、ホーム、システム、MY USB、nas
+
+        def names(row):
+            t.move(0, 0)
+            t.settle(0.1)
+            t.grab()
+            x, y, _, _ = t.frame(win)
+            return [i for i in range(4) if any(t.px(x + 1 + 80 * i + a, y + 22 + 27 + 56 * row + 34 + b) == K
+                                               for a in range(4, 76) for b in range(12))]
+        eq((names(0), names(1)), ([0, 1, 2, 3], [0]))
+        file_menu(t, item_at(t, win, 3), 1)             # 取り出す
+        wait(lambda: os.path.exists(tmp + "/udisksctl.log"), "取り出さない")
+        with open(tmp + "/udisksctl.log") as f:
+            eq(f.read().split(), ["unmount", "--no-user-interaction", "-b", "/dev/sdb1"])
+        with open(tmp + "/mounts", "w") as f:           # 同じ名前の別のものに差し替えた
+            f.write("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+                    "2 1 8:33 / /media/u/MY\\040USB rw shared:1 - vfat /dev/sdc1 rw\n4 1 0:6 / /mnt/nas rw - nfs nas:/x rw\n")
+        time.sleep(1.5)
+        os.remove(tmp + "/udisksctl.log")
+        file_menu(t, item_at(t, win, 3), 1)
+        wait(lambda: os.path.exists(tmp + "/udisksctl.log"), "取り出さない")
+        t.settle(0.2)
+        with open(tmp + "/udisksctl.log") as f:
+            eq(f.read().split()[-1], "/dev/sdc1")
+        with open(tmp + "/mounts", "w") as f:
+            f.write("")
+        time.sleep(1.5)
+        eq((names(0), names(1)), ([0, 1, 2], []))
+        t.click(*item_at(t, win, 1))
+        t.key("Return")
+        wait(lambda: app_window(t, "files"), "ホームが開かない")
+
+
+@test(1, 2)
+def desktop_shortcuts(t):
+    """左端の下にあるホームとごみ箱は、続けて 2 回押すと開く。ウィンドウの後ろになる"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        stop_wm(t)
+        t.start_wm()
+        for y, name in ((512 - 90 + 15, "files"), (512 - 45 + 15, "trash")):
+            t.move(20 * s, y * s)
+            t.settle(0.1)
+            t.press()
+            t.release()
+            time.sleep(0.7)
+            t.press()
+            t.release()
+            t.settle(0.4)
+            assert not app_window(t, name), "1 回で開いた"
+            time.sleep(0.4)
+            for _ in range(2):
+                t.press()
+                t.release()
+            wait(lambda: app_window(t, name), f"{name} が開かない")
+        win = t.window(200 * s, 100 * s, "w", pos=(0, 380 * s))
+        t.settle(0.2)
+        x, y, w, h = t.frame(win)
+        change_state(t, win, 1, *MAX)
+        t.grab()
+        eq(t.px(20 * s, (512 - 90 + 15) * s), t.px(400 * s, 300 * s))
+
+
+@test(1, 2)
+def edit_app(t):
+    """文書編集: 入力、選択、取り消し、保存、文字コード"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        name = tmp + "/home/メモ.txt"
+        with open(name, "wb") as f:
+            f.write("日本\r\nab\r\n".encode("cp932"))
+        os.chmod(name, 0o600)
+        t.run(t.wm_path, "-scale", str(s), "-app", "edit", name)
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        win = app_window(t, "edit")
+        title = t.d.intern_atom("_NET_WM_NAME")
+        eq(win.get_full_text_property(title), "文書編集 メモ.txt")
+        x, y, w, h = t.frame(win)
+        eq((w, h), (570 * s, (233 + 41) * s))
+        x, y = x + s, y + 22 * s
+
+        def saved():
+            t.key("Control_L", "s")
+            t.settle(0.4)
+            with open(name, "rb") as f:
+                return f.read()
+        t.key("Down")
+        t.key("End")
+        for k in ("c", "Return", "d"):
+            t.key(k)
+        eq(saved(), "日本\r\nabc\r\nd\r\n".encode("cp932"))        # 文字コードと改行は変えない
+        eq(os.stat(name).st_mode & 0o777, 0o600)
+        eq([n for n in os.listdir(tmp + "/home") if n.startswith("メモ")], ["メモ.txt"])
+        own_clipboard(t, b"a\xffb", "UTF8_STRING")                   # 正しくない UTF-8 は入れない
+        t.key("Control_L", "v")
+        dialog_button(t, 0)
+        eq(saved(), "日本\r\nabc\r\nd\r\n".encode("cp932"))
+        for _ in range(3):
+            t.key("Control_L", "z")
+        eq(saved(), "日本\r\nab\r\n".encode("cp932"))
+        for _ in range(3):
+            t.key("Control_L", "y")
+        eq(saved(), "日本\r\nabc\r\nd\r\n".encode("cp932"))
+        t.click(x + (6 + 13) * s, y + 32 * s)                      # 「本」の前。幅は 12
+        t.key("BackSpace")
+        eq(saved(), "本\r\nabc\r\nd\r\n".encode("cp932"))
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")
+        eq(clipboard(t), "本\nabc\nd\n")
+        t.move(x + 6 * s, y + 46 * s)                               # なぞって「ab」を選び、切り取って末尾に貼る
+        t.press()
+        t.move(x + (6 + 12) * s, y + 46 * s)
+        t.settle(0.1)
+        t.release()
+        t.key("Control_L", "x")
+        t.key("Control_L", "End")
+        t.key("Control_L", "v")
+        eq(saved(), "本\r\nc\r\nd\r\nab".encode("cp932"))
+        own_clipboard(t, "é".encode(), "UTF8_STRING")
+        t.key("Control_L", "v")
+        t.key("Control_L", "s")                                     # シフト JIS にない文字
+        wait(lambda: app_window(t, "dialog"), "保存できないと知らせない")
+        t.settle(0.3)
+        t.key("Return")
+        t.settle(0.3)
+        with open(name, "rb") as f:
+            eq(f.read(), "本\r\nc\r\nd\r\nab".encode("cp932"))
+        t.key("Alt_L", "F4")                                      # 保存していないので尋ねる
+        dialog_button(t, 0)                                         # 取消
+        assert app_window(t, "edit"), "取り消したのに閉じた"
+        t.key("Control_L", "z")
+        t.key("Alt_L", "F4")
+        wait(lambda: not app_window(t, "edit"), "閉じない")
+
+
+@test()
+def edit_files(t):
+    """文書編集: 新しい文書、別名保存、書き換えの衝突、開けないもの、検索"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        home = tmp + "/home"
+        t.press_menu(22, 45, MACHINE["文書編集"])
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        win = app_window(t, "edit")
+
+        def answer(text=None, key="Return"):
+            wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
+            t.settle(0.3)
+            if text is not None:
+                t.key("Control_L", "a")
+                for c in text:
+                    t.key({"/": "slash", ".": "period"}.get(c, c))
+            t.key(key)
+            wait(lambda: not app_window(t, "dialog"), "ダイアログが閉じない")
+            t.settle(0.3)
+        for k in ("a", "b", "space", "a", "b"):
+            t.key(k)
+        t.key("Control_L", "s")                                     # 名前がないので尋ねる
+        answer("new.txt")
+        new = [os.path.join(a, "new.txt") for a in (home, os.getcwd()) if os.path.exists(os.path.join(a, "new.txt"))]
+        eq(len(new), 1)
+        with open(new[0]) as f:
+            eq(f.read(), "ab ab")
+        with open(new[0], "w") as f:
+            f.write("other")
+        os.utime(new[0], (1, 1))
+        t.key("c")
+        t.key("Control_L", "s")                                     # ほかで書き換えられた
+        dialog_button(t, 0)
+        with open(new[0]) as f:
+            eq(f.read(), "other")
+        t.key("Control_L", "Home")
+        t.key("Control_L", "f")
+        answer("ab")
+        t.key("F3")                                                 # 2 つ目を x に替える
+        t.key("x")
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")
+        eq(clipboard(t), "ab xc")
+        t.key("Control_L", "Shift_L", "s")                          # 別名保存で同じ名前にしても、書き換えに気付く
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        with open(new[0]) as f:
+            eq(f.read(), "other")
+        os.unlink(new[0])
+        win.kill_client()
+        with open(home + "/mixed", "wb") as f:                      # 改行が混ざっている、書き込み禁止のファイル
+            f.write(b"a\r\nb\nc\n")
+        os.chmod(home + "/mixed", 0o444)
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/mixed")
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        t.key("x")
+        t.key("Control_L", "s")
+        if os.getuid():                                             # root は、いつでも書ける
+            answer()
+        t.settle(0.3)
+        with open(home + "/mixed", "rb") as f:
+            eq(f.read(), b"xa\r\nb\nc\n")
+        os.chmod(home + "/mixed", 0o644)
+        for k in "axv":                                             # 切り取って戻しても、改行は変わらない
+            t.key("Control_L", k)
+            t.settle(0.2)
+        t.key("Control_L", "s")
+        t.settle(0.2)
+        dialog_button(t, 1)                                         # 許可を変えたので、書き換えられたかもしれないと尋ねる
+        with open(home + "/mixed", "rb") as f:
+            eq(f.read(), b"xa\r\nb\nc\n")
+        if not os.getuid():                                         # setgid の付いたフォルダでも、グループを変えない
+            os.mkdir(home + "/team")
+            os.chown(home + "/team", 0, 100)
+            os.chmod(home + "/team", 0o2775)
+            with open(home + "/team/mine", "w") as f:
+                f.write("m")
+            os.chown(home + "/team/mine", 0, 0)
+            os.chmod(home + "/team/mine", 0o640)
+            acl = struct.pack("<I" + "HHI" * 5, 2, 1, 6, 0xffffffff, 2, 4, 1234, 4, 0, 0xffffffff, 16, 4, 0xffffffff, 32, 0, 0xffffffff)
+            os.setxattr(home + "/team/mine", "system.posix_acl_access", acl)    # 1234 番の利用者だけが読める。グループは読めない
+            t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/team/mine")
+            wait(lambda: len(app_windows(t, "edit")) == 2, "開かない")
+            t.settle(0.4)
+            t.key("x")
+            t.key("Control_L", "s")
+            t.settle(0.4)
+            with open(home + "/team/mine") as f:
+                eq(f.read(), "xm")
+            eq(os.getxattr(home + "/team/mine", "system.posix_acl_access"), acl)
+            st = os.stat(home + "/team/mine")
+            eq((st.st_gid, st.st_mode & 0o7777), (0, 0o640))
+            t.key("Alt_L", "F4")
+            wait(lambda: len(app_windows(t, "edit")) == 1, "閉じない")
+        os.mkdir(home + "/kept")                                    # まだない場所を指すリンクは、リンクのまま残す
+        os.symlink("kept/new", home + "/pointer")
+        os.setxattr(home + "/kept", "system.posix_acl_default",     # 新しい文書も、フォルダの既定の許可に従う
+                    struct.pack("<I" + "HHI" * 3, 2, 1, 7, 0xffffffff, 4, 0, 0xffffffff, 32, 0, 0xffffffff))
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/pointer")
+        wait(lambda: len(app_windows(t, "edit")) == 2, "開かない")
+        t.settle(0.4)
+        t.key("x")
+        t.key("Control_L", "s")
+        wait(lambda: os.path.exists(home + "/kept/new"), "保存しない")
+        t.settle(0.3)
+        with open(home + "/kept/new") as f:
+            eq((os.readlink(home + "/pointer"), f.read()), ("kept/new", "x"))
+        eq(os.stat(home + "/kept/new").st_mode & 0o777, 0o600)
+        t.key("Alt_L", "F4")
+        wait(lambda: len(app_windows(t, "edit")) == 1, "閉じない")
+        os.mkfifo("fifo")                                           # 名前つきパイプを、ファイルに置き換えない
+        t.key("Control_L", "Shift_L", "s")
+        wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
+        t.settle(0.3)
+        t.key("Control_L", "a")
+        for c in "fifo":
+            t.key(c)
+        dialog_button(t, 1)
+        dialog_button(t, 1)                                         # 上書き
+        answer()                                                    # 「ふつうのファイルではない」
+        assert stat.S_ISFIFO(os.stat("fifo").st_mode), "置き換えた"
+        os.unlink("fifo")
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
+        big = (b"a" * 1022 + b"\r\n") * 4096                        # ちょうど 4 M バイト。1 文字足すと、開けなくなる
+        with open(home + "/big", "wb") as f:
+            f.write(big)
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/big")
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(1)
+        t.key("x")
+        t.key("Control_L", "s")
+        answer()
+        with open(home + "/big", "rb") as f:
+            assert f.read() == big, "保存した"
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
+        long = home + "/" + "n" * 255                               # 名前が長くても、別のファイルに書き終えてから置き換える
+        with open(long, "w") as f:
+            f.write("a")
+        before = os.stat(long).st_ino
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", long)
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        t.key("x")
+        t.key("Control_L", "s")
+        t.settle(0.4)
+        with open(long) as f:
+            eq(f.read(), "xa")
+        assert os.stat(long).st_ino != before, "直接書いた"
+        eq([n for n in os.listdir(home) if n.startswith(".sxw")], [])
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
+        kanji = ("あ" * 40 + "\n").encode("euc-jp") * 36000          # 3 M バイト弱。UTF-8 では 4 M バイトを超える
+        with open(home + "/kanji", "wb") as f:
+            f.write(kanji)
+        with open(home + "/kana", "wb") as f:                       # EUC-JP なら「鏡」
+            f.write("ｶﾀ".encode("cp932"))
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/kana")
+        dialog_button(t, 1)                                         # シフト JIS
+        t.key("End")
+        t.key("x")
+        t.key("Control_L", "s")
+        t.settle(0.4)
+        with open(home + "/kana", "rb") as f:
+            eq(f.read(), "ｶﾀx".encode("cp932"))
+        st = os.stat(home + "/kana")
+        with open(home + "/kana2", "wb") as f:                      # 更新日時が同じものに替わっても気付く
+            f.write(b"abc")
+        os.utime(home + "/kana2", ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.rename(home + "/kana2", home + "/kana")
+        t.key("y")
+        t.key("Control_L", "s")
+        dialog_button(t, 0)                                         # 取消
+        with open(home + "/kana", "rb") as f:
+            eq(f.read(), b"abc")
+        t.key("Control_L", "s")
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        with open(home + "/kana", "w") as f:                        # 尋ねている間に、また書き換わる
+            f.write("later")
+        dialog_button(t, 1)
+        answer()
+        with open(home + "/kana", "rb") as f:
+            eq(f.read(), b"later")
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/kanji")
+        dialog_button(t, 3)                                         # EUC-JP
+        t.settle(1)
+        t.key("x")
+        t.key("Control_L", "s")
+        wait(lambda: os.path.getsize(home + "/kanji") == len(kanji) + 1, "書き足せない")
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
+        with open(home + "/bin", "wb") as f:
+            f.write(b"a\0b")
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/bin")
+        wait(lambda: app_window(t, "dialog"), "開けないと知らせない")
+
+
+CONSOLE_CHILD = r"""
+import os, sys, tty, time
+tty.setraw(0)
+d = os.path.dirname(sys.argv[0])
+n = 0
+while True:                                             # 1 回分ずつ、in.N を画面に出し、届いた文字を out に足す
+    if os.path.exists(f"{d}/in.{n}"):
+        with open(f"{d}/in.{n}", "rb") as f:
+            os.write(1, f.read())
+        n += 1
+        open(f"{d}/done.{n}", "w").close()
+    r = __import__("select").select([0], [], [], 0.02)[0]
+    if r:
+        with open(d + "/out", "ab") as f:
+            f.write(os.read(0, 4096))
+"""
+
+
+class Console:
+    """中で動くプログラムを台本どおりに動かす"""
+    def __init__(self, t, tmp):
+        self.t, self.tmp, self.n = t, tmp, 0
+        t.env_old = t.env()
+        t.env = lambda: dict(t.env_old, LANG="C.UTF-8", LC_ALL="C.UTF-8", HOME=tmp, SHELL="/bin/sh")
+        with open(tmp + "/child.py", "w") as f:
+            f.write(CONSOLE_CHILD)
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "console", f"exec python3 {tmp}/child.py")
+        wait(lambda: app_window(t, "console"), "開かない")
+        self.win = app_window(t, "console")
+        t.settle(0.5)
+        self.place()
+
+    def place(self):
+        x, y, _, _ = self.t.frame(self.win)
+        self.x, self.y = x + 5 * self.t.s, y + 26 * self.t.s
+
+    def show(self, data):
+        with open(f"{self.tmp}/tmp", "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode())
+        os.rename(self.tmp + "/tmp", f"{self.tmp}/in.{self.n}")
+        self.n += 1
+        wait(lambda: os.path.exists(f"{self.tmp}/done.{self.n}"), "動いていない")
+        self.t.settle(0.2)
+
+    def typed(self):
+        time.sleep(0.2)
+        try:
+            with open(self.tmp + "/out", "rb") as f:
+                data = f.read()
+            os.unlink(self.tmp + "/out")
+            return data
+        except FileNotFoundError:
+            return b""
+
+    def text(self, rows=24, cols=80):
+        """画面をなぞって選び、コピーした文字列"""
+        t = self.t
+        t.move(self.x + 1, self.y + 3 * t.s)
+        t.press()
+        t.move(self.x + 100, self.y + 60)
+        t.move(self.x + (cols * 6 + 2) * t.s, self.y + ((rows - 1) * 14 + 3) * t.s)
+        t.settle(0.1)
+        t.release()
+        t.key("Control_L", "Shift_L", "c")
+        time.sleep(0.45)
+        t.settle(0.1)
+        return clipboard(t).rstrip("\n").split("\n")
+
+
+@test(1, 2)
+def console_app(t):
+    """コンソール: 文字と制御の並び"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Console(t, tmp)
+        eq(t.frame(c.win)[2:], ((8 + 480 + 18 + 2) * s, (8 + 24 * 14 + 41) * s))
+        c.show("abc\r\n日本語x\r\n\t8")
+        eq(c.text(), ["abc", "日本語x", "        8"])
+        c.show("\033[2J\033[H\033[7mab\033[m c")                 # 反転は W で書いた K の地
+        t.move(0, 0)
+        t.settle(0.1)
+        t.grab()
+        eq(t.px(c.x, c.y), K)
+        eq(t.px(c.x + 13 * s, c.y), L)
+        eq(t.px(c.x + (4 * 6 + 5) * s, c.y + 13 * s), K)            # カーソル (フォーカスがあるので塗りつぶす)
+        for data, want in (
+                ("a" * 79 + " 日b", ["a" * 79 + " 日b"]),              # 右端に書いた空白は残す
+                ("a" * 79 + "日b", ["a" * 79 + "日b"]),               # 折り返した行は、つないでコピーする
+                ("a" * 80 + "\r\nb", ["a" * 80, "b"]),
+                ("12345\033[3D\033[2P", ["125"]),
+                ("12345\033[3D\033[2@", ["12  345"]),
+                ("12345\033[3D\033[2X", ["12  5"]),
+                ("日本\033[2G\033[K", [""]),                        # 全角の右半分から消すと、左も消える
+                ("日本\033[1Gx", ["x 本"]),
+                ("1\r\n2\r\n3\033[2;1H\033[L", ["1", "", "2", "3"]),
+                ("1\r\n2\r\n3\033[1;1H\033[M", ["2", "3"]),
+                ("1\r\n2\r\n3\r\n4\033[2;3r\033[3;1H\nx", ["1", "3", "x", "4"]),
+                ("1\r\n2\r\n3\033[1;2r\033[1;1H\033M0", ["0", "1", "3"]),
+                ("\033(0lqk\033(B", ["┌─┐"]),
+                ("x\0337\033[5;5Hy\0338z", ["xz", "", "", "", "    y"]),
+                ("main\033[?1049h\033[Hother\033[?1049l", ["main"]),
+                ("a\033]0;題名\007b\033Pzzz\033\\c\033[?2026h\033[>4;1md", ["abcd"]),
+                (b"\xe3\x81a\xff\xe6\x97\xa5", ["\ufffda\ufffd日"]),
+                ("ab\033[3b", ["abbbb"])):
+            c.show(b"\033[r\033[2J\033[H" + (data if isinstance(data, bytes) else data.encode()))
+            eq(c.text(), want)
+        eq(c.win.get_full_text_property(t.d.intern_atom("_NET_WM_NAME")), "題名")
+        c.typed()
+        c.show("\033[2J\033[3;4H\033[6n\033[5n\033[c")
+        eq(c.typed(), b"\033[3;4R\033[0n\033[?6c")
+        t.move(300 * s, 300 * s)
+        for k in (("a",), ("Return",), ("BackSpace",), ("Up",), ("Control_L", "c"), ("Alt_L", "x"), ("Control_L", "Left"),
+                  ("F1",), ("F5",), ("Delete",), ("Shift_L", "Tab")):
+            t.key(*k)
+        eq(c.typed(), b"a\r\x7f\033[A\x03\033x\033[1;5D\033OP\033[15~\033[3~\033[Z")
+        c.show("\033[?1h\033[?2004h")
+        t.key("Up")
+        own_clipboard(t, "一\n\033\u009bx".encode(), "UTF8_STRING")
+        t.key("Control_L", "Shift_L", "v")
+        eq(c.typed(), "\033OA\033[200~一\rx\033[201~".encode())
+        c.show("\033[?1000h\033[?1006h")
+        t.click(c.x + 9 * s, c.y + 20 * s)
+        eq(c.typed(), b"\033[<0;2;2M\033[<0;2;2m")
+        t.click(c.x + 9 * s, c.y + 20 * s, 4)
+        eq(c.typed()[:10], b"\033[<64;2;2M")
+
+
+@test()
+def console_history(t):
+    """コンソール: さかのぼる、大きさの変更、終わり方"""
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Console(t, tmp)
+        c.show("".join(f"{i}\r\n" for i in range(2000)))
+        t.key("Shift_L", "Prior")
+        t.settle(0.2)
+        top = c.text()[0]
+        c.show("".join(f"{i}\r\n" for i in range(2000, 2100)))      # 初めてあふれたときも、見ている行は動かない
+        eq(c.text()[0], top)
+        t.key("x")
+        c.show("".join(f"{i}\r\n" for i in range(2100, 2500)))
+        eq(c.text()[0], "2477")
+        c.show("\033[?1000h")                                       # マウスを使うアプリでも、Shift とホイールでさかのぼれる
+        shift = t.d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(t.d, X.KeyPress, shift)
+        t.click(c.x + 9 * t.s, c.y + 20 * t.s, 4)
+        xtest.fake_input(t.d, X.KeyRelease, shift)
+        t.settle(0.2)
+        eq(c.typed(), b"x")                                         # アプリには届かない
+        c.show("\033[?1000l")
+        eq(c.text()[0], "2474")
+        t.key("x")
+        eq(c.typed(), b"x")
+        t.key("Shift_L", "Prior")
+        t.settle(0.2)
+        eq(c.text()[0], "2454")
+        c.show("new\r\n")                                         # 見ている行は動かない
+        eq(c.text()[0], "2454")
+        t.key("x")                                                  # 何か打つと、一番下に戻る
+        eq(c.text()[-1], "new")
+        c.win.configure(width=8 + 40 * 6 + 18, height=8 + 10 * 14)
+        t.settle(0.5)
+        c.place()
+        eq(c.text(10, 40), [str(i) for i in range(2492, 2500)] + ["new"])
+        c.show("b" * 45 + "\r\n")                                  # 折り返した行は、幅を広げても、間に空白を入れずに写す
+        c.win.configure(width=8 + 60 * 6 + 18, height=8 + 10 * 14)
+        t.settle(0.5)
+        c.place()
+        assert "b" * 45 in c.text(10, 60), c.text(10, 60)
+        c.win.configure(width=8 + 80 * 6 + 18, height=8 + 10 * 14)
+        t.settle(0.5)
+        c.place()
+        c.show("a" * 60 + "\r\n" + "\r\n" * 10)                    # 履歴にある長い行は、幅を縮めると右側が見えない
+        c.win.configure(width=8 + 40 * 6 + 18, height=8 + 10 * 14)
+        t.settle(0.5)
+        c.place()
+        t.key("Shift_L", "Prior")
+        t.settle(0.2)
+        assert "a" * 40 in c.text(10, 40), c.text(10, 40)
+        t.key("x")
+        c.show("\033[2J\033[H\033[999;999H\033[6n")
+        eq(c.typed()[-8:], b"\033[10;40R")
+        t.key("Alt_L", "F4")
+        wait(lambda: not app_window(t, "console"), "閉じない")
+        t.run(t.wm_path, "-scale", "1", "-app", "console", "exit 3")   # 中のプログラムが終わると閉じる
+        time.sleep(1)
+        assert not app_window(t, "console"), "残っている"
+        t.run(t.wm_path, "-scale", "1", "-app", "console", "sleep 100 & sleep 1; exit")     # 端末を開いたままのものが残る
+        wait(lambda: app_window(t, "console"), "開かない")
+        wait(lambda: not app_window(t, "console"), "閉じない")
+        # 正しくない並びをたくさん受けても落ちない
+        c = Console(t, tmp + "/") if os.system(f"rm -f {tmp}/in.* {tmp}/done.* {tmp}/out") == 0 else None
+        rnd = __import__("random").Random(1)
+        parts = ["\033[", "\033]", "\033P", "\033", ";", "?", "1", "9", "99999999999", "日", "a", "\n", "\r", "\b", "\t",
+                 "\033[?1049h", "\033[?1049l", "\033[3;9r", "\033[4h", "\033[?6h", "\033[?7l", "\033c", "\033M",
+                 *(f"\033[{n}{f}" for f in "@ABCDEFGHIJKLMPSTXZ`abcdefghlmnrsu" for n in ("", "0", "3", "77", "5;200"))]
+        for _ in range(8):
+            c.show("".join(rnd.choice(parts) for _ in range(20000)))
+            c.win.configure(width=8 + rnd.randrange(20, 90) * 6 + 18, height=8 + rnd.randrange(8, 30) * 14)
+            t.settle(0.2)
+        assert app_window(t, "console"), "落ちた"
+
+
+@test(1, 2)
+def panel_app(t):
+    """コントロールパネル: 最初に見つかった設定アプリを開く。なければ知らせる"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        with open(tmp + "/xfce4-mouse-settings", "w") as f:
+            f.write(f"#!/bin/sh\necho > {tmp}/mouse\n")
+        os.chmod(tmp + "/xfce4-mouse-settings", 0o755)
+        old = t.env()
+        t.env = lambda: dict(old, PATH=f"{tmp}:{FAKE_BIN}", XDG_CONFIG_HOME=tmp + "/conf")
+        win = open_app(t, "panel")
+        x, y, w, h = t.frame(win)
+        eq((w, h), (296 * s, (116 + 23) * s))
+        x, y = x + s, y + 22 * s
+
+        def press(i):
+            t.click(x + (12 + 46 * (i % 6) + 19) * s, y + (10 + 42 * (i // 6) + 18) * s)
+        press(2)
+        wait(lambda: os.path.exists(tmp + "/mouse"), "マウスの設定が開かない")
+        press(4)                                        # 音。入っていない
+        wait(lambda: app_window(t, "dialog"), "入っていないと知らせない")
+        t.settle(0.3)
+        t.key("Return")
+        wait(lambda: not app_window(t, "dialog"), "ダイアログが閉じない")
+        press(10)
+        wait(lambda: app_window(t, "startscreen"), "スタート画面設定が開かない")
+        t.settle(0.3)
+        t.key("Escape")
+        t.settle(0.3)
+        press(11)
+        wait(lambda: app_window(t, "edit"), "設定ファイルが開かない")
+        t.settle(0.3)
+        t.key("a")
+        t.key("Control_L", "s")
+        wait(lambda: os.path.exists(tmp + "/conf/s-x-window/config"), "設定ファイルを保存できない")
+
+
+@test(1, 2)
+def iconmnt_app(t):
+    """アイコンメンテ: 拡張子の絵とコマンドを決めると、ファイル窓に出る"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        old = t.env()
+        t.env = lambda: dict(old, XDG_CONFIG_HOME=tmp + "/conf")
+        with open(tmp + "/open", "w") as f:
+            f.write(f'#!/bin/sh\nprintf "%s|" "$@" > {tmp}/opened.new; mv {tmp}/opened.new {tmp}/opened\n')
+        os.chmod(tmp + "/open", 0o755)
+        files = open_app(t, "files")
+        fx, fy = item_at(t, files, 1)                   # b c.txt。中央は書類の絵の W
+        t.move(0, 0)
+        t.grab()
+        eq(t.px(fx, fy), W)
+        t.key("Escape")
+        win = open_app(t, "iconmnt")
+        x, y, w, h = t.frame(win)
+        eq((w, h), (390 * s, (272 + 23) * s))
+        x, y = x + s, y + 22 * s
+        icon = tmp + "/conf/s-x-window/icons/txt"
+
+        def rows():
+            with open(icon) as f:
+                return f.read().splitlines()
+        for k in ("period", "T", "x", "t", "Return", "o", "p", "e", "n", "space", "minus", "v"):
+            t.key(k)
+        t.click(x + (12 + 23 * 6 + 3) * s, y + (60 + 15 * 6 + 3) * s)       # 中央の 1 ドットを K にする
+        t.click(x + 338 * s, y + 99 * s)                                    # 緑
+        t.drag(x + 15 * s, y + 63 * s, x + (12 + 44 * 6 + 3) * s, y + 63 * s)
+        t.click(x + 40 * s, y + 257 * s)                                    # 登録
+        wait(lambda: os.path.exists(icon), "登録しない")
+        got = rows()
+        eq((got[0], len(got), {len(r) for r in got[1:]}), ("exec open -v", 31, {45}))
+        eq(got[16][23], "K")
+        eq(got[1], "G" * 45)
+        t.click(x + 338 * s, y + 219 * s)                                   # 登録した後で「1 つ戻す」を押すと、登録したものと違う
+        t.key("Escape")
+        wait(lambda: app_window(t, "dialog"), "捨ててよいか確かめない")
+        t.settle(0.3)
+        t.key("Return")
+        wait(lambda: not app_window(t, "iconmnt"), "閉じない")
+        os.chmod(tmp + "/home/b c.txt", 0o755)                              # 実行できるファイルでも、決めた絵とコマンドを使う
+        files = open_app(t, "files")
+        fx, fy = item_at(t, files, 1)
+        t.move(0, 0)
+        t.grab()
+        eq(t.px(fx, fy), K)
+        t.click(fx, fy)
+        t.key("Return")
+        wait(lambda: os.path.exists(tmp + "/opened"), "決めたコマンドで開かない")
+        with open(tmp + "/opened") as f:
+            eq(f.read(), f"-v|{tmp}/home/b c.txt|")
+        t.key("Escape")
+        for cmd, dialog in (("cd / && open -w", False), ("nonexistent-command", True)):     # 組み込みのコマンドも使える
+            with open(icon, "w") as f:
+                f.write("\n".join(["exec " + cmd, *got[1:]]) + "\n")
+            os.unlink(tmp + "/opened") if os.path.exists(tmp + "/opened") else None
+            files = open_app(t, "files")
+            t.click(*item_at(t, files, 1))
+            t.key("Return")
+            if dialog:
+                wait(lambda: app_window(t, "dialog"), "見つからないと知らせない")
+                t.settle(0.3)
+                t.key("Return")
+                t.settle(0.3)
+            else:
+                wait(lambda: os.path.exists(tmp + "/opened"), "組み込みのコマンドで開かない")
+            app_window(t, "files").kill_client()
+            wait(lambda: not app_window(t, "files"), "閉じない")
+        win = open_app(t, "iconmnt")
+        x, y, _, _ = t.frame(win)
+        x, y = x + s, y + 22 * s
+        t.click(x + 215 * s, y + 17 * s)                                    # ▶ で登録してあるものを出す
+        t.settle(0.2)
+        t.click(x + 100 * s, y + 257 * s)                                   # 削除。取り消せば残る
+        dialog_button(t, 0)
+        assert os.path.exists(icon), "確かめずに削除した"
+        t.click(x + 100 * s, y + 257 * s)
+        dialog_button(t, 1)
+        wait(lambda: not os.path.exists(icon), "削除しない")
 
 
 @test()

@@ -219,6 +219,9 @@ void menu_tick(void);
 
 /* desktop.c */
 extern Window launcher;
+#define SHORTCUTS 2
+extern Window shortcut[SHORTCUTS];         /* 左端の下にある、ホームとごみ箱 */
+bool desktop_owns(Window w);
 void desktop_init(void);
 void desktop_place(void);
 void desktop_clear_launcher(int w, int *x, int y);
@@ -298,6 +301,7 @@ void session_reaped(pid_t pid, int status);
 void session_ending(void);               /* このあと、アプリが順に終わっていく */
 void session_goes_on(void);              /* 電源が切れずに、まだ使っている */
 void session_exit(void);
+bool session_bundled(Window w);           /* 付属アプリのウィンドウか */
 int session_timeout(void);
 void session_tick(void);
 typedef struct { Rect r; bool maximized; } Place;
@@ -305,8 +309,9 @@ bool session_claim(Window w, Place *p);  /* 開いたウィンドウの、登録
 
 /* app.c */
 typedef enum { APP_NORMAL, APP_DIALOG, APP_BARE } AppFrame;  /* ふつうの枠、ダイアログの枠、枠なし */
-int app_main(const char *name);  /* その名前のアプリがなければ -1 */
+int app_main(const char *name, const char *arg);  /* その名前のアプリがなければ -1 */
 Window app_window(const char *name, const char *title, int w, int h, AppFrame frame);
+void app_title(Window w, const char *s);
 void app_resizable(Window win, int w, int h);
 void app_shape(Window w, const Rect *r, int n);
 bool app_event(XEvent *e, int ms);
@@ -315,6 +320,7 @@ void app_move(const XButtonEvent *e);
 bool app_in(const Rect *r, int px, int py);  /* px と py は画素、r は論理ドット */
 Time app_time(const XEvent *e);
 void app_copy(Window w, const char *s, Time t);
+void app_hand_over(Window from, Window to);
 typedef enum { FETCH_OK, FETCH_REFUSED, FETCH_TIMEOUT, FETCH_BIG } FetchStatus;
 typedef struct {
     char *data;            /* 32 ビットのものは long の並び。末尾に 0 を足してある */
@@ -325,6 +331,7 @@ typedef struct {
 FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f);
 FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f);
 char *app_paste(Window w, Time t);
+extern bool (*app_meanwhile)(void);       /* クリップボードの返事を待つ間に呼ぶ。待つのをやめるなら false を返す */
 bool app_clipboard(const XEvent *e);
 
 /* widget.c */
@@ -349,9 +356,59 @@ void app_groove(Canvas *v, int x0, int y0, int x1, int y1);
 const char *app_wrap(const char *s, const char *end, int w);
 void app_line(Canvas *v, int x, int y, const char *s, const char *end, enum color c);
 int app_key(const XEvent *e, char *s, int n, KeySym *k);
+void app_input(Window w);
+typedef struct { char s[1024]; size_t at; bool all; } Field;  /* 1 行の入力欄。all: 全体を選んでいる */
+void field_set(Field *f, const char *s);
+void field_insert(Field *f, const char *s);
+bool field_key(Field *f, Window w, const XEvent *e);
+void field_draw(Canvas *v, const Rect *r, const Field *f, bool focus);
+void field_press(Field *f, const Rect *r, int px);
+
+/* types.c */
+#define ICON_W 45
+#define ICON_H 30
+#define TYPE_NAME 16
+#define TYPE_COMMAND 512
+typedef struct {
+    char command[TYPE_COMMAND];             /* 空なら xdg-open で開く。ファイルは最後に足す */
+    bool drawn;                             /* 絵がある */
+    unsigned char dot[ICON_H][ICON_W];
+} Type;
+void make_parents(const char *path);
+bool types_dir(char *s, size_t n);
+bool type_name(char *out, const char *ext);
+const char *type_of(const char *file);
+bool type_load(const char *ext, Type *t);
+bool type_save(const char *ext, const Type *t);
+bool type_remove(const char *ext);
+bool type_step(const char *ext, int by, char *out);
+
+/* panel.c、iconmnt.c */
+int panel_main(void);
+int iconmnt_main(const char *ext);
+
+/* console.c */
+int console_main(const char *command);
+
+/* edit.c */
+int edit_main(const char *path);
+
+/* files.c */
+void draw_paper(Canvas *v, int x, int y);
+void draw_home(Canvas *v, int x, int y);
+void draw_cleaner(Canvas *v, int x, int y);
+
+/* dialog.c */
+int app_ask(Window parent, const char *title, const char *msg, Field *f, const char *const *buttons, void (*redraw)(void));
+void app_tell(Window parent, const char *title, const char *msg, void (*redraw)(void));
+const MenuItem *app_menu(const Menu *m, const XEvent *e);
+bool app_run(const char *const *argv);
 
 /* 付属アプリ */
 int about_main(void);
+int drives_main(void);
+int files_main(const char *path);
+int trash_main(void);
 int startscreen_main(void);
 int screenstate_main(void);
 int calc_main(void);

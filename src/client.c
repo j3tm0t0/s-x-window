@@ -510,12 +510,13 @@ static void restack(void)
     int n = 0;
     for (Client *c = clients; c; c = c->next) n++;
     if (!n) return;
-    Window *w = malloc((n + 1) * sizeof *w);
+    Window *w = malloc((n + 1 + SHORTCUTS) * sizeof *w);
     if (!w) return;
     n = 0;
     rank_all();
     for (int l = LAYER_NOTIFY; l >= LAYER_DESKTOP; l--) {
         if (l == LAYER_DOCK && launcher) w[n++] = launcher;
+        for (int i = 0; l == LAYER_DESKTOP && shortcut[0] && i < SHORTCUTS; i++) w[n++] = shortcut[i];
         for (Client *c = clients; c; c = c->next)
             if (c->rank == l) w[n++] = c->frame;
     }
@@ -1591,6 +1592,7 @@ void client_screen_changed(void)
 {
     drag_cancel();
     refit();
+    restack();  /* 置き直した背景のアイコンが、背景のウィンドウの下に入らないように */
 }
 
 /* 同じ接続に、管理しているほかのウィンドウがあるか */

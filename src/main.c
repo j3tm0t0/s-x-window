@@ -244,7 +244,7 @@ static void manage_existing(void)
     for (unsigned int i = 0; i < n; i++) {
         XWindowAttributes a;
         Window w = kids[i];
-        bool popup = w != launcher && XGetWindowAttributes(dpy, w, &a) && a.override_redirect && a.class == InputOutput &&
+        bool popup = !desktop_owns(w) && XGetWindowAttributes(dpy, w, &a) && a.override_redirect && a.class == InputOutput &&
                      a.map_state == IsViewable;
         client_manage(w, true);
         /* 開いているメニューなど。どれかのウィンドウより前にあったものは、枠よりも前に出し直す */
@@ -393,7 +393,7 @@ static void on_button_press(XButtonEvent *e)
         if (e->button == Button2 || e->button == Button3) drag_cancel();
         return;
     }
-    if (e->window == launcher || e->window == root) {
+    if (desktop_owns(e->window) || e->window == root) {
         menu_client = None;
         desktop_press(e);
         if (e->button == Button1 && !e->subwindow) hold_start(e, None);
@@ -646,14 +646,14 @@ static void handle(XEvent *e)
 static void usage(FILE *f)
 {
     fputs("使い方: s-x-window [-display 名前] [-scale 倍率] [-config ファイル] [-replace] [-version]\n"
-          "        s-x-window [-display 名前] [-scale 倍率] -app 付属アプリの名前\n", f);
+          "        s-x-window [-display 名前] [-scale 倍率] -app 付属アプリの名前 [開くもの]\n", f);
 }
 
 int main(int argc, char **argv)
 {
     const char *display = NULL;
     bool replace = false;
-    const char *app = NULL;
+    const char *app = NULL, *app_arg = NULL;
     int want_scale = 0;
     const char *config = getenv("SXW_CONFIG");
     setlocale(LC_ALL, "");
@@ -671,8 +671,10 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-config") && i + 1 < argc) {
             config = argv[++i];
             setenv("SXW_CONFIG", config, 1);
-        } else if (!strcmp(a, "-app") && i + 1 < argc) app = argv[++i];  /* 付属アプリとして動く */
-        else if (!strcmp(a, "-about")) app = "about";  /* 0.1.0 が、入れ替わった新しい実行ファイルを起動するとき */
+        } else if (!strcmp(a, "-app") && (i + 2 == argc || i + 3 == argc)) {  /* 付属アプリとして動く */
+            app = argv[++i];
+            if (i + 1 < argc) app_arg = argv[++i];
+        } else if (!strcmp(a, "-about")) app = "about";  /* 0.1.0 が、入れ替わった新しい実行ファイルを起動するとき */
         else if (!strcmp(a, "-version")) return puts("s-x-window " VERSION), 0;
         else if (!strcmp(a, "-help")) return usage(stdout), 0;
         else return usage(stderr), 2;
@@ -696,12 +698,6 @@ int main(int argc, char **argv)
     if (want_scale < 1 || want_scale > 8) want_scale = conf.scale;
     fit_scale = !want_scale;
     scale = want_scale ? want_scale : auto_scale();
-    if (app) {
-        int r = app_main(app);
-        if (r < 0) fprintf(stderr, "s-x-window: %s という付属アプリはない\n", app);
-        return r < 0 ? 2 : r;
-    }
-    fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC);
     char self[4096];
     ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
     if (len > 0) {
@@ -710,6 +706,13 @@ int main(int argc, char **argv)
         if (gone && !gone[10]) *gone = 0;
     } else snprintf(self, sizeof self, "%s", argv[0]);
     setenv("SXW_SELF", self, 1);
+    if (app) {
+        read_monitors();  /* メニューの位置を決めるため */
+        int r = app_main(app, app_arg);
+        if (r < 0) fprintf(stderr, "s-x-window: %s という付属アプリはない\n", app);
+        return r < 0 ? 2 : r;
+    }
+    fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC);
     char num[16];
     snprintf(num, sizeof num, "%d", scale);
     setenv("SXW_SCALE", num, 1);  /* 付属アプリが使う */

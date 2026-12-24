@@ -10,20 +10,27 @@
 #include <string.h>
 #include <unistd.h>
 
-int app_main(const char *name)
+int app_main(const char *name, const char *arg)
 {
-    static const struct { const char *name; int (*run)(void); } app[] = {
-        {"about", about_main}, {"startscreen", startscreen_main}, {"screenstate", screenstate_main},
-        {"calc", calc_main}, {"chars", chars_main}, {"clipboard", clipboard_main},
-        {"clock", clock_main}, {"meminfo", meminfo_main},
+    static const struct { const char *name; int (*run)(void); int (*run_with)(const char *arg); } app[] = {
+        {"about", about_main, NULL}, {"calc", calc_main, NULL}, {"chars", chars_main, NULL},
+        {"clipboard", clipboard_main, NULL}, {"clock", clock_main, NULL}, {"console", NULL, console_main},
+        {"drives", drives_main, NULL},
+        {"edit", NULL, edit_main}, {"files", NULL, files_main}, {"iconmnt", NULL, iconmnt_main}, {"meminfo", meminfo_main, NULL}, {"panel", panel_main, NULL}, {"screenstate", screenstate_main, NULL},
+        {"startscreen", startscreen_main, NULL}, {"trash", trash_main, NULL},
     };
     for (size_t i = 0; i < sizeof app / sizeof *app; i++)
         if (!strcmp(name, app[i].name)) {
             setlocale(LC_NUMERIC, "C");  /* 小数点をいつも . にする */
             draw_init();
-            return app[i].run();
+            return app[i].run ? app[i].run() : app[i].run_with(arg);
         }
     return -1;
+}
+
+void app_title(Window w, const char *s)
+{
+    XChangeProperty(dpy, w, _NET_WM_NAME, UTF8_STRING, 8, PropModeReplace, (const unsigned char *)s, strlen(s));
 }
 
 /* w と h は論理ドット。大きさは変えられない */
@@ -33,7 +40,7 @@ Window app_window(const char *name, const char *title, int w, int h, AppFrame fr
     XSetWindowBackgroundPixmap(dpy, win, None);  /* 描き直すときにちらつかないように、背景を塗らせない */
     XSetWMProperties(dpy, win, NULL, NULL, NULL, 0, NULL, NULL, NULL);  /* WM_CLIENT_MACHINE を付ける */
     XStoreName(dpy, win, name);
-    XChangeProperty(dpy, win, _NET_WM_NAME, UTF8_STRING, 8, PropModeReplace, (const unsigned char *)title, strlen(title));
+    app_title(win, title);
     if (frame == APP_DIALOG)
         XChangeProperty(dpy, win, _NET_WM_WINDOW_TYPE, XA_ATOM, 32, PropModeReplace,
                         (unsigned char *)&_NET_WM_WINDOW_TYPE_DIALOG, 1);
@@ -87,7 +94,8 @@ bool app_event(XEvent *e, int ms)
         if (!XPending(dpy)) return false;
     }
     XNextEvent(dpy, e);
-    return true;
+    if (e->type == MappingNotify) XRefreshKeyboardMapping(&e->xmapping);
+    return !XFilterEvent(e, None);  /* 日本語入力が使うイベントは渡さない */
 }
 
 bool app_closed(const XEvent *e)
@@ -126,6 +134,7 @@ Time app_time(const XEvent *e)
 
 static char *copied;  /* クリップボードに置いている文字列 */
 static Time copied_at;
+static Window copied_by;
 
 void app_copy(Window w, const char *s, Time t)
 {
@@ -134,15 +143,26 @@ void app_copy(Window w, const char *s, Time t)
     free(copied);
     copied = p;
     copied_at = t;
+    copied_by = w;
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), w, t);
 }
+
+/* from が閉じるので、クリップボードの持ち主を to に替える */
+void app_hand_over(Window from, Window to)
+{
+    if (!copied || copied_by != from || XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) != from) return;
+    copied_by = to;
+    XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), to, copied_at);
+}
+
+bool (*app_meanwhile)(void);
 
 /* type のイベントを、until (now_ms の時刻) まで待つ */
 static bool await(Window w, int type, XEvent *e, long long until)
 {
     for (;;) {
         long long left = until - now_ms();
-        if (left <= 0) return false;  /* 先に確かめないと、届き続ける間は終わらない */
+        if (left <= 0 || (app_meanwhile && !app_meanwhile())) return false;  /* 先に確かめないと、届き続ける間は終わらない */
         if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
         XFlush(dpy);
         struct pollfd p = {.fd = ConnectionNumber(dpy), .events = POLLIN};
@@ -206,19 +226,28 @@ static FetchStatus fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     if (got >= 0) return FETCH_OK;
     if (got != -2) return got == -3 ? FETCH_BIG : FETCH_REFUSED;
     FetchStatus r = FETCH_TIMEOUT;
-    bool big = false;
+    bool drop = false;  /* 途中でやめると、送る側が待ち続ける。残りも受け取って捨てる */
+    Atom type = None;
+    int format = 0;
     while (await(w, PropertyNotify, &e, limit)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
         long n = receive(w, prop, max, f);
-        if (!n && !big) return FETCH_OK;
-        if (n == -3) {  /* 途中でやめると、送る側が待ち続ける。残りも受け取って捨てる */
-            big = true;
-            r = FETCH_BIG;
-        } else if (n <= 0) {
-            if (!big) r = FETCH_REFUSED;
-            break;
+        if (!n && !drop) {
+            if (type) f->type = type, f->format = format;  /* 終わりを知らせる空のものは、種類が違ってもよい */
+            return FETCH_OK;
         }
-        if (big) f->len = 0;
+        if (n == -3 && !drop) {
+            drop = true;
+            r = FETCH_BIG;
+        } else if (n <= 0 && n != -3) {
+            if (!drop) r = FETCH_REFUSED;
+            break;
+        } else if (!drop && type && (f->type != type || f->format != format)) {  /* 途中で種類が変わった */
+            drop = true;
+            r = FETCH_REFUSED;
+        }
+        if (!type) type = f->type, format = f->format;
+        if (drop) f->len = 0;
     }
     free(f->data);
     f->data = NULL;
@@ -270,8 +299,8 @@ FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
 char *app_paste(Window w, Time t)
 {
     Fetched f;
-    /* 自分に求めると、答えられずに待つ */
-    if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == w) return strdup(copied);
+    /* 自分に求めると、答えられずに待つ。w がダイアログで、親のウィンドウが持っていることもある */
+    if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == copied_by) return strdup(copied);
     if (app_fetch_text(w, PASTE_MAX, t, &f) == FETCH_OK &&
         !memchr(f.data, 0, f.len))  /* 途中に 0 があると、続きを見落とす */
         return f.data;
@@ -319,6 +348,7 @@ static bool convert_many(Window w, Atom prop)
 bool app_clipboard(const XEvent *e)
 {
     if (e->type == SelectionClear) {
+        if (e->xselectionclear.window != copied_by) return true;  /* 自分の別のウィンドウに替えた */
         free(copied);
         copied = NULL;
         return true;
