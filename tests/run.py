@@ -5036,6 +5036,8 @@ time.sleep(100)
         os.symlink(shared + "/gone", tmp + "/dangling")
         os.symlink(shared + "/app.py", tmp + "/module.py")
         os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
+        os.symlink(shared + "/app.py", tmp + "/-app.py")
+        shutil.copy(tmp + "/app.py", tmp + "/-own.py")
         os.mkdir(tmp + "/deep")
         os.symlink(shared + "/app.py", tmp + "/deep/__main__.py")
         os.mkdir(shared + "/pack")
@@ -5063,6 +5065,7 @@ time.sleep(100)
                           ((tmp + "/twice.py", "j"), tmp), ((tmp + "/app.py", "k", "sh", "gone"), shared),
                           ((tmp + "/app.py", "n", "python3", "-m", "pack"), shared),
                           (("-m", "module", "p"), tmp), (("-m", "deep", "q"), tmp), (("-m", "app", "ok7"), tmp),
+                          (("--", "-app.py", "y4"), tmp), (("--", "-own.py", "ok9"), tmp),
                           ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "u", "python3", "-m", "bytes"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
                           ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
                           ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
@@ -5075,11 +5078,11 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 34, "開かない")
+        wait(lambda: len(client_list(t)) == 36, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9"])
 
 
 @test()

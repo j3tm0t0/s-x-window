@@ -300,7 +300,7 @@ static const char *script_in(const char *arg, const char *end, const char *cwd)
 {
     const char *before = arg, *found = arg;
     for (const char *a = arg + strlen(arg) + 1; a < end; before = a, a += strlen(a) + 1) {
-        if (!strcmp(before, "-c") || !strcmp(before, "-e") || !strcmp(before, "-m")) return a;
+        if (!strcmp(before, "-c") || !strcmp(before, "-e") || !strcmp(before, "-m") || !strcmp(before, "--")) return a;
         if (*a == '-') continue;
         if (found_at(cwd, a)) return a;
         if (*before != '-') return NULL;
@@ -418,6 +418,7 @@ static bool safe_argument(const char *cwd, const char *v)
     static const char gap[] = " \t'\"`;|&<>()=,:";
     char at[PATH_MAX], full[PATH_MAX];
     struct stat st;
+    if (*v && *v != '/' && !safe_if_there(cwd, v)) return false;  /* -- の後ろの -app.py のような名前も調べる */
     const char *eq = *v == '-' ? strchr(v, '=') : NULL;
     if (eq) v = eq + 1;
     /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文、java -cp の「a.jar:/tmp/b.jar」など。名前に空白などのあるファイルとは
