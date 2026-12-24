@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -6222,6 +6223,8 @@ def edit_files(t):
                 f.write("m")
             os.chown(home + "/team/mine", 0, 0)
             os.chmod(home + "/team/mine", 0o640)
+            acl = struct.pack("<I" + "HHI" * 5, 2, 1, 6, 0xffffffff, 2, 4, 1234, 4, 0, 0xffffffff, 16, 4, 0xffffffff, 32, 0, 0xffffffff)
+            os.setxattr(home + "/team/mine", "system.posix_acl_access", acl)    # 1234 番の利用者だけが読める。グループは読めない
             t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/team/mine")
             wait(lambda: len(app_windows(t, "edit")) == 2, "開かない")
             t.settle(0.4)
@@ -6230,6 +6233,7 @@ def edit_files(t):
             t.settle(0.4)
             with open(home + "/team/mine") as f:
                 eq(f.read(), "xm")
+            eq(os.getxattr(home + "/team/mine", "system.posix_acl_access"), acl)
             st = os.stat(home + "/team/mine")
             eq((st.st_gid, st.st_mode & 0o7777), (0, 0o640))
             t.key("Alt_L", "F4")
@@ -6259,6 +6263,17 @@ def edit_files(t):
         answer()
         with open(home + "/big", "rb") as f:
             assert f.read() == big, "保存した"
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
+        kanji = ("あ" * 40 + "\n").encode("euc-jp") * 36000          # 3 M バイト弱。UTF-8 では 4 M バイトを超える
+        with open(home + "/kanji", "wb") as f:
+            f.write(kanji)
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/kanji")
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(1)
+        t.key("x")
+        t.key("Control_L", "s")
+        wait(lambda: os.path.getsize(home + "/kanji") == len(kanji) + 1, "書き足せない")
         app_window(t, "edit").kill_client()
         t.settle(0.3)
         with open(home + "/bin", "wb") as f:
@@ -6516,7 +6531,11 @@ def iconmnt_app(t):
         eq((got[0], len(got), {len(r) for r in got[1:]}), ("exec open -v", 31, {45}))
         eq(got[16][23], "K")
         eq(got[1], "G" * 45)
+        t.click(x + 338 * s, y + 219 * s)                                   # 登録した後で「1 つ戻す」を押すと、登録したものと違う
         t.key("Escape")
+        wait(lambda: app_window(t, "dialog"), "捨ててよいか確かめない")
+        t.settle(0.3)
+        t.key("Return")
         wait(lambda: not app_window(t, "iconmnt"), "閉じない")
         files = open_app(t, "files")
         fx, fy = item_at(t, files, 1)

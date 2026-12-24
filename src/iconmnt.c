@@ -130,6 +130,7 @@ static void act(int i)
         Type t = now;
         now = before;
         before = t;
+        if (memcmp(now.dot, t.dot, sizeof t.dot)) dirty = true;
         break;
     }
     case SAVE: save(); break;

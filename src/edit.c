@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #define HEAD 23
@@ -193,7 +194,8 @@ static void forget_from(int i)
 static void change(size_t at, size_t nold, const char *s, size_t n)
 {
     if (!nold && !n) return;
-    if (n > nold && len - nold + n > LIMIT) {
+    /* 大きさの上限は、保存するときの文字コードで決まり、保存するときに調べる。ここでは、UTF-8 に直して増える分まで認める */
+    if (n > nold && len - nold + n > (strcmp(code, "UTF-8") ? 3 * LIMIT : LIMIT)) {
         snprintf(message, sizeof message, "これ以上は入らない");
         return;
     }
@@ -399,6 +401,18 @@ static bool put(int fd, const char *s, size_t n)
     return !fsync(fd);
 }
 
+/* from の ACL を fd にも付ける。from になければ、フォルダから受け継いだものを消す。ACL があると、モードのグループの分は、
+   ほかの利用者に許す範囲の上限になるので、モードだけを写すと読める人が増えることがある */
+static bool copy_acl(const char *from, int fd)
+{
+    static const char name[] = "system.posix_acl_access";
+    static char acl[65536];
+    const ssize_t n = getxattr(from, name, acl, sizeof acl);
+    if (n >= 0) return !fsetxattr(fd, name, acl, n, 0);
+    if (errno != ENODATA && errno != EOPNOTSUPP) return false;
+    return !fremovexattr(fd, name) || errno == ENODATA || errno == EOPNOTSUPP;
+}
+
 /* 書き終えてから名前を替える。できない場所では、直接書く */
 static const char *write_to(const char *name)
 {
@@ -448,6 +462,7 @@ static const char *write_to(const char *name)
         ok = put(fd, data, n);
         struct stat made_as;  /* フォルダに setgid があると、フォルダのグループになっている */
         if (ok && had && (fstat(fd, &made_as) || (made_as.st_gid != st.st_gid && fchown(fd, -1, st.st_gid)))) ok = false;
+        if (ok && had && !copy_acl(to, fd)) ok = false, errno = EPERM;  /* 直接書けば、元のまま残る */
         if (ok && fchmod(fd, had ? st.st_mode & 07777 : 0666 & ~mask)) ok = false;
         int e = errno;
         if (close(fd)) ok = false;
