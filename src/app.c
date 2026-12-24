@@ -155,12 +155,14 @@ void app_hand_over(Window from, Window to)
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), to, copied_at);
 }
 
+bool (*app_meanwhile)(void);
+
 /* type のイベントを、until (now_ms の時刻) まで待つ */
 static bool await(Window w, int type, XEvent *e, long long until)
 {
     for (;;) {
         long long left = until - now_ms();
-        if (left <= 0) return false;  /* 先に確かめないと、届き続ける間は終わらない */
+        if (left <= 0 || (app_meanwhile && !app_meanwhile())) return false;  /* 先に確かめないと、届き続ける間は終わらない */
         if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
         XFlush(dpy);
         struct pollfd p = {.fd = ConnectionNumber(dpy), .events = POLLIN};

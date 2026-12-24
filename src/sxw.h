@@ -320,6 +320,7 @@ typedef struct {
 FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f);
 FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f);
 char *app_paste(Window w, Time t);
+extern bool (*app_meanwhile)(void);       /* クリップボードの返事を待つ間に呼ぶ。待つのをやめるなら false を返す */
 bool app_clipboard(const XEvent *e);
 
 /* widget.c */
