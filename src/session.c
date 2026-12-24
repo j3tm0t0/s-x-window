@@ -464,9 +464,10 @@ static const char *attached(const char *cwd, const char *v, const char *from)
 
 /* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。どのプログラムが何を実行するかは決めきれない
    (java -jar app.jar など) ので、文書かもしれないものも含めて、引数にあるパスをすべて調べる */
+static const char gap[] = " \t'\"`;|&<>(){}=,:";  /* 引数を語に分けるところ */
+
 static bool safe_argument(const char *cwd, const char *v)
 {
-    static const char gap[] = " \t'\"`;|&<>(){}=,:";
     char at[PATH_MAX];
     if (*v && *v != '/' && !safe_if_there(cwd, v)) return false;  /* -- の後ろの -app.py のような名前も調べる */
     for (const char *p = NULL; (p = attached(cwd, v, p));)
@@ -478,13 +479,13 @@ static bool safe_argument(const char *cwd, const char *v)
     if (v[strcspn(v, gap)] || v[strcspn(v, "$\\\n\r*?[~")]) {
         if (found_at(cwd, v)) return safe_to_run(cwd, v);
         if (shell_code(v)) return false;
+        const bool url = strstr(v, "://") && !v[strcspn(v, " \t")];
         for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
             const int n = strcspn(p, gap);
             if (!safe_module(cwd, p, n)) return false;
-            if (!memchr(p, '/', n)) continue;
             if (snprintf(at, sizeof at, "%.*s", n, p) >= (int)sizeof at) return false;
             if (device(at)) continue;
-            if (!safe_to_run(cwd, at)) return false;
+            if (!url && (p[n] || p != v) ? !safe_argument(cwd, at) : !safe_to_run(cwd, at)) return false;  /* 語も、引数と同じように調べる */
         }
     }
     if (!eq && *v == '-') {  /* -I/tmp/lib のように、続けて書いたもの */
@@ -497,6 +498,15 @@ static bool safe_argument(const char *cwd, const char *v)
 }
 
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
+
+/* 引数 a を分けた語のどれかが、cwd にあるものの名前か (「sh app.sh」など) */
+static bool names_here(const char *cwd, const char *a)
+{
+    char at[PATH_MAX];
+    for (const char *p = a; *(p += strspn(p, gap)); p += strcspn(p, gap))
+        if (*p != '/' && snprintf(at, sizeof at, "%.*s", (int)strcspn(p, gap), p) < (int)sizeof at && found_at(cwd, at)) return true;
+    return false;
+}
 
 /* pid のプロセスのコマンドを書く。1 回の実行で 1 つのウィンドウしか開かないものは、each を真にする */
 static bool command_of(FILE *out, long pid, bool *each)
@@ -537,7 +547,7 @@ static bool command_of(FILE *out, long pid, bool *each)
     /* スクリプトの後ろの引数やほかのアプリでも、相対パスらしいものがあれば、同じように確かめる */
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
         const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
-        here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v) || attached(cwd, a, NULL));
+        here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v) || attached(cwd, a, NULL) || names_here(cwd, v));
     }
     if (here && !never_moved(pid, &own)) return false;
     /* プログラム、スクリプト、引数にあるファイル (xterm -e ./script など) */
@@ -1089,7 +1099,9 @@ static void try_held(void)
             untrap_errors();
             if (done && r.x == h->at.x && r.y == h->at.y && !c->fullscreen) {
                 if (c->maximized) client_set_maximized(c, false);
-                client_place(c, p.r.x, p.r.y, c->fixed ? c->w : p.r.w, c->fixed ? c->h : p.r.h);
+                int cw = c->fixed ? c->w : p.r.w, ch = c->fixed ? c->h : p.r.h;
+                client_constrain(c, 0, &cw, &ch);
+                client_place(c, p.r.x, p.r.y, cw, ch);
                 client_keep_reachable(c);
                 client_set_maximized(c, p.maximized);
             }
