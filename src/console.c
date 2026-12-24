@@ -29,7 +29,7 @@
 enum { BOLD = 1, DIM = 2, UNDER = 4, REVERSE = 8, HIDDEN = 16, WIDE = 32, TAIL = 64 };  /* TAIL: 全角の右半分 */
 enum { DEFAULT = 16 };  /* 色の番号。0 から 15 は端末の 16 色 */
 typedef struct { uint32_t ch; uint8_t fg, bg, attr; } Cell;
-typedef struct { Cell *c; int n; bool wrapped; } Line;   /* wrapped: 次の行に続く */
+typedef struct { Cell *c; int n; bool wrapped, gap; } Line;   /* wrapped: 次の行に続く。gap: 全角が入らずに、右端が空いた */
 typedef struct { int x, y; Cell pen; bool graphic[2], shift, origin; } Saved;
 
 static Window win;
@@ -68,7 +68,7 @@ static void blank(Cell *c, int n)
 
 static Line new_line(int n)
 {
-    Line l = {malloc(n * sizeof(Cell)), n, false};
+    Line l = {malloc(n * sizeof(Cell)), n, false, false};
     if (!l.c) {
         perror("s-x-window");
         exit(1);
@@ -149,6 +149,7 @@ static void fit_line(Line *l, int n)
     for (int i = 0; i < n; i++) new.c[i] = i < l->n ? l->c[i] : (Cell){' ', DEFAULT, DEFAULT, 0};
     if (n < l->n && l->c[n].attr & TAIL) new.c[n - 1] = (Cell){' ', DEFAULT, DEFAULT, 0};
     new.wrapped = l->wrapped && n >= l->n;
+    new.gap = l->gap;
     free(l->c);
     *l = new;
 }
@@ -254,6 +255,7 @@ static void put(uint32_t c)
     if (pending || (w == 2 && cx == cols - 1)) {
         if (autowrap) {
             grid[cy].wrapped = true;
+            grid[cy].gap = !pending;
             line_feed();
             cx = 0;
         } else cx = cols - w;
@@ -849,7 +851,7 @@ static void copy(Time t)
         if (!wrapped) while (end && l->c[end - 1].ch == ' ' && !(l->c[end - 1].attr & TAIL)) end--;
         else {  /* 全角が入らずに空いた右端は、文字ではない */
             const Line *next = line_at(i + 1);
-            if (next && next->c[0].attr & WIDE && l->c[end - 1].ch == ' ' && !(l->c[end - 1].attr & TAIL)) end--;
+            if (l->gap && next && next->c[0].attr & WIDE && l->c[end - 1].ch == ' ' && !(l->c[end - 1].attr & TAIL)) end--;
         }
         for (int c = 0; c < end; c++) {
             char u[4];

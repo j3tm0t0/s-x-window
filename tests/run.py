@@ -6588,6 +6588,7 @@ def console_app(t):
         eq(t.px(c.x + 13 * s, c.y), L)
         eq(t.px(c.x + (4 * 6 + 5) * s, c.y + 13 * s), K)            # カーソル (フォーカスがあるので塗りつぶす)
         for data, want in (
+                ("a" * 79 + " 日b", ["a" * 79 + " 日b"]),              # 右端に書いた空白は残す
                 ("a" * 79 + "日b", ["a" * 79 + "日b"]),               # 折り返した行は、つないでコピーする
                 ("a" * 80 + "\r\nb", ["a" * 80, "b"]),
                 ("12345\033[3D\033[2P", ["125"]),
@@ -6812,7 +6813,11 @@ def iconmnt_app(t):
         x, y = x + s, y + 22 * s
         t.click(x + 215 * s, y + 17 * s)                                    # ▶ で登録してあるものを出す
         t.settle(0.2)
-        t.click(x + 100 * s, y + 257 * s)                                   # 削除
+        t.click(x + 100 * s, y + 257 * s)                                   # 削除。取り消せば残る
+        dialog_button(t, 0)
+        assert os.path.exists(icon), "確かめずに削除した"
+        t.click(x + 100 * s, y + 257 * s)
+        dialog_button(t, 1)
         wait(lambda: not os.path.exists(icon), "削除しない")
 
 

@@ -118,6 +118,7 @@ static void save(void)
 
 static void act(int i)
 {
+    char ask[256];
     switch (i) {
     case PAPER: before = now; paper(&now); dirty = true; break;
     case WIPE:
@@ -135,7 +136,13 @@ static void act(int i)
     }
     case SAVE: save(); break;
     case REMOVE:
-        if (!type_remove(name.s)) snprintf(note, sizeof note, "登録していない");
+        if (!type_load(name.s, &(Type){0})) {
+            snprintf(note, sizeof note, "登録していない");
+            break;
+        }
+        snprintf(ask, sizeof ask, "「%.40s」の登録を削除する。%s", name.s, dirty ? "登録していない、変えたところも捨てる。" : "");
+        if (app_ask(win, "アイコンメンテ", ask, NULL, (const char *const[]){"削除", "取消", NULL}, redraw)) break;
+        if (!type_remove(name.s)) snprintf(note, sizeof note, "削除できない");
         else {
             char ext[sizeof name.s];
             strcpy(ext, name.s);
