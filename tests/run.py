@@ -5378,6 +5378,27 @@ def session_console_command(t):
 
 
 @test()
+def files_self(t):
+    """s-x-window が動いていないところで開いたファイル窓でも、$SXW_SELF を使うコマンドで開ける"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        os.makedirs(tmp + "/conf/s-x-window/icons")
+        with open(tmp + "/conf/s-x-window/icons/txt", "w") as f:
+            f.write('exec "$SXW_SELF" -app edit\n')
+        os.mkdir(tmp + "/one")
+        open(tmp + "/one/a.txt", "w").close()
+        env = dict(t.env(), XDG_CONFIG_HOME=tmp + "/conf")
+        env.pop("SXW_SELF", None)
+        t.procs.append(subprocess.Popen([t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/one"], env=env))
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Return")
+        wait(lambda: app_window(t, "edit"), "文書編集で開かない")
+        t.settle(0.4)
+
+
+@test()
 def session_forwarded(t):
     """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
     code = """import time
@@ -6449,6 +6470,10 @@ def edit_app(t):
         eq(saved(), "日本\r\nabc\r\nd\r\n".encode("cp932"))        # 文字コードと改行は変えない
         eq(os.stat(name).st_mode & 0o777, 0o600)
         eq([n for n in os.listdir(tmp + "/home") if n.startswith("メモ")], ["メモ.txt"])
+        own_clipboard(t, b"a\xffb", "UTF8_STRING")                   # 正しくない UTF-8 は入れない
+        t.key("Control_L", "v")
+        dialog_button(t, 0)
+        eq(saved(), "日本\r\nabc\r\nd\r\n".encode("cp932"))
         for _ in range(3):
             t.key("Control_L", "z")
         eq(saved(), "日本\r\nab\r\n".encode("cp932"))

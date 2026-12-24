@@ -269,15 +269,25 @@ static void copy(Time t)
     free(s);
 }
 
+static char *recode(const char *to, const char *from, const char *s, size_t n, size_t *out);
+
 static void paste(Time t)
 {
     char *s = app_paste(win, t);
     if (!s) return;
+    size_t m;
+    char *ok = recode("UTF-8", "UTF-8", s, strlen(s), &m);
+    if (!ok) {  /* 正しくない UTF-8 を入れて保存すると、次に開けない */
+        free(s);
+        app_tell(win, "文書編集", "貼り付けられない。文字コードが正しくない", redraw);
+        return;
+    }
+    free(ok);
     size_t n = 0;  /* 改行を \n に揃える。混ざっている文書では、切り取ったものをそのまま戻せるように変えない */
-    if (mixed) n = strlen(s);
+    if (mixed && !crlf) n = strlen(s);
     else for (char *p = s; *p; p++) {
         if (*p == '\r' && p[1] == '\n') continue;
-        s[n++] = *p == '\r' ? '\n' : *p;
+        s[n++] = *p == '\r' && !mixed ? '\n' : *p;
     }
     type(s, n);
     free(s);
@@ -408,6 +418,7 @@ static const char *load(const char *name)
         for (size_t i = 0; i < m; i++)
             if (text[i] != '\r' || text[i + 1] != '\n') text[j++] = text[i];
         text[m = j] = 0;
+        mixed = memchr(text, '\r', m);  /* 改行ではない \r もある */
     }
     forget_from(0);
     now = saved_at = 0;
