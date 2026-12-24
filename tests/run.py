@@ -5177,6 +5177,8 @@ time.sleep(100)
             wait(lambda: len(client_list(t)) == 1, "開かない")
             if late == "20":                            # 待っている間に登録しても、コマンドは 1 つだけ書く
                 t.settle(0.3)
+                client_windows(t)[0].configure(x=200, y=200)
+                t.settle(0.8)
                 with open(tmp + "/s-x-window/settings", "w") as f:
                     f.write("at-exit 1\n")
                 stop_wm(t)

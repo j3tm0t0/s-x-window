@@ -44,7 +44,7 @@ static Window *placed;
 static int nplaced;
 
 /* 登録と合いそうだが、実行したコマンドがまだ残っているので、どれが開いたのか決められないウィンドウ。コマンドが終わったら
-   照らし合わせ直す。それまでに動かされていれば、触らない */
+   照らし合わせ直す。それまでに動かされていれば、登録と合ったことにするだけで、位置は変えない */
 typedef struct { Window win; int group; bool seen; Rect at; } Held;  /* group は、合いそうな登録のもの */
 static Held held[16];
 static int nheld;
@@ -1078,7 +1078,7 @@ static void try_held(void)
 {
     if (!nheld || now_ms() < next_try) return;
     next_try = now_ms() + 300;
-    if (!still_opening()) nheld = 0;
+    if (!nwaiting) nheld = 0;
     for (int i = 0; i < nheld; i++) {
         Held *h = &held[i];
         Client *c = client_by_window(h->win);
@@ -1087,17 +1087,14 @@ static void try_held(void)
         if (c) {
             const Rect r = {c->x, c->y, c->w, c->h};
             if (!h->seen) h->at = r, h->seen = true;
-            if (r.x != h->at.x || r.y != h->at.y || c->fullscreen) done = true;
-            else {
-                trap_errors();
-                done = take(h->win, &p);
-                untrap_errors();
-                if (done) {
-                    if (c->maximized) client_set_maximized(c, false);
-                    client_place(c, p.r.x, p.r.y, c->fixed ? c->w : p.r.w, c->fixed ? c->h : p.r.h);
-                    client_keep_reachable(c);
-                    client_set_maximized(c, p.maximized);
-                }
+            trap_errors();
+            done = take(h->win, &p);
+            untrap_errors();
+            if (done && r.x == h->at.x && r.y == h->at.y && !c->fullscreen) {
+                if (c->maximized) client_set_maximized(c, false);
+                client_place(c, p.r.x, p.r.y, c->fixed ? c->w : p.r.w, c->fixed ? c->h : p.r.h);
+                client_keep_reachable(c);
+                client_set_maximized(c, p.maximized);
             }
         }
         if (done) held[i--] = held[--nheld];
@@ -1116,8 +1113,8 @@ int session_timeout(void)
 
 void session_tick(void)
 {
-    try_held();
     if (nwaiting && !still_opening()) session_changed();  /* 開かなかったものを、登録からも除く */
+    try_held();
     if (!save_at || now_ms() < save_at) return;
     save_at = 0;
     if (ending) return;
