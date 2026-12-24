@@ -51,6 +51,12 @@ static Held held[16];
 static int nheld;
 static long long next_try;
 
+static void note_placed(Window w)
+{
+    Window *more = realloc(placed, (nplaced + 1) * sizeof *more);
+    if (more) placed = more, placed[nplaced++] = w;
+}
+
 static bool was_placed(Window w)
 {
     for (int i = 0; i < nplaced; i++)
@@ -1374,8 +1380,7 @@ static bool take(Window w, Place *p)
         next_try = now_ms();
     }
     if (found >= 0) {
-        Window *more = realloc(placed, (nplaced + 1) * sizeof *more);
-        if (more) placed = more, placed[nplaced++] = w;
+        note_placed(w);
         *p = waiting[found].place;
         if (waiting[found].group && !owns(pid)) {
             pid_t *q = realloc(owner, (nowner + 1) * sizeof *q);
@@ -1410,6 +1415,7 @@ static void already_open(Window w)
     for (int i = 0; known && cmd && i < nwaiting; i++) {
         const int g = waiting[i].group;
         if (waiting[i].owner || strcmp(waiting[i].opener, cmd)) continue;
+        note_placed(w);  /* 登録し直すときに、ほかの登録の分としてもう一度数えないように */
         /* 1 つのプロセスのウィンドウは、もう全部開いている */
         for (int j = nwaiting - 1; j >= 0; j--)
             if (j == i || (g && waiting[j].group == g)) forget(j);

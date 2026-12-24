@@ -5647,6 +5647,45 @@ def session_renamed_crash(t):
 
 
 @test()
+def session_renamed_beside(t):
+    """WM_CLASS が変わったウィンドウと変わっていないものが残っていても、まだ開いていないものの登録を残す"""
+    code = """
+import os, time
+from Xlib import X, display
+if os.path.exists("slow"):
+    time.sleep(100)
+d = display.Display()
+for name in ("old", "new"):
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class(name, "Each")
+    w.map()
+    d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/each.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        cmd = screen_command(tmp, sys.executable, "each.py", each=True)
+        t.procs.append(subprocess.Popen(["sh", "-c", cmd], env=t.env(), start_new_session=True, stderr=subprocess.DEVNULL))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.wm.kill()
+        t.wm.wait()
+        open(tmp + "/slow", "w").close()
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"100 100 80 50 0 0\told\tEach\t{cmd}\n" * 3)
+        t.start_wm()
+        t.settle(0.8)
+        stop_wm(t)
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["new", "old", "old"])
+        subprocess.run(["pkill", "-f", "each.py"])
+        t.settle(0.3)
+
+
+@test()
 def session_always_fullscreen(t):
     """常に記憶するときは、全画面表示の間に最大化の状態だけが変わっても登録する"""
     with tempfile.TemporaryDirectory() as tmp:
