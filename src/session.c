@@ -435,11 +435,12 @@ static bool safe_module(const char *cwd, const char *word, int n)
 static bool shell_code(const char *v)
 {
     const bool spaced = v[strcspn(v, " \t")], path = strchr(v, '/');
-    if (strpbrk(v, "$`\n\r") || (spaced && strpbrk(v, ";|&<>()"))) return true;
+    const bool url = !spaced && strstr(v, "://");
+    if (strpbrk(v, "$`\n\r") || (!url && strpbrk(v, ";|&<>()"))) return true;
     /* 引用符を外すと、分けた語とは別の名前になる。C:\\ で始まるものは、Wine で動くアプリのパス */
     const bool wine = isalpha((unsigned char)*v) && v[1] == ':' && v[2] == '\\';
     if ((path || spaced) && (strpbrk(v, "'\"") || (strchr(v, '\\') && !wine))) return true;
-    if (!spaced && strstr(v, "://")) return false;
+    if (url) return false;
     if (path && strpbrk(v, "*?[")) return true;
     for (const char *p = v; (p = strchr(p, '~')); p++)
         if (p == v || strchr(" \t=:", p[-1])) return true;  /* ホームか、ほかの利用者のホーム */
@@ -1269,6 +1270,7 @@ void session_restore(void)
         int max = 0, at = 0;
         if (line[n - 1] != '\n') break;  /* 途中で切れている。違う引数で実行しない */
         line[n - 1] = 0;
+        if (strlen(line) != (size_t)n - 1) continue;  /* 途中に 0 がある。後ろの引数を落としたコマンドを実行しない */
         if (sscanf(line, "%d %d %d %d %d %d%n", &s.place.r.x, &s.place.r.y, &s.place.r.w, &s.place.r.h, &max,
                    &s.group, &at) != 6 ||
             line[at] != '\t')
