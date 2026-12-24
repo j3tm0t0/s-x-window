@@ -189,10 +189,31 @@ static bool check(Window w, bool force)
     return true;
 }
 
+static Window self;
+
+/* 返事を待つ間も描き直す。閉じる求めか Esc が来ていれば、待つのをやめて、いつもの処理に渡す */
+static bool meanwhile(void)
+{
+    XEvent e;
+    while (XCheckTypedWindowEvent(dpy, self, Expose, &e))
+        if (!e.xexpose.count) draw(self);
+    if (XCheckTypedWindowEvent(dpy, self, ClientMessage, &e)) {
+        XPutBackEvent(dpy, &e);
+        if (app_closed(&e)) return false;
+    }
+    if (XCheckTypedWindowEvent(dpy, self, KeyPress, &e)) {
+        XPutBackEvent(dpy, &e);
+        if (XLookupKeysym(&e.xkey, 0) == XK_Escape) return false;
+    }
+    return true;
+}
+
 int clipboard_main(void)
 {
     Window w = app_window("clipboard", "クリップボード", cw, ch, APP_NORMAL);
     app_resizable(w, 250, 110);
+    self = w;
+    app_meanwhile = meanwhile;
     XMapWindow(dpy, w);
     layout();
     long long next = 0;  /* 次に中身を調べる時刻 */
@@ -241,7 +262,15 @@ int clipboard_main(void)
             bool other = (to == LIST) != (mode == LIST);
             mode = to;
             bar.pos = 0;
-            if (other) check(w, true);  /* 種類の一覧と中身は別に求める */
+            if (other) {  /* 種類の一覧と中身は別に求める */
+                free(data);
+                data = NULL;
+                len = 0;
+                note = "受け取っている";
+                layout();
+                draw(w);
+                check(w, true);
+            }
             layout();
             draw(w);
         }
