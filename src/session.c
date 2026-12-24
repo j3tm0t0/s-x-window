@@ -411,9 +411,9 @@ static bool safe_module(const char *cwd, const char *word, int n)
     return true;
 }
 
-/* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。script は、ここより前にインタープリタがある
-   (xterm -e sh script など)。文書などの、実行しないファイルの場所は問わない */
-static bool safe_argument(const char *cwd, const char *v, bool script)
+/* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。どのプログラムが何を実行するかは決めきれない
+   (java -jar app.jar など) ので、文書かもしれないものも含めて、引数にあるパスをすべて調べる */
+static bool safe_argument(const char *cwd, const char *v)
 {
     static const char gap[] = " \t'\"`;|&<>()=,:";
     char at[PATH_MAX], full[PATH_MAX];
@@ -437,9 +437,8 @@ static bool safe_argument(const char *cwd, const char *v, bool script)
     if (!eq && *v == '-') return true;
     if (!*v || strstr(v, "://")) return true;
     if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
-    const bool there = !stat(at, &st), link = !there && !lstat(at, &st);
-    const bool runs = there ? script || (S_ISREG(st.st_mode) && !access(at, X_OK)) : script || link || strchr(v, '/');
-    return !runs || safe_to_run(cwd, v);
+    if (!stat(at, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return true;
+    return safe_to_run(cwd, v);
 }
 
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
@@ -486,12 +485,12 @@ static bool command_of(FILE *out, long pid, bool *each)
         here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v));
     }
     if (here && !never_moved(pid, &own)) return false;
-    /* プログラム、スクリプト、引数にある実行ファイル (xterm -e ./script など) */
+    /* プログラム、スクリプト、引数にあるファイル (xterm -e ./script など) */
     if (!safe_to_run(cwd, path)) return false;
     if (body != arg && found_at(cwd, body) && !safe_to_run(cwd, body)) return false;
     bool script = false;
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
-        if (!safe_argument(cwd, a, script) || ((runs_script || script) && !safe_module(cwd, a, strlen(a)))) return false;
+        if (!safe_argument(cwd, a) || ((runs_script || script) && !safe_module(cwd, a, strlen(a)))) return false;
         script |= interpreter(a);
     }
     const char *subj = body, *slash = strrchr(subj, '/');

@@ -4010,6 +4010,50 @@ while True:
 
 
 @test()
+def clipboard_mixed_incr(t):
+    """分けて送られてきた中身の種類が途中で変われば、受け取らない。終わりを知らせる空のものだけなら、種類が違ってもよい"""
+    code = """
+import sys
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+a = d.intern_atom
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+text, raw, parts, to = a("UTF8_STRING"), a("RAW"), [], None
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionRequest:
+        if e.target == text:
+            parts = [(text, b"12"), (raw, b"34"), (text, b"")] if sys.argv[1] == "mixed" else [(text, b"12"), (raw, b"")]
+            to = e.requestor.id, e.property
+            e.requestor.change_attributes(event_mask=X.PropertyChangeMask)
+            e.requestor.change_property(e.property, a("INCR"), 32, [4])
+        else:
+            e.property = X.NONE
+        e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                     target=e.target, property=e.property))
+    elif e.type == X.PropertyNotify and e.state == X.PropertyDelete and to == (e.window.id, e.atom) and parts:
+        kind, data = parts.pop(0)
+        e.window.change_property(e.atom, kind, 8, data)
+    d.flush()
+"""
+    open_app(t, "calc")
+    for how, want in (("mixed", b"0"), ("plain", b"12")):
+        p = subprocess.Popen([sys.executable, "-c", code, how], env=t.env(), stdout=subprocess.PIPE)
+        t.procs.append(p)
+        eq(p.stdout.readline(), b"ok\n")
+        t.key("Control_L", "v")
+        t.settle(1)
+        t.key("Control_L", "c")
+        t.settle(0.3)
+        eq((how, clipboard(t).encode()), (how, want))
+        p.kill()
+
+
+@test()
 def calc_app(t):
     """電卓: 計算の結果を、クリップボードに写して確かめる"""
     win = open_app(t, "calc")
@@ -4983,7 +5027,8 @@ time.sleep(100)
         os.mkdir(tmp + "/deep")
         os.symlink(shared + "/app.py", tmp + "/deep/__main__.py")
         os.mkdir(shared + "/pack")
-        open(shared + "/a b.txt", "w").close()              # 実行しない文書
+        for at in (shared, tmp):
+            open(at + "/a b.txt", "w").close()
         os.symlink(tmp + "/app.py", shared + "/middle")     # リンクの途中だけが、書き換えられるところにある
         os.symlink(shared + "/middle", tmp + "/twice.py")
         os.mkdir(tmp + "/open")
@@ -4998,7 +5043,8 @@ time.sleep(100)
             subprocess.run(["useradd", "-M", "-g", "100", "sxw-other"], check=False, capture_output=True)
         for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sleep 1 2>/dev/null; cd /usr/bin"), tmp),
                           ((tmp + "/app.py", "m", "cd " + shared + " && ./run"), tmp),
-                          ((tmp + "/app.py", "ok5", "--log=" + shared + "/a b.txt", shared + "/a b.txt"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
+                          ((tmp + "/app.py", "v", shared + "/a b.txt"), tmp), ((tmp + "/app.py", "w", "--log=" + shared + "/a b.txt"), tmp),
+                          ((tmp + "/app.py", "ok5", "--log=" + tmp + "/a b.txt", tmp + "/a b.txt", "/dev/null"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
                           ((tmp + "/team/app.py", "g" if not os.getuid() else "ok6"), tmp),
                           ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp),
                           ((tmp + "/app.py", "i", "-e", tmp + "/dangling"), tmp),
@@ -5010,9 +5056,10 @@ time.sleep(100)
                           ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
-                          ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
+                          ((tmp + "/app.py", "ok2", tmp + "/run", tmp + "/app.py"), tmp),
+                          ((tmp + "/app.py", "x", "-jar", shared + "/app.py"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 26, "開かない")
+        wait(lambda: len(client_list(t)) == 29, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
