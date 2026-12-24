@@ -5081,6 +5081,8 @@ time.sleep(100)
                           ((tmp + "/app.py", "y8", f"sh -c \"sh '{tmp}/my share/run'\""), tmp),
                           ((tmp + "/app.py", "y9", "cd deep && sh run.sh"), tmp), (("--", "-own.py", "ok9"), tmp),
                           ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
+                          ((tmp + "/app.py", "yd", "-Iopen"), tmp), ((tmp + "/app.py", "ye", "-Iopen/none"), tmp),
+                          ((tmp + "/app.py", "yf", "--lib:open"), tmp), ((tmp + "/app.py", "ok92", "-Ideep"), tmp),
                           ((tmp + "/app.py", "yc", "~/run"), tmp), ((tmp + "/app.py", "ok91", "https://example.com/?a=1&b=~2*"), tmp),
                           ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "u", "python3", "-m", "bytes"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
                           ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
@@ -5094,11 +5096,11 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 45, "開かない")
+        wait(lambda: len(client_list(t)) == 49, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92"])
 
 
 @test()
