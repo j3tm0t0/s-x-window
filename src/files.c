@@ -852,13 +852,19 @@ static void leave_place(int fd, const char *dir)
     close(up);
 }
 
-/* 隠したフォルダ fd のあるフォルダが into で、そこに to の名前で入れるときの場所を out に入れる。時間がかかる間に、to のパスから
-   別のフォルダが見えるようになっていても、初めのフォルダに入れるため。into でなければ false */
-static bool beside(char *out, size_t n, int fd, const char *to, const Id *into)
+/* 隠したフォルダ fd のあるフォルダが into なら、それを開き、そこに to の名前で入れるときの場所を out に入れる。時間がかかる間に、
+   to のパスから別のフォルダが見えるようになったり、隠したフォルダが動かされたりしても、初めのフォルダに入れるため。開いた番号を
+   返す。into でなければ -1 */
+static int beside(char *out, size_t n, int fd, const char *to, const Id *into)
 {
     Id now;
-    if (!identify_as(fd, "..", 0, &now) || !same_id(&now, into)) return false;
-    return snprintf(out, n, "/proc/self/fd/%d/..%s", fd, strrchr(to, '/')) < (int)n;
+    const int up = openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (up < 0) return -1;
+    if (identify_as(up, "", AT_EMPTY_PATH, &now) && same_id(&now, into) &&
+        snprintf(out, n, "/proc/self/fd/%d%s", up, strrchr(to, '/')) < (int)n)
+        return up;
+    close(up);
+    return -1;
 }
 
 /* 写す。途中のものが見えたり、その間にできた同じ名前のフォルダに混ざったりしないように、隠したフォルダに写してから入れる */
@@ -868,7 +874,8 @@ static bool copy_new(const char *from, const char *to, const Id *into)
     struct stat st;
     const int fd = hide_place(to, 1, stage, in, sizeof stage);
     if (fd < 0) return false;
-    bool ok = beside(end, sizeof end, fd, to, into) && perform('c', from, in) && !lstat(in, &st);
+    const int up = beside(end, sizeof end, fd, to, into);
+    bool ok = up >= 0 && perform('c', from, in) && !lstat(in, &st);
     /* 書き込めないフォルダは、別のフォルダへ移せない */
     const bool shut = ok && S_ISDIR(st.st_mode) && (st.st_mode & 0700) != 0700 && !chmod(in, 0700);
     const int made = shut ? open(in, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
@@ -878,6 +885,7 @@ static bool copy_new(const char *from, const char *to, const Id *into)
         close(made);
     }
     if (!ok && exists(in)) perform('r', in, NULL);
+    if (up >= 0) close(up);
     leave_place(fd, stage);
     return ok;
 }
@@ -1085,9 +1093,11 @@ static bool move(const Move *m)
     const int fd = hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage);
     if (fd < 0) return false;  /* ごみ箱との間では、files ではなく Trash の中 */
     const char *to = m->into.ino ? end : m->to;
-    const bool ok = (!m->into.ino || beside(end, sizeof end, fd, m->to, &m->into)) && perform('c', m->from, in) &&
+    const int up = m->into.ino ? beside(end, sizeof end, fd, m->to, &m->into) : -1;
+    const bool ok = (!m->into.ino || up >= 0) && perform('c', m->from, in) &&
                     unchanged(m->from, &before) && dispose(m->from, m->info, &before, in, to);
     if (exists(in)) perform('r', in, NULL);
+    if (up >= 0) close(up);
     leave_place(fd, stage);
     return ok;
 }

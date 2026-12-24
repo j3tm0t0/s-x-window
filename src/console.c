@@ -679,8 +679,10 @@ static void feed(unsigned char c)
         if (middle == '(') graphic[0] = c == '0';
         if (middle == ')') graphic[1] = c == '0';
         if (middle == '#' && c == '8')
-            for (int y = 0; y < rows; y++)
-                for (int x = 0; x < grid[y].n; x++) grid[y].c[x] = (Cell){'E', DEFAULT, DEFAULT, 0};
+            for (int y = 0; y < rows; y++) {
+                drop_hidden(&grid[y]);
+                for (int x = 0; x < cols; x++) grid[y].c[x] = (Cell){'E', DEFAULT, DEFAULT, 0};
+            }
         return;
     case CSI:
         if (c >= '0' && c <= '9') {

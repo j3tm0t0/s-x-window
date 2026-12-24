@@ -5029,6 +5029,22 @@ time.sleep(100)
         t.start_wm()
         t.settle(2.5)
         eq(len(client_list(t)), 4)
+        for w in client_windows(t):
+            if w.get_wm_name()[0] == "b":
+                w.kill_client()
+                break
+        t.settle(0.4)
+        t.wm.kill()                                     # WM_CLASS が変わったものが 1 つだけ残っていれば、もう 1 つだけを開く
+        t.wm.wait()
+        t.settle(0.3)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for n in (1, 2):
+                for i in range(2):
+                    cmd = screen_command(tmp, sys.executable, "two.py", 1.5, "a") if not i else ""
+                    f.write(f"100 100 80 50 0 {n}\told{i}\tTwo\t{cmd}\n")
+        t.start_wm()
+        t.settle(3)
+        eq(sorted(w.get_wm_name() for w in client_windows(t)), ["a0", "a0", "a1", "a1"])
 
 
 @test()
@@ -5944,8 +5960,10 @@ def files_paste_replaced(t):
         os.mkdir(tmp + "/to")
         with open(tmp + "/from/a", "w") as f:
             f.write("a")
-        with open(tmp + "/cp", "w") as f:               # 写し終えたところで、フォルダを替える
-            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nmv '{tmp}/to' '{tmp}/old' && mkdir '{tmp}/to'\n")
+        os.mkdir(tmp + "/away")
+        with open(tmp + "/cp", "w") as f:               # 写し終えたところで、隠したフォルダを動かし、貼り付け先を替える
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nmv '{tmp}'/to/.sxw-* '{tmp}/away/'\n"
+                    f"mv '{tmp}/to' '{tmp}/old' && mkdir '{tmp}/to'\n")
         os.chmod(tmp + "/cp", 0o755)
         t.run(t.wm_path, "-scale", "1", "-app", "files", tmp + "/to")
         wait(lambda: app_window(t, "files"), "開かない")
@@ -5956,7 +5974,7 @@ def files_paste_replaced(t):
         wait(lambda: os.path.exists(tmp + "/old") and os.listdir(tmp + "/old") == ["a"],
              lambda: ("初めのフォルダに入らない", os.listdir(tmp), os.listdir(tmp + "/to"), app_window(t, "dialog")))
         t.settle(0.4)
-        eq(os.listdir(tmp + "/to"), [])
+        eq((os.listdir(tmp + "/to"), os.listdir(tmp + "/away")), ([], []))
 
 
 @test()
