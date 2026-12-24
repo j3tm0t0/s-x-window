@@ -4799,6 +4799,16 @@ def shell_file(path, code):
     return path
 
 
+def stop_in(tmp):
+    """作業フォルダが tmp のプロセスだけを終わらせる"""
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.readlink(f"/proc/{pid}/cwd") == os.path.realpath(tmp):
+                os.kill(int(pid), signal.SIGTERM)
+        except OSError:                                 # 終わったか、ほかの利用者のもの
+            pass
+
+
 def saved_screen(tmp):
     try:
         with open(tmp + "/s-x-window/screen") as f:
@@ -5681,7 +5691,7 @@ time.sleep(100)
         t.settle(0.8)
         stop_wm(t)
         eq(sorted(row[1] for row in saved_screen(tmp)), ["new", "old", "old"])
-        subprocess.run(["pkill", "-f", "each.py"])
+        stop_in(tmp)
         t.settle(0.3)
 
 
@@ -5726,7 +5736,7 @@ time.sleep(100)
         t.settle(0.4)
         stop_wm(t)
         eq([row[1] for row in saved_screen(tmp)], ["new", "new"])
-        subprocess.run(["pkill", "-f", "server.py"])
+        stop_in(tmp)
         t.settle(0.3)
 
 
