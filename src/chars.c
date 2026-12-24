@@ -177,7 +177,10 @@ int chars_main(void)
             else if (k == XK_Right) move_to(r, c + 1);
             else if (k == XK_Page_Up) move_to(r - ROWS, c);
             else if (k == XK_Page_Down) move_to(r + ROWS, c);
-            else if (k == XK_space && r >= 0) add(cell[r][c]);
+            else if (k == XK_space && r >= 0) {
+                if (r >= bar.pos && r < bar.pos + ROWS) add(cell[r][c]);
+                else move_to(r, c);  /* 見えていないものは、入れずに見えるところへ戻す */
+            }
             else if (e.xkey.state & ControlMask) {
                 if (k == XK_c) app_copy(w, typed, app_time(&e));
             } else if (n == 1 && *s >= ' ' && *s < 0x7f) add(s);

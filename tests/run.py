@@ -4274,6 +4274,12 @@ def chars_app(t):
     t.drag(x + 366 * s, y + 110 * s, x + 366 * s, y - 50 * s)       # 先頭まで戻る
     cell(2, 1)
     eq(send()[-1], "A")
+    n = len(send())
+    t.drag(x + 366 * s, y + 20 * s, x + 366 * s, y + 190 * s)
+    t.key("space")                                      # 選んだ文字が見えていなければ、入れずに見えるところへ戻す
+    eq(len(send()), n)
+    t.key("space")
+    eq(send()[n - 1:], "AA")
     t.key("Escape")
     wait(lambda: not app_window(t, "chars"), "Esc で閉じない")
 
@@ -4367,6 +4373,19 @@ def state_home(t, tmp):
 def stop_wm(t):
     t.wm.send_signal(signal.SIGTERM)
     t.wm.wait(10)
+
+
+def screen_command(cwd, *args, each=False):
+    """登録するときと同じ書き方のコマンド"""
+    q = lambda s: "'" + str(s).replace("'", "'\\''") + "'"
+    args = [shutil.which(args[0]), *args[1:]]
+    return f"cd {q(cwd)} 2>/dev/null && " + "export SXW_EACH=$$ && " * each + "exec " + " ".join(map(q, args))
+
+
+def shell_file(path, code):
+    with open(path, "w") as f:
+        f.write(code + "\n")
+    return path
 
 
 def saved_screen(tmp):
@@ -4500,7 +4519,8 @@ def session_real_command(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # 開かないままのアプリ
-            f.write("1 2 30 40 0 7\tgone\tGone\ttrue\n5 6 30 40 0 -7\tother\tGone\ttrue\n1 2 30 40 0 7\tgone\tGone\t\n")
+            true = screen_command(tmp, "true")
+            f.write(f"1 2 30 40 0 7\tgone\tGone\t{true}\n5 6 30 40 0 -7\tother\tGone\t{true}\n1 2 30 40 0 7\tgone\tGone\t\n")
         state_home(t, tmp)
         code = ("import sys, time; from Xlib import X, Xatom, display; d = display.Display(); "
                 "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); w.set_wm_class('forged', 'Forged'); "
@@ -4518,7 +4538,7 @@ def session_real_command(t):
         t.d.sync()
         stop_wm(t)
         forged, *gone = saved_screen(tmp)                       # 待っている間は残す。番号は重ならない
-        eq([r[1:] for r in gone], [["gone", "Gone", "true"], ["other", "Gone", "true"], ["gone", "Gone", ""]])
+        eq([r[1:] for r in gone], [["gone", "Gone", true], ["other", "Gone", true], ["gone", "Gone", ""]])
         a, b, c = (int(r[0].split()[5]) for r in gone)
         assert a == c and a < 0 and b < 0 and a != b, (a, b, c)
         eq(forged[1:3], ["forged", "Forged"])
@@ -4535,9 +4555,9 @@ def session_same_class(t):
                 f.writelines("\t".join(r) + "\n" for r in rows)
         def positions():
             return sorted(t.frame(w)[:2] for w in client_windows(t))
-        cd = f"cd {shlex.quote(os.getcwd())} 2>/dev/null && ".replace("cd /", "cd '/", 1).replace(" 2>", "' 2>", 1)
-        late = "sleep 1.5; exec xclock -geometry 60x60"
-        rows(("50 60 100 100 0 0", "xclock", "XClock", late), ("300 200 120 120 0 0", "xclock", "XClock", "exec xclock"))
+        late = screen_command(tmp, "sh", shell_file(tmp + "/late.sh", "sleep 1.5; exec xclock -geometry 60x60"))
+        rows(("50 60 100 100 0 0", "xclock", "XClock", late),
+             ("300 200 120 120 0 0", "xclock", "XClock", screen_command(tmp, "xclock")))
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.3)
@@ -4548,8 +4568,8 @@ def session_same_class(t):
         t.wm.kill()                                     # 異常終了。ウィンドウは残る
         t.wm.wait()
         t.settle(0.3)
-        rows(("50 60 100 100 0 0", "xclock", "XClock", cd + "exec '/usr/bin/xclock' '-geometry' '60x60'"),
-             ("300 200 120 120 0 0", "xclock", "XClock", cd + "exec '/usr/bin/xclock'"),
+        rows(("50 60 100 100 0 0", "xclock", "XClock", screen_command(tmp, "xclock", "-geometry", "60x60")),
+             ("300 200 120 120 0 0", "xclock", "XClock", screen_command(tmp, "xclock")),
              ("400 50 145 149 0 0", "calc", "S-x-window", 'exec "$SXW_SELF" -app calc'))
         t.start_wm()
         wait(lambda: len(client_list(t)) == 3, "開かない")
@@ -4581,7 +4601,7 @@ time.sleep(100)
         with open(tmp + "/s-x-window/screen", "w") as f:
             for n, (name, delay) in enumerate((("a", 1.5), ("b", 0))):
                 for i in range(2):
-                    cmd = f"cd {tmp}; exec {sys.executable} two.py {delay} {name}" if not i else ""
+                    cmd = screen_command(tmp, sys.executable, "two.py", delay, name) if not i else ""
                     f.write(f"{100 + 200 * i} {100 + 150 * n} 80 50 0 {n + 1}\ttwo{i}\tTwo\t{cmd}\n")
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 4, "開かない")
@@ -5130,7 +5150,7 @@ def session_closed_while_opening(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:
-            f.write("100 100 100 100 0 7\txclock\tXClock\texec xclock\n200 100 100 100 0 7\tother\tXClock\t\n")
+            f.write(f"100 100 100 100 0 7\txclock\tXClock\t{screen_command(tmp, 'xclock')}\n200 100 100 100 0 7\tother\tXClock\t\n")
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.3)
@@ -5150,7 +5170,7 @@ def session_renamed_class(t):
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         with open(tmp + "/s-x-window/screen", "w") as f:    # D-Bus から起動されるものは、ウィンドウごとに書いてある
-            f.write("100 100 100 100 0 0\told\tXClock\texport SXW_EACH=$$ && exec xclock -name new\n" * 2)
+            f.write(f"100 100 100 100 0 0\told\tXClock\t{screen_command(tmp, 'xclock', '-name', 'new', each=True)}\n" * 2)
         state_home(t, tmp)
         wait(lambda: len(client_list(t)) == 2, "開かない")
         t.settle(0.3)
@@ -5161,7 +5181,7 @@ def session_renamed_class(t):
                 w.kill_client()
         t.settle(0.5)
         with open(tmp + "/s-x-window/screen", "w") as f:
-            f.write("100 100 100 100 0 7\told\tXClock\texec xclock -name new\n")
+            f.write(f"100 100 100 100 0 7\told\tXClock\t{screen_command(tmp, 'xclock', '-name', 'new')}\n")
         t.start_wm()
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.3)
@@ -5256,6 +5276,40 @@ time.sleep(100)
 
 
 @test()
+def session_checked_again(t):
+    """登録した後で書き換えられるようになったものと、登録するときの書き方と違うコマンドは、実行しない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        for d in ("s-x-window", "ours", "theirs"):
+            os.mkdir(f"{tmp}/{d}")
+        os.chmod(tmp + "/theirs", 0o777)
+        good = shell_file(tmp + "/ours/it's.sh", 'touch "$1"; exec xclock')
+        bad = shell_file(tmp + "/theirs/a.sh", 'touch "$1"')
+        os.symlink(tmp + "/theirs", tmp + "/link")
+        open_file = shell_file(tmp + "/open.sh", 'touch "$1"')
+        os.chmod(open_file, 0o666)
+        cmd = screen_command(tmp, "sh", good, tmp + "/ran-0")
+        cmds = [cmd, screen_command(tmp, "sh", bad, tmp + "/ran-1"), screen_command(tmp, "sh", open_file, tmp + "/ran-2"),
+                screen_command(tmp + "/theirs", "sh", good, tmp + "/ran-3"),
+                screen_command(tmp, "sh", tmp + "/link/a.sh", tmp + "/ran-4"),
+                cmd.replace("ran-0", "ran-5") + f"; touch '{tmp}/ran-6'", cmd.replace("ran-0'", "ran-7"),
+                f"cd '{tmp}' 2>/dev/null && touch '{tmp}/ran-8'", f"touch '{tmp}/ran-9'", f"exec snap run a; touch '{tmp}/ran-10'",
+                f"exec \"$SXW_SELF\" -app calc; touch '{tmp}/ran-11'", f"cd '{tmp}' 2>/dev/null && exec 'touch' '{tmp}/ran-12'"]
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for c in cmds:
+                f.write(f"300 200 120 120 0 0\txclock\tXClock\t{c}\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(1)
+        eq([n for n in os.listdir(tmp) if n.startswith("ran")], ["ran-0"])
+        t.log.seek(0)
+        eq(t.log.read().count("飛ばす"), len(cmds) - 1)
+        t.log.truncate(0)
+        client_windows(t)[0].kill_client()
+        t.d.sync()
+        wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
 def session_forwarded(t):
     """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
     code = """import time
@@ -5337,7 +5391,8 @@ def session_unknown_pids(t):
         os.mkdir(tmp + "/s-x-window")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
-        row = f"300 200 120 120 0 0\txclock\tXClock\ttouch '{tmp}/ran'; exec 'xclock'\n"
+        run = shell_file(tmp + "/run.sh", f"touch '{tmp}/ran'; exec xclock")
+        row = f"300 200 120 120 0 0\txclock\tXClock\t{screen_command(tmp, 'sh', run)}\n"
         with open(tmp + "/s-x-window/screen", "w") as f:
             f.write(row)
         for server, ran in ((("-extension", "X-Resource"), False), ((), True)):
@@ -5368,7 +5423,8 @@ def session_startup_twin(t):
         with open(state + "/settings", "w") as f:
             f.write("at-exit 1\n")
         with open(state + "/screen", "w") as f:
-            f.write(f"300 200 120 120 0 0\txclock\tXClock\tsleep 1.2; cd '{tmp}' 2>/dev/null && exec 'xclock'\n")
+            late = shell_file(tmp + "/late.sh", "sleep 1.2; exec xclock")
+            f.write(f"300 200 120 120 0 0\txclock\tXClock\t{screen_command(tmp, 'sh', late)}\n")
         stop_wm(u)
         u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
         u.start_wm()
@@ -5407,7 +5463,7 @@ time.sleep(100)
         os.mkdir(tmp + "/s-x-window")
         with open(tmp + "/one.py", "w") as f:
             f.write(code)
-        cmd = f"exec {sys.executable} {tmp}/one.py"
+        cmd = screen_command(tmp, sys.executable, tmp + "/one.py")
         with open(tmp + "/s-x-window/screen", "w") as f:
             f.write(f"100 100 80 50 0 1\tone0\tOne\t{cmd}\n300 100 80 50 0 1\tone1\tOne\t\n")
         with open(tmp + "/s-x-window/settings", "w") as f:
