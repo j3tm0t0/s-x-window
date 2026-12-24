@@ -4979,6 +4979,7 @@ time.sleep(100)
         os.symlink(shared + "/app.py", tmp + "/link.py")
         os.symlink(shared + "/gone", tmp + "/dangling")
         os.symlink(shared + "/app.py", tmp + "/module.py")
+        os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
         os.mkdir(tmp + "/deep")
         os.symlink(shared + "/app.py", tmp + "/deep/__main__.py")
         os.mkdir(shared + "/pack")
@@ -5004,14 +5005,14 @@ time.sleep(100)
                           ((tmp + "/twice.py", "j"), tmp), ((tmp + "/app.py", "k", "sh", "gone"), shared),
                           ((tmp + "/app.py", "n", "python3", "-m", "pack"), shared),
                           (("-m", "module", "p"), tmp), (("-m", "deep", "q"), tmp), (("-m", "app", "ok7"), tmp),
-                          ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
+                          ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "u", "python3", "-m", "bytes"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
                           ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
                           ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
                           ((tmp + "/app.py", "ok2", tmp + "/run", shared + "/app.py"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 25, "開かない")
+        wait(lambda: len(client_list(t)) == 26, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
@@ -5036,6 +5037,24 @@ def session_closed_while_opening(t):
         t.settle(0.3)
         stop_wm(t)
         eq(saved_screen(tmp), [])
+
+
+@test()
+def session_renamed_class(t):
+    """アプリの更新で WM_CLASS が変わっても、開き直している間の登録で、コマンドを 2 つ書かない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write("100 100 100 100 0 7\told\tXClock\texec xclock -name new\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq([row[1] for row in rows], ["new", "old"])
+        eq([bool(row[3]) for row in rows], [True, False])
 
 
 @test()
