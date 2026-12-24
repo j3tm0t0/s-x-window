@@ -5038,6 +5038,10 @@ time.sleep(100)
         os.symlink(shared + "/app.py", tmp + "/module.py")
         os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
         os.symlink(shared + "/app.py", tmp + "/-app.py")
+        for d, mode in (("my share", 0o777), ("own dir", 0o755)):
+            os.mkdir(f"{tmp}/{d}")
+            shutil.copy(tmp + "/run", f"{tmp}/{d}/run")
+            os.chmod(f"{tmp}/{d}", mode)
         shutil.copy(tmp + "/app.py", tmp + "/-own.py")
         os.mkdir(tmp + "/deep")
         os.symlink(shared + "/app.py", tmp + "/deep/__main__.py")
@@ -5066,7 +5070,12 @@ time.sleep(100)
                           ((tmp + "/twice.py", "j"), tmp), ((tmp + "/app.py", "k", "sh", "gone"), shared),
                           ((tmp + "/app.py", "n", "python3", "-m", "pack"), shared),
                           (("-m", "module", "p"), tmp), (("-m", "deep", "q"), tmp), (("-m", "app", "ok7"), tmp),
-                          (("--", "-app.py", "y4"), tmp), (("--", "-own.py", "ok9"), tmp),
+                          (("--", "-app.py", "y4"), tmp),
+                          ((tmp + "/app.py", "y5", f"sh '{tmp}/my share/run'"), tmp),
+                          ((tmp + "/app.py", "y6", f"sh {tmp}/my\\ share/run"), tmp),
+                          ((tmp + "/app.py", "y7", "sh $PWD/run"), tmp),
+                          ((tmp + "/app.py", "y8", f"sh -c \"sh '{tmp}/my share/run'\""), tmp),
+                          ((tmp + "/app.py", "ok91", f"sh -c \"sh '{tmp}/own dir/run'\"; echo $PWD"), tmp), (("--", "-own.py", "ok9"), tmp),
                           ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "u", "python3", "-m", "bytes"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
                           ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
                           ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
@@ -5079,11 +5088,11 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 36, "開かない")
+        wait(lambda: len(client_list(t)) == 41, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91"])
 
 
 @test()
@@ -5155,7 +5164,7 @@ w.map()
 d.sync()
 time.sleep(100)
 """
-    for late in ("0", "2"):
+    for late in ("0", "2", "20"):
         with tempfile.TemporaryDirectory() as tmp:
             os.mkdir(tmp + "/s-x-window")
             with open(tmp + "/app.py", "w") as f:
@@ -5167,6 +5176,15 @@ time.sleep(100)
             wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
             state_home(t, tmp)
             wait(lambda: len(client_list(t)) == 1, "開かない")
+            if late == "20":                            # 待っている間に登録しても、コマンドは 1 つだけ書く
+                t.settle(0.3)
+                client_windows(t)[0].configure(x=200, y=200)
+                t.settle(0.8)
+                with open(tmp + "/s-x-window/settings", "w") as f:
+                    f.write("at-exit 1\n")
+                stop_wm(t)
+                eq([bool(r[3]) for r in saved_screen(tmp)], [True, False])
+                break
             wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
             client_windows(t)[0].kill_client()
             t.d.sync()
@@ -5867,11 +5885,13 @@ def files_damaged_copy(t):
         return
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
         file_home(t, tmp)
+        name = "n" * 235
         with open(tmp + "/cp", "w") as f:               # 写した後で、1 つがなくなる
             f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nfor x; do :; done\n"
                     f"[ -e '{tmp}/lose' ] && /usr/bin/rm \"$x/b\"\nexit 0\n")
-        with open(tmp + "/rm", "w") as f:               # 消せず、その間に同じ名前のものができる
-            f.write(f"#!/bin/sh\n[ -e '{tmp}/keep' ] || exec /usr/bin/rm \"$@\"\necho new > '{far}/d'\nexit 1\n")
+        trash = tmp + "/data/Trash/files"
+        with open(tmp + "/rm", "w") as f:               # ごみ箱から消せず、その間に同じ名前のものができる
+            f.write(f"#!/bin/sh\n[ -e '{tmp}/keep' ] || exec /usr/bin/rm \"$@\"\necho new > '{trash}/{name}'\nexit 1\n")
         for n in ("cp", "rm"):
             os.chmod(tmp + "/" + n, 0o755)
         os.mkdir(far + "/d")
@@ -5886,12 +5906,28 @@ def files_damaged_copy(t):
         dialog_button(t, 0)
         eq((os.listdir(far), sorted(os.listdir(far + "/d")), os.listdir(tmp + "/data/Trash/files")), (["d"], ["a", "b"], []))
         os.remove(tmp + "/lose")
-        open(tmp + "/keep", "w").close()
+        os.rename(far + "/d", far + "/" + name)
         time.sleep(1.3)
         t.key("Control_L", "a")
         t.key("Delete")
+        wait(lambda: os.listdir(trash) == [name] and not os.listdir(far), "移さない")
+        t.settle(0.5)
+        info = f"{tmp}/data/Trash/info/{name}.trashinfo"
+        with open(info) as f:
+            record = f.read()
+        with open(info, "w") as f:                      # ドライブが外れていても、消すことはできる
+            f.write(record.replace("Drive=/dev/shm", "Drive=" + far))
+        open(tmp + "/keep", "w").close()
+        win = open_app(t, "trash")
+        file_menu(t, item_at(t, win, 0), 3)
+        dialog_button(t, 1)
         dialog_button(t, 0)
-        eq((sorted(os.listdir(far)), sorted(os.listdir(far + "/d (2)"))), (["d", "d (2)"], ["a", "b"]))
+        eq((sorted(os.listdir(trash))), sorted([name, name[:235 - 4] + " (2)" if len(name) + 4 > 255 else name + " (2)"]))
+        os.remove(tmp + "/keep")
+        time.sleep(1.3)
+        file_menu(t, item_at(t, win, 0), 3)
+        dialog_button(t, 1)
+        wait(lambda: not os.listdir(trash), "消さない")
 
 
 @test()
