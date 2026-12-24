@@ -5860,6 +5860,40 @@ def trash_of_unplugged_drive(t):
 
 
 @test()
+def files_damaged_copy(t):
+    """別のドライブへ写したものが欠けていれば、元のものを消さない。戻す前に同じ名前ができていれば、番号を付けて戻す"""
+    if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
+        return
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
+        file_home(t, tmp)
+        with open(tmp + "/cp", "w") as f:               # 写した後で、1 つがなくなる
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nfor x; do :; done\n"
+                    f"[ -e '{tmp}/lose' ] && /usr/bin/rm \"$x/b\"\nexit 0\n")
+        with open(tmp + "/rm", "w") as f:               # 消せず、その間に同じ名前のものができる
+            f.write(f"#!/bin/sh\n[ -e '{tmp}/keep' ] || exec /usr/bin/rm \"$@\"\necho new > '{far}/d'\nexit 1\n")
+        for n in ("cp", "rm"):
+            os.chmod(tmp + "/" + n, 0o755)
+        os.mkdir(far + "/d")
+        for n in ("a", "b"):
+            open(f"{far}/d/{n}", "w").close()
+        open(tmp + "/lose", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)
+        eq((os.listdir(far), sorted(os.listdir(far + "/d")), os.listdir(tmp + "/data/Trash/files")), (["d"], ["a", "b"], []))
+        os.remove(tmp + "/lose")
+        open(tmp + "/keep", "w").close()
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)
+        eq((sorted(os.listdir(far)), sorted(os.listdir(far + "/d (2)"))), (["d", "d (2)"], ["a", "b"]))
+
+
+@test()
 def files_from_other_drive(t):
     """別のドライブからごみ箱へ移す間、写している途中のものは見えない。ダイアログの間に親を閉じる求めも通る"""
     if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
