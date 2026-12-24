@@ -379,9 +379,41 @@ static bool safe_to_run(const char *cwd, const char *path)
     }
 }
 
-/* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。script は、ここより前にインタープリタがある
-   (xterm -e sh script など)。文書などの、実行しないファイルの場所は問わない */
-static bool safe_argument(const char *cwd, const char *v, bool script)
+/* cwd にある path が、ほかの利用者に入れ替えられないか。なければ真 */
+static bool safe_if_there(const char *cwd, const char *path)
+{
+    char at[PATH_MAX];
+    struct stat st;
+    if (snprintf(at, sizeof at, "%s/%s", cwd, path) >= (int)sizeof at) return false;
+    return lstat(at, &st) || safe_to_run(cwd, path);
+}
+
+/* word (長さ n) が、python3 -m の後ろのモジュールの名前だとして、作業ディレクトリにあるファイルを調べる。
+   -mapp のように続けて書いたものも見る。a.b なら、a/__init__.py と a/b.py など */
+static bool safe_module(const char *cwd, const char *word, int n)
+{
+    static const char *const form[] = {"%s", "%s.py", "%s/__init__.py", "%s/__main__.py",
+                                       "%s.pyc", "%s/__init__.pyc", "%s/__main__.pyc", "%s/__pycache__"};
+    const char *m = n > 1 && *word == '-' && word[1] != '-' ? memchr(word, 'm', n) : NULL;
+    if (m) n -= m + 1 - word, word = m + 1;
+    char name[512], path[600];
+    if (n < 1 || n >= (int)sizeof name || memchr(word, '/', n) || *word == '-' || *word == '.') return true;
+    for (int i = 0; i <= n; i++) {
+        name[i] = i == n || word[i] == '.' ? 0 : word[i];
+        if (name[i]) continue;
+        if (!safe_if_there(cwd, "__pycache__")) return false;
+        for (size_t k = 0; k < sizeof form / sizeof *form; k++) {
+            snprintf(path, sizeof path, form[k], name);
+            if (!safe_if_there(cwd, path)) return false;
+        }
+        name[i] = '/';
+    }
+    return true;
+}
+
+/* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。どのプログラムが何を実行するかは決めきれない
+   (java -jar app.jar など) ので、文書かもしれないものも含めて、引数にあるパスをすべて調べる */
+static bool safe_argument(const char *cwd, const char *v)
 {
     static const char gap[] = " \t'\"`;|&<>()=,:";
     char at[PATH_MAX], full[PATH_MAX];
@@ -389,9 +421,10 @@ static bool safe_argument(const char *cwd, const char *v, bool script)
     const char *eq = *v == '-' ? strchr(v, '=') : NULL;
     if (eq) v = eq + 1;
     /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文など。名前に空白のあるファイルとは区別する */
-    if (strchr(v, '/') && v[strcspn(v, " \t'\"`;|&<>()")] && !found_at(cwd, v)) {
+    if (v[strcspn(v, " \t'\"`;|&<>()")] && !found_at(cwd, v)) {
         for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
             const int n = strcspn(p, gap);
+            if (!safe_module(cwd, p, n)) return false;
             if (!memchr(p, '/', n)) continue;
             if (snprintf(at, sizeof at, "%.*s", n, p) >= (int)sizeof at) return false;
             /* 2>/dev/null などのデバイスは、入れ替えられない。フォルダは、cd の後で中のものを実行するかもしれないので調べる */
@@ -404,9 +437,8 @@ static bool safe_argument(const char *cwd, const char *v, bool script)
     if (!eq && *v == '-') return true;
     if (!*v || strstr(v, "://")) return true;
     if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
-    const bool there = !stat(at, &st), link = !there && !lstat(at, &st);
-    const bool runs = there ? script || (S_ISREG(st.st_mode) && !access(at, X_OK)) : script || link || strchr(v, '/');
-    return !runs || safe_to_run(cwd, v);
+    if (!stat(at, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return true;
+    return safe_to_run(cwd, v);
 }
 
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */
@@ -453,12 +485,12 @@ static bool command_of(FILE *out, long pid, bool *each)
         here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v));
     }
     if (here && !never_moved(pid, &own)) return false;
-    /* プログラム、スクリプト、引数にある実行ファイル (xterm -e ./script など) */
+    /* プログラム、スクリプト、引数にあるファイル (xterm -e ./script など) */
     if (!safe_to_run(cwd, path)) return false;
     if (body != arg && found_at(cwd, body) && !safe_to_run(cwd, body)) return false;
     bool script = false;
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
-        if (!safe_argument(cwd, a, script)) return false;
+        if (!safe_argument(cwd, a) || ((runs_script || script) && !safe_module(cwd, a, strlen(a)))) return false;
         script |= interpreter(a);
     }
     const char *subj = body, *slash = strrchr(subj, '/');
@@ -792,6 +824,14 @@ static bool running(pid_t pid)
     return p && p[1] == ' ' && p[2] != 'Z' && p[2] != 'X';
 }
 
+/* 登録した画面のために spawn で実行したプロセス from か、そこから起動したものか */
+static bool came_from(long pid, pid_t from)
+{
+    char mark[64];
+    snprintf(mark, sizeof mark, OPENED "=%d", (int)from);
+    return from > 0 && (getsid(pid) == from || has_env(pid, mark));
+}
+
 /* 1 つのウィンドウを 1 行で書く。x y 幅 高さ 最大化 プロセスの番号、名前、クラス、コマンド */
 static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 {
@@ -866,11 +906,15 @@ bool session_save(void)
             /* 同じプロセスのほかのウィンドウを登録していれば、コマンドはそちらに書いてある。番号は、どのプロセスも
                まだ開いていなければ、読んだときに振った負の番号のまま */
             const char *cmd = s->owner ? s->opener : s->cmd;
-            for (int j = 0; s->owner && j < npids; j++)
-                if (pids[j] == s->owner) cmd = "";
-            if (s->owner && *cmd) pids[npids++] = s->owner;
+            long own = s->owner;
+            /* 更新などで WM_CLASS が変わったアプリは、開いていても、登録と照らし合わせられない */
+            for (int j = 0; !own && s->group && j < npids; j++)
+                if (came_from(pids[j], s->pid)) own = pids[j];
+            for (int j = 0; own && j < npids; j++)
+                if (pids[j] == own) cmd = "";
+            if (own && *cmd) pids[npids++] = own;
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized, s->owner ? s->owner : s->group, s->name, s->class, cmd);
+                    s->place.maximized, own ? (int)own : s->group, s->name, s->class, cmd);
         }
     }
     bool ok = f && !fclose(f) && list && pids && write_file("screen", data, len);
@@ -1068,9 +1112,7 @@ static bool take(Window w, Place *p)
         if (strcmp(s->name, ch.res_name) || strcmp(s->class, ch.res_class)) continue;
         /* 1 つのプロセスのウィンドウは、1 つの group に入っている。ほかの group の分まで取らない */
         if (s->group && s->owner != pid && owns(pid)) continue;
-        char mark[64];
-        snprintf(mark, sizeof mark, OPENED "=%d", (int)s->pid);
-        int fit = s->owner == pid ? 3 : s->owner ? 0 : s->pid > 0 && (s->pid == leader || has_env(pid, mark)) ? 2
+        int fit = s->owner == pid ? 3 : s->owner ? 0 : came_from(pid, s->pid) ? 2
                   : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
         /* 登録した画面のために実行したものが残っていれば、それが開くのを待つ。何も残っていなければ、前から動いている
            プロセスに頼んで終わったのかもしれない。D-Bus から起動されるものは、ほかのプロセスが開くので待たない */

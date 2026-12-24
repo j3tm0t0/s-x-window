@@ -223,19 +223,28 @@ static FetchStatus fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
     if (got >= 0) return FETCH_OK;
     if (got != -2) return got == -3 ? FETCH_BIG : FETCH_REFUSED;
     FetchStatus r = FETCH_TIMEOUT;
-    bool big = false;
+    bool drop = false;  /* 途中でやめると、送る側が待ち続ける。残りも受け取って捨てる */
+    Atom type = None;
+    int format = 0;
     while (await(w, PropertyNotify, &e, limit)) {
         if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
         long n = receive(w, prop, max, f);
-        if (!n && !big) return FETCH_OK;
-        if (n == -3) {  /* 途中でやめると、送る側が待ち続ける。残りも受け取って捨てる */
-            big = true;
-            r = FETCH_BIG;
-        } else if (n <= 0) {
-            if (!big) r = FETCH_REFUSED;
-            break;
+        if (!n && !drop) {
+            if (type) f->type = type, f->format = format;  /* 終わりを知らせる空のものは、種類が違ってもよい */
+            return FETCH_OK;
         }
-        if (big) f->len = 0;
+        if (n == -3 && !drop) {
+            drop = true;
+            r = FETCH_BIG;
+        } else if (n <= 0 && n != -3) {
+            if (!drop) r = FETCH_REFUSED;
+            break;
+        } else if (!drop && type && (f->type != type || f->format != format)) {  /* 途中で種類が変わった */
+            drop = true;
+            r = FETCH_REFUSED;
+        }
+        if (!type) type = f->type, format = f->format;
+        if (drop) f->len = 0;
     }
     free(f->data);
     f->data = NULL;
