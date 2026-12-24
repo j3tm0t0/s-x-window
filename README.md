@@ -10,11 +10,13 @@ SHARP X68000 の GUI「SX-Window」の見た目と操作を再現する、X Wind
 
 ## インストール
 
-[GitHub Actions](https://github.com/j3tm0t0/s-x-window/actions/workflows/ci.yml) の実行結果のページから、成果物「deb」をダウンロードする (GitHub へのログインが要る)。展開すると amd64 用の deb パッケージが出てくるので、次のコマンドでインストールする。
+[Releases](https://github.com/j3tm0t0/s-x-window/releases/latest) のページから、amd64 用の deb パッケージをダウンロードし、次のコマンドでインストールする。
 
 ```sh
 sudo apt install ./s-x-window_*.deb
 ```
+
+リリース前の main の deb は、[GitHub Actions](https://github.com/j3tm0t0/s-x-window/actions/workflows/ci.yml) で main の実行結果を開き、成果物「deb」をダウンロードすると手に入る (GitHub へのログインが要る)。ZIP ファイルなので、展開してから上のコマンドでインストールする。
 
 Homebrew on Linux を使っていれば、最新のリリースをビルドしてインストールできる。
 
