@@ -6556,7 +6556,7 @@ def console_app(t):
         eq(c.typed(), b"a\r\x7f\033[A\x03\033x\033[1;5D\033OP\033[15~\033[3~\033[Z")
         c.show("\033[?1h\033[?2004h")
         t.key("Up")
-        own_clipboard(t, "一\n\033x".encode(), "UTF8_STRING")
+        own_clipboard(t, "一\n\033\u009bx".encode(), "UTF8_STRING")
         t.key("Control_L", "Shift_L", "v")
         eq(c.typed(), "\033OA\033[200~一\rx\033[201~".encode())
         c.show("\033[?1000h\033[?1006h")

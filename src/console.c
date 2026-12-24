@@ -197,8 +197,14 @@ static void resize(int c, int r)
 
 /* ---- 端末への入力 ---- */
 
+#define OUT_MAX (128u << 20)     /* 中のプログラムが読まずにいる間に、ためておく大きさ */
+#define REPLY_MAX (64u << 10)  /* 端末の状態の問い合わせへの返事は、これより多くためない */
+
+static bool receiving;         /* 中のプログラムの出力を処理している */
+
 static void send(const char *s, size_t n)
 {
+    if (nout + n > OUT_MAX) return;
     if (nout + n > cap_out) {
         size_t c = (nout + n) * 2;
         char *p = realloc(out, c);
@@ -225,6 +231,7 @@ static void flush_out(void)
 
 __attribute__((format(printf, 1, 2))) static void reply(const char *fmt, ...)
 {
+    if (receiving && nout > REPLY_MAX) return;
     char s[64];
     va_list ap;
     va_start(ap, fmt);
@@ -861,7 +868,8 @@ static void paste(Time t)
     if (!s) return;
     size_t n = 0;
     for (char *p = s; *p; p++) {  /* 改行は Return に直す。ほかの制御文字は、コマンドを実行させないように捨てる */
-        if (*p == '\n') s[n++] = '\r';
+        if ((unsigned char)*p == 0xc2 && (unsigned char)p[1] >= 0x80 && (unsigned char)p[1] < 0xa0) p++;  /* U+0080 から U+009F */
+        else if (*p == '\n') s[n++] = '\r';
         else if ((unsigned char)*p >= 32 ? *p != 0x7f : *p == '\t') s[n++] = *p;
     }
     if (bracketed) send("\033[200~", 6);
@@ -1039,7 +1047,9 @@ static bool receive(bool *any)
     if (selected && (sel_a.line >= base || sel_b.line >= base)) selected = false;  /* 選んだところが書き換わる */
     long was = base;
     int kept = npast;
+    receiving = true;
     for (ssize_t i = 0; i < n; i++) feed(buf[i]);
+    receiving = false;
     const long lost = base - was - (npast - kept);  /* あふれて捨てた行の数。見ている行を動かさない */
     if (!follow && !alt && npast == HISTORY && lost > 0) scroll_to(&bar, bar.pos - (int)lost);
     return true;
