@@ -545,6 +545,7 @@ typedef struct {
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
     Id record;       /* info か undo の、決めたときのもの */
     Id was;          /* 選んだときのもの。確かめないなら 0 */
+    Id folder;       /* コピーしたときに入っていたフォルダ。確かめないなら 0 */
     Look seen;       /* 消すと決めたときの中身 */
     bool same;       /* 消し始めたとき、それから変わっていなかった */
 } Move;
@@ -836,7 +837,8 @@ static int lease(const char *path, const struct stat *st, int *why)
     if (geteuid() && st->st_uid != geteuid()) return -1;  /* リースのないファイルシステムで、/proc を見ても分からない */
     const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
-    if (!fcntl(fd, F_SETLEASE, F_RDLCK)) return *why = 0, fd;
+    if (getenv("SXW_NO_LEASE")) errno = EINVAL;  /* 試験用 */
+    else if (!fcntl(fd, F_SETLEASE, F_RDLCK)) return *why = 0, fd;
     const bool usable = errno == EAGAIN || errno == EACCES;  /* リースのないファイルシステムでは EINVAL など */
     struct statfs fs;
     const unsigned long kind = fstatfs(fd, &fs) ? 0 : (unsigned long)fs.f_type & 0xffffffff;
@@ -881,15 +883,23 @@ static bool being_written(const char *path)
    ハードリンクの片方を消すと、もう片方の ctime も変わるので、ctime は比べない */
 static bool remove_listed(bool moving)
 {
-    bool ok = true;
+    bool ok = true, busy = false;
+    long long next = 0;
     for (int i = nlisted - 1; i >= 0; i--) {
         const struct stat *was = &listed[i].st;
         const bool dir = S_ISDIR(was->st_mode);
         struct stat st;
         int why = 0;
         const int fd = moving && S_ISREG(was->st_mode) ? lease(listed[i].path, was, &why) : -1;
+        /* リースを使えないファイルは、書き込むために開いているプロセスがないかを、消している間も調べ直す。1 つずつ調べると
+           数が多いときに終わらないので、調べるのにかかった時間だけ間を空ける */
+        if (moving && !busy && fd < 0 && !why && S_ISREG(was->st_mode) && now_ms() >= next) {
+            const long long began = now_ms();
+            busy = written_by_mine(listed[0].path);
+            next = 2 * now_ms() - began;
+        }
         /* 開こうとして待っているプロセスがあれば、リースは F_RDLCK ではなくなっている */
-        if (why || lstat(listed[i].path, &st) || st.st_dev != was->st_dev || st.st_ino != was->st_ino ||
+        if (why || busy || lstat(listed[i].path, &st) || st.st_dev != was->st_dev || st.st_ino != was->st_ino ||
             (!dir && (st.st_size != was->st_size || memcmp(&st.st_mtim, &was->st_mtim, sizeof st.st_mtim))) ||
             (fd >= 0 && fcntl(fd, F_GETLEASE) != F_RDLCK) ||
             unlinkat(AT_FDCWD, listed[i].path, dir ? AT_REMOVEDIR : 0))
@@ -1047,6 +1057,16 @@ static bool drive_there(const char *info)
 }
 
 /* todo を順に実行する。op は cp、mv、rm */
+/* path が、was のフォルダに入っているか */
+static bool in_folder(const char *path, const Id *was)
+{
+    char dir[8192];
+    Id now;
+    const char *name = strrchr(path, '/');
+    snprintf(dir, sizeof dir, "%.*s", name == path ? 1 : (int)(name - path), path);
+    return identify_as(AT_FDCWD, dir, 0, &now) && same_id(&now, was);
+}
+
 static void start(const char *op, const char *name)
 {
     XFlush(dpy);
@@ -1067,6 +1087,10 @@ static void start(const char *op, const char *name)
             /* 確かめてから、ほかのアプリが同じ名前の別のものに替えていれば、消したり動かしたりしない */
             if (((*op == 'r' || todo[i].was.ino) && !still(todo[i].from, &todo[i].was)) || (*op == 'r' && !todo[i].same)) {
                 if (todo[i].undo) drop_record(todo[i].undo, &todo[i].record);
+                bad = 1;
+                continue;
+            }
+            if (todo[i].folder.ino && !in_folder(todo[i].from, &todo[i].folder)) {  /* 前のものを写している間に替わった */
                 bad = 1;
                 continue;
             }
@@ -1197,11 +1221,11 @@ static void paste(Time t)
         char parent[8192];
         snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
         if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
-        Id now, folder;
+        Id now;
         /* いまないものは、確かめる間に別のものができても動かさない。フォルダが替わっていれば、ドライブが外れるなどして、
            同じ名前の別のものが見えている */
         if ((cut && !identify(AT_FDCWD, from, &now)) ||
-            (known && source.ino && (!identify_as(AT_FDCWD, parent, 0, &folder) || !same_id(&folder, &source)))) {
+            (known && source.ino && !in_folder(from, &source))) {
             bad = true;
             continue;
         }
@@ -1212,6 +1236,7 @@ static void paste(Time t)
         if (known && (k + 1) * sizeof id <= nids) memcpy(&id, ids + k * sizeof id, sizeof id);
         if (!id.ino) known = false;  /* ファイル窓が書いたものではない */
         if (cut && !id.ino) id = now;  /* 確かめる間に替えられたものは動かさない */
+        if (m && known) m->folder = source;
         if (m && cut) m->was = id;  /* コピーでは、保存し直して別のファイルになっていても、新しいほうを写せばよい */
     }
     /* ファイル窓でコピーしたり切り取ったりしたものではない。文章に同じ書き方があっただけかもしれないので、確かめる */
