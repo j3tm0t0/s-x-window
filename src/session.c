@@ -429,38 +429,26 @@ static bool safe_module(const char *cwd, const char *word, int n)
     return true;
 }
 
-static bool safe_argument(const char *cwd, const char *v);
-
-/* シェルの文 v を、引用符と \\ を外しながら語に分けて調べる。空白のある名前も 1 つの語になる。変数やコマンドの結果で決まる
-   パスは、どこを指すか分からないので偽 */
-static bool safe_words(const char *cwd, const char *v)
+/* v が、実行してみないと何を指すか分からないシェルの文か (cd で場所を変える、変数を使うなど)。1 つのコマンドと引数を空白で
+   区切っただけのものは、語に分ければ調べられるので偽 */
+static bool shell_code(const char *v)
 {
-    char *word = malloc(strlen(v) + 1), quote = 0;
-    size_t n = 0;
-    bool ok = word, unknown = false, any = false;
-    for (const char *p = v; ok; p++) {
-        if (!*p || (!quote && strchr(" \t;|&<>()", *p))) {
-            word[n] = 0;
-            /* 外した後がまたシェルの文かもしれない (sh -c "sh 'a b'" など) */
-            if (any && strchr(word, '/')) ok = !unknown && strcmp(word, v) && safe_argument(cwd, word);
-            else if (any && strcmp(word, v)) ok = safe_argument(cwd, word);
-            n = 0;
-            unknown = any = false;
-            if (!*p) break;
-            continue;
-        }
-        if (!any && *p == '~' && p[1] != '/') unknown = true;  /* ほかの利用者のホーム */
-        any = true;
-        if (quote && *p == quote) quote = 0;
-        else if (!quote && (*p == '"' || *p == '\'')) quote = *p;
-        else {
-            if (*p == '\\' && quote != '\'' && p[1]) p++;
-            else if (quote != '\'' && (*p == '$' || *p == '`')) unknown = true;
-            word[n++] = *p;
-        }
-    }
-    free(word);
-    return ok;
+    const bool spaced = v[strcspn(v, " \t")], path = strchr(v, '/');
+    if (strpbrk(v, "$`\n\r") || (spaced && strpbrk(v, ";|&<>()"))) return true;
+    if (path && (strpbrk(v, "'\"") || (spaced && strchr(v, '\\')))) return true;  /* 引用符を外すと別のパスになる */
+    if (!spaced && strstr(v, "://")) return false;
+    if (path && strpbrk(v, "*?[")) return true;
+    for (const char *p = v; (p = strchr(p, '~')); p++)
+        if (p == v || strchr(" \t=:", p[-1])) return true;  /* ホームか、ほかの利用者のホーム */
+    return false;
+}
+
+/* path が /dev にあるデバイスか。ほかの利用者は、入れ替えたり作ったりできない */
+static bool device(const char *path)
+{
+    struct stat st;
+    return !strncmp(path, "/dev/", 5) && !strstr(path, "..") && strncmp(path, "/dev/shm", 8) && strncmp(path, "/dev/mqueue", 11) &&
+           !stat(path, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode);
 }
 
 /* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。どのプログラムが何を実行するかは決めきれない
@@ -468,24 +456,21 @@ static bool safe_words(const char *cwd, const char *v)
 static bool safe_argument(const char *cwd, const char *v)
 {
     static const char gap[] = " \t'\"`;|&<>(){}=,:";
-    char at[PATH_MAX], full[PATH_MAX];
-    struct stat st;
+    char at[PATH_MAX];
     if (*v && *v != '/' && !safe_if_there(cwd, v)) return false;  /* -- の後ろの -app.py のような名前も調べる */
     const char *eq = *v == '-' ? strchr(v, '=') : NULL;
     if (eq) v = eq + 1;
-    /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文、java -cp の「a.jar:/tmp/b.jar」など。名前に空白などのあるファイルとは
+    /* 端末の -e の後ろの「sh /tmp/x」や、java -cp の「a.jar:/tmp/b.jar」など。名前に空白などのあるファイルとは
        区別する */
-    if (v[strcspn(v, " \t'\"\\$`;|&<>()")] && !found_at(cwd, v) && !safe_words(cwd, v)) return false;
-    if (v[strcspn(v, gap)] && !found_at(cwd, v)) {
+    if (v[strcspn(v, gap)] || v[strcspn(v, "$\\\n\r*?[~")]) {
+        if (found_at(cwd, v)) return safe_to_run(cwd, v);
+        if (shell_code(v)) return false;
         for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
             const int n = strcspn(p, gap);
             if (!safe_module(cwd, p, n)) return false;
             if (!memchr(p, '/', n)) continue;
             if (snprintf(at, sizeof at, "%.*s", n, p) >= (int)sizeof at) return false;
-            /* 2>/dev/null などのデバイスは、入れ替えられない。フォルダは、cd の後で中のものを実行するかもしれないので調べる */
-            if (snprintf(full, sizeof full, "%s%s%s", *at == '/' ? "" : cwd, *at == '/' ? "" : "/", at) < (int)sizeof full &&
-                !stat(full, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
-                continue;
+            if (device(at)) continue;
             if (!safe_to_run(cwd, at)) return false;
         }
     }
@@ -495,8 +480,7 @@ static bool safe_argument(const char *cwd, const char *v)
     }
     if (!*v || strstr(v, "://")) return true;
     if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
-    if (!stat(at, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return true;
-    return safe_to_run(cwd, v);
+    return device(at) || safe_to_run(cwd, v);
 }
 
 static char subject[256];  /* 最後に command_of で調べたプログラムかスクリプトのファイル名 */

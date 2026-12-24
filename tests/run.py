@@ -4497,7 +4497,9 @@ def session_real_command(t):
                 "w.change_property(d.intern_atom('WM_COMMAND'), Xatom.STRING, 8, b'evil\\0'); "
                 "w.change_property(d.intern_atom('_NET_WM_PID'), Xatom.CARDINAL, 32, [int(sys.argv[1])]); "
                 "w.map(); d.sync(); time.sleep(100)")
-        args = ["python3", "-c", code, str(t.wm.pid)]
+        with open(tmp + "/forged.py", "w") as f:
+            f.write(code)
+        args = ["python3", tmp + "/forged.py", str(t.wm.pid)]
         t.procs.append(subprocess.Popen(args, env=t.env()))
         wait(lambda: len(client_list(t)) == 1, "開かない")
         far = t.window(100, 60, "far")
@@ -4611,9 +4613,11 @@ time.sleep(100)
         try:
             os.makedirs("/snap/web/1")
             shutil.copy(os.path.realpath(sys.executable), "/snap/web/1/python")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
             for exe, name, env in (("/snap/web/1/python", "good", "web"), ("/snap/web/1/python", "bad", "web;x"),
                                    (sys.executable, "plain", "web")):
-                t.procs.append(subprocess.Popen([exe, "-c", code.replace("\n", ";").strip(";"), name],
+                t.procs.append(subprocess.Popen([exe, tmp + "/app.py", name],
                                                 env=dict(t.env(), SNAP_INSTANCE_NAME=env, PYTHONHOME=sys.base_prefix)))
             wait(lambda: len(client_list(t)) == 3, "開かない")
             stop_wm(t)
@@ -4708,6 +4712,7 @@ int main(int n, char **v) {
             t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=at, env=dict(t.env(), PWD=pwd)))
         os.rmdir(tmp + "/gone")
         os.mkdir(tmp + "/gone (deleted)")
+        # 引数に直接書いたプログラムは、何を実行するか調べられないので登録しない
         t.procs.append(subprocess.Popen(["python3", "-c", "import time; from Xlib import X, display; d = display.Display(); "
                                          "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); "
                                          "w.set_wm_class('inline', 'Inline'); w.map(); d.sync(); time.sleep(100)  # " + "x" * 300],
@@ -4720,7 +4725,7 @@ int main(int n, char **v) {
         t.procs.append(subprocess.Popen([tmp + "/alias", "app.py", "alias"], cwd=tmp, env=dict(t.env(), PWD="/")))
         wait(lambda: len(client_list(t)) == 11, "開かない")
         stop_wm(t)
-        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "-c", "app.py"]))
+        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "app.py"]))
 
 
 @test()
@@ -5039,10 +5044,10 @@ time.sleep(100)
         os.symlink(shared + "/app.py", tmp + "/module.py")
         os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
         os.symlink(shared + "/app.py", tmp + "/-app.py")
-        for d, mode in (("my share", 0o777), ("own dir", 0o755)):
-            os.mkdir(f"{tmp}/{d}")
-            shutil.copy(tmp + "/run", f"{tmp}/{d}/run")
-            os.chmod(f"{tmp}/{d}", mode)
+        os.mkfifo(shared + "/fifo")
+        os.mkdir(tmp + "/my share")
+        shutil.copy(tmp + "/run", tmp + "/my share")
+        os.chmod(tmp + "/my share", 0o777)
         shutil.copy(tmp + "/app.py", tmp + "/-own.py")
         os.mkdir(tmp + "/deep")
         os.symlink(shared + "/app.py", tmp + "/deep/__main__.py")
@@ -5061,7 +5066,7 @@ time.sleep(100)
         if not os.getuid():
             os.chown(tmp + "/team", 0, 100)             # 利用者のいるグループ (users)
             subprocess.run(["useradd", "-M", "-g", "100", "sxw-other"], check=False, capture_output=True)
-        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sleep 1 2>/dev/null; cd /usr/bin"), tmp),
+        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sh " + tmp + "/run /dev/null"), tmp),
                           ((tmp + "/app.py", "m", "cd " + shared + " && ./run"), tmp),
                           ((tmp + "/app.py", "v", shared + "/a b.txt"), tmp), ((tmp + "/app.py", "w", "--log=" + shared + "/a b.txt"), tmp),
                           ((tmp + "/app.py", "ok5", "--log=" + tmp + "/a b.txt", tmp + "/a b.txt", "/dev/null"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
@@ -5076,7 +5081,9 @@ time.sleep(100)
                           ((tmp + "/app.py", "y6", f"sh {tmp}/my\\ share/run"), tmp),
                           ((tmp + "/app.py", "y7", "sh $PWD/run"), tmp),
                           ((tmp + "/app.py", "y8", f"sh -c \"sh '{tmp}/my share/run'\""), tmp),
-                          ((tmp + "/app.py", "ok91", f"sh -c \"sh '{tmp}/own dir/run'\"; echo $PWD"), tmp), (("--", "-own.py", "ok9"), tmp),
+                          ((tmp + "/app.py", "y9", "cd deep && sh run.sh"), tmp), (("--", "-own.py", "ok9"), tmp),
+                          ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
+                          ((tmp + "/app.py", "yc", "~/run"), tmp), ((tmp + "/app.py", "ok91", "https://example.com/?a=1&b=~2*"), tmp),
                           ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "u", "python3", "-m", "bytes"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
                           ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
                           ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
@@ -5089,7 +5096,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 41, "開かない")
+        wait(lambda: len(client_list(t)) == 45, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
