@@ -683,8 +683,16 @@ static bool unchanged(const char *path, const Look *was)
 /* path の、up だけ上のフォルダに、隠したフォルダを作る。in は、その中に置くものの名前 */
 static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
 {
+    struct stat near, far;
     snprintf(dir, n, "%s", path);
-    for (int i = 0; i < up; i++) *strrchr(dir, '/') = 0;
+    *strrchr(dir, '/') = 0;
+    const bool known = !stat(*dir ? dir : "/", &near);
+    for (char *p; up > 1 && (p = strrchr(dir, '/')); up--) {  /* files だけが別のドライブにあれば、その中に作る */
+        *p = 0;
+        if (known && !stat(*dir ? dir : "/", &far) && far.st_dev == near.st_dev) continue;
+        *p = '/';
+        break;
+    }
     if (strlen(dir) + 20 > n) return false;
     strcat(dir, "/.sxw-XXXXXX");
     if (!mkdtemp(dir)) return false;
