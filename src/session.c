@@ -451,6 +451,17 @@ static bool device(const char *path)
            !stat(path, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode);
 }
 
+/* オプション v に続けて書いた、cwd にあるファイルかフォルダ (-Ilib の lib など)。オプションの名前の長さは分からないので、
+   どこから始まるかをすべて試す。なければ NULL。from は、探し始めるところ */
+static const char *attached(const char *cwd, const char *v, const char *from)
+{
+    if (*v != '-') return NULL;
+    for (const char *p = from ? from + 1 : v + 1; *p; p++)
+        if (*p != '/' && *p != '.' && found_at(cwd, p)) return p;
+        else if (*p == '.' && p[strspn(p, "./")] && found_at(cwd, p)) return p;
+    return NULL;
+}
+
 /* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。どのプログラムが何を実行するかは決めきれない
    (java -jar app.jar など) ので、文書かもしれないものも含めて、引数にあるパスをすべて調べる */
 static bool safe_argument(const char *cwd, const char *v)
@@ -458,6 +469,8 @@ static bool safe_argument(const char *cwd, const char *v)
     static const char gap[] = " \t'\"`;|&<>(){}=,:";
     char at[PATH_MAX];
     if (*v && *v != '/' && !safe_if_there(cwd, v)) return false;  /* -- の後ろの -app.py のような名前も調べる */
+    for (const char *p = NULL; (p = attached(cwd, v, p));)
+        if (!safe_to_run(cwd, p)) return false;
     const char *eq = *v == '-' ? strchr(v, '=') : NULL;
     if (eq) v = eq + 1;
     /* 端末の -e の後ろの「sh /tmp/x」や、java -cp の「a.jar:/tmp/b.jar」など。名前に空白などのあるファイルとは
@@ -476,7 +489,7 @@ static bool safe_argument(const char *cwd, const char *v)
     }
     if (!eq && *v == '-') {  /* -I/tmp/lib のように、続けて書いたもの */
         const char *p = strchr(v, '/');
-        return !p || safe_to_run(cwd, p);
+        return !p || (safe_to_run(cwd, p) && (p == v + 2 || !v[1] || safe_to_run(cwd, v + 2)));  /* -Ilib/x は lib/x かもしれない */
     }
     if (!*v || strstr(v, "://")) return true;
     if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
@@ -524,7 +537,7 @@ static bool command_of(FILE *out, long pid, bool *each)
     /* スクリプトの後ろの引数やほかのアプリでも、相対パスらしいものがあれば、同じように確かめる */
     for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
         const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
-        here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v));
+        here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v) || attached(cwd, a, NULL));
     }
     if (here && !never_moved(pid, &own)) return false;
     /* プログラム、スクリプト、引数にあるファイル (xterm -e ./script など) */
