@@ -5958,20 +5958,21 @@ def files_paste_replaced(t):
         file_home(t, tmp)
         os.makedirs(tmp + "/from")
         os.mkdir(tmp + "/to")
-        with open(tmp + "/from/a", "w") as f:
-            f.write("a")
+        for n in "ab":
+            with open(f"{tmp}/from/{n}", "w") as f:
+                f.write(n)
         os.mkdir(tmp + "/away")
         with open(tmp + "/cp", "w") as f:               # 写し終えたところで、隠したフォルダを動かし、貼り付け先を替える
-            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nmv '{tmp}'/to/.sxw-* '{tmp}/away/'\n"
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\n[ -e '{tmp}/old' ] && exit 0\nmv '{tmp}'/to/.sxw-* '{tmp}/away/'\n"
                     f"mv '{tmp}/to' '{tmp}/old' && mkdir '{tmp}/to'\n")
         os.chmod(tmp + "/cp", 0o755)
         t.run(t.wm_path, "-scale", "1", "-app", "files", tmp + "/to")
         wait(lambda: app_window(t, "files"), "開かない")
         t.settle(0.4)
-        own_clipboard(t, f"x-special/nautilus-clipboard\ncopy\nfile://{tmp}/from/a\n".encode())
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncopy\nfile://{tmp}/from/a\nfile://{tmp}/from/b\n".encode())
         t.key("Control_L", "v")
         dialog_button(t, 1)
-        wait(lambda: os.path.exists(tmp + "/old") and os.listdir(tmp + "/old") == ["a"],
+        wait(lambda: os.path.exists(tmp + "/old") and sorted(os.listdir(tmp + "/old")) == ["a", "b"],
              lambda: ("初めのフォルダに入らない", os.listdir(tmp), os.listdir(tmp + "/to"), app_window(t, "dialog")))
         t.settle(0.4)
         eq((os.listdir(tmp + "/to"), os.listdir(tmp + "/away")), ([], []))

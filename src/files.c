@@ -625,7 +625,7 @@ typedef struct {
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
     Id record;       /* info か undo の、決めたときのもの */
     Id was;          /* 選んだときのもの。確かめないなら 0 */
-    Id into;         /* 貼り付け先のフォルダ。確かめないなら 0 */
+    bool into_here;  /* 表示しているフォルダに貼り付ける */
     Id folder;       /* コピーしたときに入っていたフォルダ。確かめないなら 0 */
     Look seen;       /* 消すと決めたときの中身 */
     bool same;       /* 消し始めたとき、それから変わっていなかった */
@@ -852,40 +852,23 @@ static void leave_place(int fd, const char *dir)
     close(up);
 }
 
-/* 隠したフォルダ fd のあるフォルダが into なら、それを開き、そこに to の名前で入れるときの場所を out に入れる。時間がかかる間に、
-   to のパスから別のフォルダが見えるようになったり、隠したフォルダが動かされたりしても、初めのフォルダに入れるため。開いた番号を
-   返す。into でなければ -1 */
-static int beside(char *out, size_t n, int fd, const char *to, const Id *into)
-{
-    Id now;
-    const int up = openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);
-    if (up < 0) return -1;
-    if (identify_as(up, "", AT_EMPTY_PATH, &now) && same_id(&now, into) &&
-        snprintf(out, n, "/proc/self/fd/%d%s", up, strrchr(to, '/')) < (int)n)
-        return up;
-    close(up);
-    return -1;
-}
-
 /* 写す。途中のものが見えたり、その間にできた同じ名前のフォルダに混ざったりしないように、隠したフォルダに写してから入れる */
-static bool copy_new(const char *from, const char *to, const Id *into)
+static bool copy_new(const char *from, const char *to)
 {
-    char stage[8192], in[8192], end[8192];
+    char stage[8192], in[8192];
     struct stat st;
     const int fd = hide_place(to, 1, stage, in, sizeof stage);
     if (fd < 0) return false;
-    const int up = beside(end, sizeof end, fd, to, into);
-    bool ok = up >= 0 && perform('c', from, in) && !lstat(in, &st);
+    bool ok = perform('c', from, in) && !lstat(in, &st);
     /* 書き込めないフォルダは、別のフォルダへ移せない */
     const bool shut = ok && S_ISDIR(st.st_mode) && (st.st_mode & 0700) != 0700 && !chmod(in, 0700);
     const int made = shut ? open(in, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
-    ok = ok && !rename_new(in, end);
+    ok = ok && !rename_new(in, to);
     if (made >= 0) {
         if (ok) fchmod(made, st.st_mode & 07777);
         close(made);
     }
     if (!ok && exists(in)) perform('r', in, NULL);
-    if (up >= 0) close(up);
     leave_place(fd, stage);
     return ok;
 }
@@ -1086,18 +1069,14 @@ static bool dispose(const char *path, const char *info, const Look *was, const c
    隠したフォルダに写してから入れる。写している間に元のものが変わっていれば、消さずにやめる */
 static bool move(const Move *m)
 {
-    char stage[8192], in[8192], end[8192];
+    char stage[8192], in[8192];
     Look before;
     if (!rename_new(m->from, m->to)) return true;
     if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before) || before.locked) return false;
     const int fd = hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage);
     if (fd < 0) return false;  /* ごみ箱との間では、files ではなく Trash の中 */
-    const char *to = m->into.ino ? end : m->to;
-    const int up = m->into.ino ? beside(end, sizeof end, fd, m->to, &m->into) : -1;
-    const bool ok = (!m->into.ino || up >= 0) && perform('c', m->from, in) &&
-                    unchanged(m->from, &before) && dispose(m->from, m->info, &before, in, to);
+    const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, m->info, &before, in, m->to);
     if (exists(in)) perform('r', in, NULL);
-    if (up >= 0) close(up);
     leave_place(fd, stage);
     return ok;
 }
@@ -1172,6 +1151,22 @@ static bool in_folder(const char *path, const Id *was)
     return identify_as(AT_FDCWD, dir, 0, &now) && same_id(&now, was);
 }
 
+/* 貼り付けるものの行き先を、開いたフォルダの番号でたどる書き方に替える。写している間に、同じ場所から別のフォルダが見えるようになっても、
+   貼り付けたときのフォルダに入れるため。そのフォルダがもうなければ、to を消す */
+static void pin_target(void)
+{
+    Id now;
+    int fd = open(here, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (fd >= 0 && (!identify_as(fd, "", AT_EMPTY_PATH, &now) || !same_id(&now, &place))) close(fd), fd = -1;
+    for (int i = 0; i < ntodo; i++) {
+        if (!todo[i].into_here) continue;
+        char *to = NULL;
+        if (fd >= 0 && asprintf(&to, "/proc/self/fd/%d%s", fd, strrchr(todo[i].to, '/')) < 0) to = NULL;
+        free(todo[i].to);
+        todo[i].to = to;
+    }
+}
+
 static void start(const char *op, const char *name)
 {
     XFlush(dpy);
@@ -1180,11 +1175,12 @@ static void start(const char *op, const char *name)
     if (!job && ntodo) {
         close(ConnectionNumber(dpy));
         int bad = 0;
+        pin_target();
         /* 1 つを消すと、それとハードリンクになっているものの ctime も変わるので、先にすべて確かめる */
         for (int i = 0; *op == 'r' && i < ntodo; i++) todo[i].same = unchanged(todo[i].from, &todo[i].seen);
         for (int i = 0; i < ntodo; i++) {
-            /* 名前を決めた後でできたものには、上書きしない。貼り付ける先のドライブが外れていれば、その下の別のフォルダには入れない */
-            if (todo[i].to && (exists(todo[i].to) || (under(todo[i].to, here) && !still_here()))) {
+            /* 名前を決めた後でできたものには、上書きしない */
+            if (todo[i].to ? exists(todo[i].to) : todo[i].into_here) {
                 if (todo[i].undo) drop_record(todo[i].undo, &todo[i].record);
                 bad = 1;
                 continue;
@@ -1206,7 +1202,7 @@ static void start(const char *op, const char *name)
             }
             const bool ok = *op == 'm' ? move(&todo[i])
                             : *op == 'r' ? dispose(todo[i].from, todo[i].info, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
-                            : copy_new(todo[i].from, todo[i].to, &todo[i].into);
+                            : copy_new(todo[i].from, todo[i].to);
             if (ok && todo[i].info) drop_record(todo[i].info, &todo[i].record);
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) drop_record(todo[i].undo, &todo[i].record);
             bad |= !ok;
@@ -1341,7 +1337,7 @@ static void paste(Time t)
         if (known && (k + 1) * sizeof id <= nids) memcpy(&id, ids + k * sizeof id, sizeof id);
         if (!id.ino) known = false;  /* ファイル窓が書いたものではない */
         if (cut && !id.ino) id = now;  /* 確かめる間に替えられたものは動かさない */
-        if (m) m->into = place;
+        if (m) m->into_here = true;
         if (m && known) m->folder = source;
         if (m && cut) m->was = id;  /* コピーでは、保存し直して別のファイルになっていても、新しいほうを写せばよい */
     }
