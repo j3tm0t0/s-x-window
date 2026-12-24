@@ -5037,6 +5037,10 @@ time.sleep(100)
         os.symlink(shared + "/app.py", tmp + "/module.py")
         os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
         os.symlink(shared + "/app.py", tmp + "/-app.py")
+        for d, mode in (("my share", 0o777), ("own dir", 0o755)):
+            os.mkdir(f"{tmp}/{d}")
+            shutil.copy(tmp + "/run", f"{tmp}/{d}/run")
+            os.chmod(f"{tmp}/{d}", mode)
         shutil.copy(tmp + "/app.py", tmp + "/-own.py")
         os.mkdir(tmp + "/deep")
         os.symlink(shared + "/app.py", tmp + "/deep/__main__.py")
@@ -5065,7 +5069,12 @@ time.sleep(100)
                           ((tmp + "/twice.py", "j"), tmp), ((tmp + "/app.py", "k", "sh", "gone"), shared),
                           ((tmp + "/app.py", "n", "python3", "-m", "pack"), shared),
                           (("-m", "module", "p"), tmp), (("-m", "deep", "q"), tmp), (("-m", "app", "ok7"), tmp),
-                          (("--", "-app.py", "y4"), tmp), (("--", "-own.py", "ok9"), tmp),
+                          (("--", "-app.py", "y4"), tmp),
+                          ((tmp + "/app.py", "y5", f"sh '{tmp}/my share/run'"), tmp),
+                          ((tmp + "/app.py", "y6", f"sh {tmp}/my\\ share/run"), tmp),
+                          ((tmp + "/app.py", "y7", "sh $PWD/run"), tmp),
+                          ((tmp + "/app.py", "y8", f"sh -c \"sh '{tmp}/my share/run'\""), tmp),
+                          ((tmp + "/app.py", "ok91", f"sh -c \"sh '{tmp}/own dir/run'\"; echo $PWD"), tmp), (("--", "-own.py", "ok9"), tmp),
                           ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "u", "python3", "-m", "bytes"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
                           ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
                           ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
@@ -5078,11 +5087,11 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 36, "開かない")
+        wait(lambda: len(client_list(t)) == 41, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91"])
 
 
 @test()
@@ -5154,7 +5163,7 @@ w.map()
 d.sync()
 time.sleep(100)
 """
-    for late in ("0", "2"):
+    for late in ("0", "2", "20"):
         with tempfile.TemporaryDirectory() as tmp:
             os.mkdir(tmp + "/s-x-window")
             with open(tmp + "/app.py", "w") as f:
@@ -5166,6 +5175,13 @@ time.sleep(100)
             wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
             state_home(t, tmp)
             wait(lambda: len(client_list(t)) == 1, "開かない")
+            if late == "20":                            # 待っている間に登録しても、コマンドは 1 つだけ書く
+                t.settle(0.3)
+                with open(tmp + "/s-x-window/settings", "w") as f:
+                    f.write("at-exit 1\n")
+                stop_wm(t)
+                eq([bool(r[3]) for r in saved_screen(tmp)], [True, False])
+                break
             wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
             client_windows(t)[0].kill_client()
             t.d.sync()
