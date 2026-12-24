@@ -25,6 +25,7 @@ static size_t len, cap;
 static size_t cur, mark;       /* カーソルと、選択範囲のもう一方の端 */
 static int want_x = -1;        /* 上下に動くときに保つ位置 */
 static bool dirty, crlf;
+static int doc, copied_doc = -1;  /* 開いた文書の番号と、切り取ったときのもの */
 static bool mixed;             /* LF と CR+LF が混ざっている */
 static const char *code = "UTF-8";
 static struct stat stamp;      /* 開いたときか、保存した後の様子 */
@@ -265,7 +266,7 @@ static void copy(Time t)
 {
     size_t n = sel_len();
     char *s = n ? strndup(buf + sel_from(), n) : NULL;
-    if (s) app_copy(win, s, t);
+    if (s) app_copy(win, s, t), copied_doc = doc;
     free(s);
 }
 
@@ -273,8 +274,8 @@ static char *recode(const char *to, const char *from, const char *s, size_t n, s
 
 static void paste(Time t)
 {
-    /* 自分で切り取ったものは、そのまま戻す */
-    const bool own = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == win;
+    /* 同じ文書で切り取ったものは、そのまま戻す。別の文書では、改行の扱いが違うことがある */
+    const bool own = copied_doc == doc && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == win;
     char *s = app_paste(win, t);
     if (!s) return;
     size_t m;
@@ -422,6 +423,7 @@ static const char *load(const char *name)
         text[m = j] = 0;
         mixed = memchr(text, '\r', m);  /* 改行ではない \r もある */
     }
+    doc++;
     forget_from(0);
     now = saved_at = 0;
     free(buf);
@@ -491,6 +493,34 @@ static bool follow(char *out, size_t n, const char *name)
     return true;
 }
 
+/* 新しい文書を name に作る。途中で異常終了しても書きかけのものが残らないように、書き終えてから名前を付ける。読める人は、
+   umask かフォルダの既定の ACL で決まる。名前のないファイルを作れない場所なら、*able を false にする */
+static bool create(const char *name, const char *data, size_t n, bool *able, struct stat *made)
+{
+    char dir[sizeof path], self[64];
+    const char *slash = strrchr(name, '/');
+    snprintf(dir, sizeof dir, "%.*s", slash == name ? 1 : slash ? (int)(slash - name) : 1, slash ? name : ".");
+    /* フォルダは 1 回だけ開く。書いている間に同じ場所が別のフォルダに替わると、前のフォルダの ACL のまま、新しいほうに入ってしまう */
+    const int at = getenv("SXW_NO_TMPFILE") ? -1 : open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);  /* 環境変数は試験用 */
+    const int fd = at < 0 ? -1 : openat(at, ".", O_TMPFILE | O_WRONLY | O_CLOEXEC, 0666);
+    *able = fd >= 0;
+    if (fd < 0) {
+        if (at >= 0) close(at);
+        return false;
+    }
+    snprintf(self, sizeof self, "/proc/self/fd/%d", fd);
+    bool ok = put(fd, data, n) && !fstat(fd, made);
+    if (ok && linkat(AT_FDCWD, self, at, slash ? slash + 1 : name, AT_SYMLINK_FOLLOW)) {
+        ok = false;
+        *able = errno != EPERM && errno != EOPNOTSUPP && errno != EXDEV && errno != EMLINK;  /* ハードリンクを作れない場所 */
+    }
+    const int e = errno;
+    close(fd);
+    close(at);
+    errno = e;
+    return ok;
+}
+
 /* 書き終えてから名前を替える。できない場所では、直接書く。was は、上書きしてよいかを確かめたときの様子。なかったなら NULL */
 static const char *write_to(const char *name, const struct stat *was)
 {
@@ -525,7 +555,7 @@ static const char *write_to(const char *name, const struct stat *was)
     char *real = realpath(name, NULL);  /* リンクは、指している先を書き換える */
     const char *to = real ? real : name;
     char tmp[4200];
-    struct stat st;
+    struct stat st, mine = {0};  /* mine は、書いたファイル */
     bool had = !stat(to, &st), ok = false;
     if (had && !S_ISREG(st.st_mode)) {  /* 名前つきパイプやデバイスを、ファイルに置き換えない */
         free(real);
@@ -552,6 +582,7 @@ static const char *write_to(const char *name, const struct stat *was)
         if (ok && (fstat(fd, &made_as) || (made_as.st_gid != st.st_gid && fchown(fd, -1, st.st_gid)))) ok = false;
         if (ok && !copy_acl(to, fd)) ok = false, errno = EPERM;  /* 直接書けば、元のまま残る */
         if (ok && fchmod(fd, st.st_mode & 07777)) ok = false;
+        if (ok) mine = made_as;
         int e = errno;
         if (close(fd)) ok = false;
         struct stat last;
@@ -568,12 +599,15 @@ static const char *write_to(const char *name, const struct stat *was)
         direct = !ok && e == EPERM;
     }
     if (direct) {
-        /* 新しい文書は、ふつうに作る。読める人は、umask かフォルダの既定の ACL で決まる。その間にほかのアプリが作ったものには
-           上書きしない。まだない場所を指しているリンクなら、その場所に作る */
+        /* 新しい文書は、その間にほかのアプリが作ったものには上書きしない。まだない場所を指しているリンクなら、その場所に作る */
         char end[sizeof path];
         struct stat last;
-        fd = had ? open(to, O_WRONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
-             : follow(end, sizeof end, to) ? open(end, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666) : -1;
+        const bool where = had || follow(end, sizeof end, to);
+        bool done = false;
+        if (!had && where) ok = create(end, data, n, &done, &mine);
+        fd = done || !where ? -1
+             : had ? open(to, O_WRONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+             : open(end, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
         const bool made_new = fd >= 0 && !had;
         if (had && fd >= 0 && (fstat(fd, &last) || !S_ISREG(last.st_mode) || replaced(&last, was))) {  /* 開くまでの間に替わった */
             close(fd);
@@ -582,7 +616,7 @@ static const char *write_to(const char *name, const struct stat *was)
             free(coded);
             return late;
         }
-        ok = fd >= 0 && put(fd, data, n) && !ftruncate(fd, n);
+        if (!done) ok = fd >= 0 && put(fd, data, n) && !ftruncate(fd, n) && !fstat(fd, &mine);
         int e = errno;
         if (fd >= 0 && close(fd)) ok = false;
         else errno = e;
@@ -593,7 +627,8 @@ static const char *write_to(const char *name, const struct stat *was)
         }
     }
     if (!ok) snprintf(why, sizeof why, "保存できない: %s", strerror(errno));
-    if (ok && !stat(to, &st)) stamp = st;
+    /* 保存している間に、同じ場所が別のファイルになっていれば、次に保存するときに尋ねる */
+    if (ok) stamp = !stat(to, &st) && st.st_dev == mine.st_dev && st.st_ino == mine.st_ino ? st : (struct stat){0};
     free(real);
     free(made);
     free(coded);

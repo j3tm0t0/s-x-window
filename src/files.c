@@ -625,6 +625,7 @@ typedef struct {
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
     Id record;       /* info か undo の、決めたときのもの */
     Id was;          /* 選んだときのもの。確かめないなら 0 */
+    bool into_here;  /* 表示しているフォルダに貼り付ける */
     Id folder;       /* コピーしたときに入っていたフォルダ。確かめないなら 0 */
     Look seen;       /* 消すと決めたときの中身 */
     bool same;       /* 消し始めたとき、それから変わっていなかった */
@@ -844,8 +845,11 @@ static int hide_place(const char *path, int up, char *dir, char *in, size_t n)
 /* hide_place で作ったものを片付ける。中に残っていれば、フォルダは残る */
 static void leave_place(int fd, const char *dir)
 {
+    const int up = openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);  /* 上のフォルダの名前が変わっていても消す */
     close(fd);
-    rmdir(dir);
+    if (up < 0) return;
+    unlinkat(up, strrchr(dir, '/') + 1, AT_REMOVEDIR);
+    close(up);
 }
 
 /* 写す。途中のものが見えたり、その間にできた同じ名前のフォルダに混ざったりしないように、隠したフォルダに写してから入れる */
@@ -1147,6 +1151,22 @@ static bool in_folder(const char *path, const Id *was)
     return identify_as(AT_FDCWD, dir, 0, &now) && same_id(&now, was);
 }
 
+/* 貼り付けるものの行き先を、開いたフォルダの番号でたどる書き方に替える。写している間に、同じ場所から別のフォルダが見えるようになっても、
+   貼り付けたときのフォルダに入れるため。そのフォルダがもうなければ、to を消す */
+static void pin_target(void)
+{
+    Id now;
+    int fd = open(here, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (fd >= 0 && (!identify_as(fd, "", AT_EMPTY_PATH, &now) || !same_id(&now, &place))) close(fd), fd = -1;
+    for (int i = 0; i < ntodo; i++) {
+        if (!todo[i].into_here) continue;
+        char *to = NULL;
+        if (fd >= 0 && asprintf(&to, "/proc/self/fd/%d%s", fd, strrchr(todo[i].to, '/')) < 0) to = NULL;
+        free(todo[i].to);
+        todo[i].to = to;
+    }
+}
+
 static void start(const char *op, const char *name)
 {
     XFlush(dpy);
@@ -1155,11 +1175,12 @@ static void start(const char *op, const char *name)
     if (!job && ntodo) {
         close(ConnectionNumber(dpy));
         int bad = 0;
+        pin_target();
         /* 1 つを消すと、それとハードリンクになっているものの ctime も変わるので、先にすべて確かめる */
         for (int i = 0; *op == 'r' && i < ntodo; i++) todo[i].same = unchanged(todo[i].from, &todo[i].seen);
         for (int i = 0; i < ntodo; i++) {
-            /* 名前を決めた後でできたものには、上書きしない。貼り付ける先のドライブが外れていれば、その下の別のフォルダには入れない */
-            if (todo[i].to && (exists(todo[i].to) || (under(todo[i].to, here) && !still_here()))) {
+            /* 名前を決めた後でできたものには、上書きしない */
+            if (todo[i].to ? exists(todo[i].to) : todo[i].into_here) {
                 if (todo[i].undo) drop_record(todo[i].undo, &todo[i].record);
                 bad = 1;
                 continue;
@@ -1316,6 +1337,7 @@ static void paste(Time t)
         if (known && (k + 1) * sizeof id <= nids) memcpy(&id, ids + k * sizeof id, sizeof id);
         if (!id.ino) known = false;  /* ファイル窓が書いたものではない */
         if (cut && !id.ino) id = now;  /* 確かめる間に替えられたものは動かさない */
+        if (m) m->into_here = true;
         if (m && known) m->folder = source;
         if (m && cut) m->was = id;  /* コピーでは、保存し直して別のファイルになっていても、新しいほうを写せばよい */
     }
