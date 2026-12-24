@@ -6241,6 +6241,15 @@ def edit_files(t):
         t.settle(0.3)
         with open(home + "/mixed", "rb") as f:
             eq(f.read(), b"xa\r\nb\nc\n")
+        os.chmod(home + "/mixed", 0o644)
+        for k in "axv":                                             # 切り取って戻しても、改行は変わらない
+            t.key("Control_L", k)
+            t.settle(0.2)
+        t.key("Control_L", "s")
+        t.settle(0.2)
+        dialog_button(t, 1)                                         # 許可を変えたので、書き換えられたかもしれないと尋ねる
+        with open(home + "/mixed", "rb") as f:
+            eq(f.read(), b"xa\r\nb\nc\n")
         if not os.getuid():                                         # setgid の付いたフォルダでも、グループを変えない
             os.mkdir(home + "/team")
             os.chown(home + "/team", 0, 100)
@@ -6330,6 +6339,14 @@ def edit_files(t):
         dialog_button(t, 0)                                         # 取消
         with open(home + "/kana", "rb") as f:
             eq(f.read(), b"abc")
+        t.key("Control_L", "s")
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        with open(home + "/kana", "w") as f:                        # 尋ねている間に、また書き換わる
+            f.write("later")
+        dialog_button(t, 1)
+        answer()
+        with open(home + "/kana", "rb") as f:
+            eq(f.read(), b"later")
         app_window(t, "edit").kill_client()
         t.settle(0.3)
         t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/kanji")
@@ -6508,6 +6525,17 @@ def console_history(t):
         t.settle(0.5)
         c.place()
         eq(c.text(10, 40), [str(i) for i in range(2492, 2500)] + ["new"])
+        c.win.configure(width=8 + 80 * 6 + 18, height=8 + 10 * 14)
+        t.settle(0.5)
+        c.place()
+        c.show("a" * 60 + "\r\n" + "\r\n" * 10)                    # 履歴にある長い行は、幅を縮めると右側が見えない
+        c.win.configure(width=8 + 40 * 6 + 18, height=8 + 10 * 14)
+        t.settle(0.5)
+        c.place()
+        t.key("Shift_L", "Prior")
+        t.settle(0.2)
+        assert "a" * 40 in c.text(10, 40), c.text(10, 40)
+        t.key("x")
         c.show("\033[2J\033[H\033[999;999H\033[6n")
         eq(c.typed()[-8:], b"\033[10;40R")
         t.key("Alt_L", "F4")

@@ -25,6 +25,7 @@ static size_t len, cap;
 static size_t cur, mark;       /* カーソルと、選択範囲のもう一方の端 */
 static int want_x = -1;        /* 上下に動くときに保つ位置 */
 static bool dirty, crlf;
+static bool mixed;             /* LF と CR+LF が混ざっている */
 static const char *code = "UTF-8";
 static struct stat stamp;      /* 開いたときか、保存した後の様子 */
 static bool on_disk;
@@ -272,8 +273,9 @@ static void paste(Time t)
 {
     char *s = app_paste(win, t);
     if (!s) return;
-    size_t n = 0;  /* 改行を \n に揃える */
-    for (char *p = s; *p; p++) {
+    size_t n = 0;  /* 改行を \n に揃える。混ざっている文書では、切り取ったものをそのまま戻せるように変えない */
+    if (mixed) n = strlen(s);
+    else for (char *p = s; *p; p++) {
         if (*p == '\r' && p[1] == '\n') continue;
         s[n++] = *p == '\r' ? '\n' : *p;
     }
@@ -400,6 +402,7 @@ static const char *load(const char *name)
     for (size_t i = 0; i < m; i++)
         if (text[i] == '\n') lf++, both += i && text[i - 1] == '\r';
     crlf = lf && both == lf;
+    mixed = !crlf && memchr(text, '\r', m);
     if (crlf) {
         size_t j = 0;
         for (size_t i = 0; i < m; i++)
@@ -450,9 +453,17 @@ static bool copy_acl(const char *from, int fd)
     return !fremovexattr(fd, name) || errno == ENODATA || errno == EOPNOTSUPP;
 }
 
-/* 書き終えてから名前を替える。できない場所では、直接書く */
-static const char *write_to(const char *name)
+/* was のときから、ほかのアプリが書き換えたか。更新日時を元に合わせて置き換えたものは、番号と ctime で分かる */
+static bool replaced(const struct stat *st, const struct stat *was)
 {
+    return st->st_dev != was->st_dev || st->st_ino != was->st_ino || st->st_size != was->st_size ||
+           memcmp(&st->st_mtim, &was->st_mtim, sizeof st->st_mtim) || memcmp(&st->st_ctim, &was->st_ctim, sizeof st->st_ctim);
+}
+
+/* 書き終えてから名前を替える。できない場所では、直接書く。was は、上書きしてよいかを確かめたときの様子。なかったなら NULL */
+static const char *write_to(const char *name, const struct stat *was)
+{
+    static const char late[] = "確かめている間に、ほかのアプリがこのファイルを書き換えた。もう一度保存すると、上書きするかを尋ねる";
     static char why[256];
     size_t n = len, extra = 0;
     char *data = buf, *made = NULL, *coded = NULL;
@@ -491,6 +502,12 @@ static const char *write_to(const char *name)
         free(coded);
         return "ふつうのファイルではないので、保存できない";
     }
+    if (had != !!was || (had && replaced(&st, was))) {
+        free(real);
+        free(made);
+        free(coded);
+        return late;
+    }
     snprintf(tmp, sizeof tmp, "%s.XXXXXX", to);
     int fd = had && st.st_nlink == 1 && st.st_uid == getuid() ? mkostemp(tmp, O_CLOEXEC) : -1;
     if (fd >= 0) {
@@ -501,6 +518,14 @@ static const char *write_to(const char *name)
         if (ok && fchmod(fd, st.st_mode & 07777)) ok = false;
         int e = errno;
         if (close(fd)) ok = false;
+        struct stat last;
+        if (ok && (stat(to, &last) || replaced(&last, was))) {  /* 書いている間に替わった */
+            unlink(tmp);
+            free(real);
+            free(made);
+            free(coded);
+            return late;
+        }
         if (ok && rename(tmp, to)) ok = false, e = errno;
         if (!ok) unlink(tmp);
         errno = e;
@@ -545,18 +570,13 @@ static bool absolute(char *out, size_t n, const char *s)
     return r >= 0 && (size_t)r < n;
 }
 
-/* 開いた後で、ほかのアプリが書き換えたか。更新日時を元に合わせて置き換えたものは、番号と ctime で分かる */
-static bool replaced(const struct stat *st)
-{
-    return st->st_dev != stamp.st_dev || st->st_ino != stamp.st_ino || st->st_size != stamp.st_size ||
-           memcmp(&st->st_mtim, &stamp.st_mtim, sizeof st->st_mtim) || memcmp(&st->st_ctim, &stamp.st_ctim, sizeof st->st_ctim);
-}
-
 /* 保存できたら true */
 static bool save(bool as)
 {
     static const char *const ok[] = {"確認", "取消", NULL}, *const over[] = {"上書き", "取消", NULL};
     char to[sizeof path];
+    struct stat st;  /* 尋ねる前の様子。尋ねている間に書き換えられたら、保存しない */
+    bool there;
     if (as || !*path) {
         Field f;
         const char *home = getenv("HOME");
@@ -566,15 +586,16 @@ static bool save(bool as)
         field_set(&f, first);
         if (app_ask(win, "別名保存", "保存する場所と名前", &f, ok, redraw) || !*f.s) return false;
         if (!absolute(to, sizeof to, f.s)) return false;
-        struct stat st;
-        if (strcmp(to, path) && !stat(to, &st) &&
+        there = !stat(to, &st);
+        if (strcmp(to, path) && there &&
             app_ask(win, "別名保存", "同じ名前のファイルがある。上書きするか。", NULL, over, redraw))
             return false;
-    } else strcpy(to, path);
-    struct stat st;
-    const bool there = !stat(to, &st);
+    } else {
+        strcpy(to, path);
+        there = !stat(to, &st);
+    }
     if (there && !strcmp(to, path) &&
-        (!on_disk || replaced(&st)) &&
+        (!on_disk || replaced(&st, &stamp)) &&
         app_ask(win, "保存", "開いた後で、ほかのアプリがこのファイルを書き換えている。上書きするか。", NULL, over, redraw))
         return false;
     if (there && access(to, W_OK) && errno == EACCES &&  /* フォルダに書ければ、置き換えられてしまう */
@@ -582,7 +603,7 @@ static bool save(bool as)
         return false;
     const char *was = code;
     if (as && strcmp(to, path)) code = "UTF-8";
-    const char *why = write_to(to);
+    const char *why = write_to(to, there ? &st : NULL);
     if (why) {
         code = was;
         app_tell(win, "文書編集", why, redraw);

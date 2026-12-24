@@ -836,8 +836,10 @@ static void copy(Time t)
     for (long i = a; i <= b; i++) {
         const Line *l = line_at(i);
         if (!l) continue;
-        int end = l->n;
-        if (!l->wrapped) while (end && l->c[end - 1].ch == ' ' && !(l->c[end - 1].attr & TAIL)) end--;
+        /* 幅を縮めた後の、画面に出ていない右側は写さない */
+        const bool cut = l->n > cols, wrapped = l->wrapped && !cut;
+        int end = cut ? cols : l->n;
+        if (!wrapped) while (end && l->c[end - 1].ch == ' ' && !(l->c[end - 1].attr & TAIL)) end--;
         else {  /* 全角が入らずに空いた右端は、文字ではない */
             const Line *next = line_at(i + 1);
             if (next && next->c[0].attr & WIDE && l->c[end - 1].ch == ' ' && !(l->c[end - 1].attr & TAIL)) end--;
@@ -846,7 +848,7 @@ static void copy(Time t)
             char u[4];
             if (in_selection(i, c) && !(l->c[c].attr & TAIL)) fwrite(u, 1, utf8(l->c[c].ch, u), f);
         }
-        if (i < b && !l->wrapped) fputc('\n', f);
+        if (i < b && !wrapped) fputc('\n', f);
     }
     fclose(f);
     if (n) app_copy(win, s, t);
