@@ -8,9 +8,10 @@
 #include <string.h>
 #include <sys/stat.h>
 
-/* RESOURCE_MANAGER に書き足す行の目印。異常終了で残っていても、次に起動したときに見つけて取り除く */
-#define MARK "! s-x-window\n"
-#define MARK_NL "! s-x-window (newline)\n"  /* 元の内容が改行で終わっていなかったので、補った */
+/* RESOURCE_MANAGER に書き足す行の目印。異常終了で残っていても、次に起動したときに見つけて取り除く。利用者が自分で書いた
+   コメントと同じにならないようにする */
+#define MARK "! The next line was added by s-x-window and will be removed when it exits\n"
+#define MARK_NL "! The next line was added by s-x-window, after a newline, and will be removed when it exits\n"  /* 元の内容が改行で終わっていなかったので、補った */
 
 static Window owner;
 
@@ -168,7 +169,7 @@ static void offer(bool file)
     /* RESOURCE_MANAGER を新しく作ると、アプリが ~/.Xdefaults を読まなくなるので、あれば何も書かない */
     set_wrote(0);
     if (tell > 1 && whole && (s && *s ? dpi_in(s) <= 0 : !file)) {
-        size_t l = (s ? strlen(s) : 0) + 96;
+        size_t l = (s ? strlen(s) : 0) + sizeof MARK_NL + 32;
         char *t = malloc(l);
         if (t) {
             const char *nl = s && *s && s[strlen(s) - 1] != '\n' ? "\n" : "";

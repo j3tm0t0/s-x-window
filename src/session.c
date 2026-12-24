@@ -1393,6 +1393,33 @@ static bool take(Window w, Place *p)
     return found >= 0;
 }
 
+/* アプリの更新で WM_CLASS が変わっていて、take で照らし合わせられなかったもの。登録と同じコマンドのプロセスがまだ動いて
+   いれば、もう開いていることにして、2 つ目を開かない */
+static void already_open(Window w)
+{
+    XClassHint ch = {0};
+    char *cmd = NULL;
+    size_t len = 0;
+    int npids = 0, group;
+    long pids[1], pid = pid_of(w);
+    if (!pid || owns(pid) || spawned(getsid(pid)) || (has_env(pid, SESSION_FROM "=1") && !has_terminal(pid))) return;
+    if (was_placed(w) || !XGetClassHint(dpy, w, &ch)) return;
+    FILE *f = open_memstream(&cmd, &len);
+    const bool known = f && ch.res_name && ch.res_class && write_command(f, w, &ch, pids, &npids, &group);
+    if (f) fclose(f);
+    for (int i = 0; known && cmd && i < nwaiting; i++) {
+        const int g = waiting[i].group;
+        if (waiting[i].owner || strcmp(waiting[i].opener, cmd)) continue;
+        /* 1 つのプロセスのウィンドウは、もう全部開いている */
+        for (int j = nwaiting - 1; j >= 0; j--)
+            if (j == i || (g && waiting[j].group == g)) forget(j);
+        break;
+    }
+    free(cmd);
+    if (ch.res_name) XFree(ch.res_name);
+    if (ch.res_class) XFree(ch.res_class);
+}
+
 void session_restore(void)
 {
     char p[4096], *line = NULL;
@@ -1442,6 +1469,8 @@ void session_restore(void)
     Place unused;
     for (Client *c = clients; c; c = c->next)
         if (!c->unmanaged_type && !c->dialog && !c->transient_for) take(c->win, &unused);
+    for (Client *c = clients; c; c = c->next)
+        if (!c->unmanaged_type && !c->dialog && !c->transient_for) already_open(c->win);
     for (int i = 0; i < nwaiting; i++) {
         if (!*waiting[i].cmd || waiting[i].owner) continue;
         if (!may_run(waiting[i].cmd)) {

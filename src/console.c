@@ -77,6 +77,13 @@ static Line new_line(int n)
     return l;
 }
 
+/* 幅を縮めて、画面の右に隠れているものを消す */
+static void drop_hidden(Line *l)
+{
+    if (l->n <= cols) return;
+    for (int i = l->c[cols].attr & TAIL ? cols - 1 : cols; i < l->n; i++) l->c[i] = (Cell){' ', DEFAULT, DEFAULT, 0};
+}
+
 static Line *line_at(long n)
 {
     if (n >= base) return n - base < rows ? &grid[n - base] : NULL;
@@ -93,8 +100,9 @@ static void erase(int y, int from, int to)  /* to は含まない */
     /* 全角の片方だけが残らないようにする */
     if (l->c[from].attr & TAIL && from) blank(&l->c[from - 1], 1);
     if (to < cols && l->c[to].attr & TAIL) blank(&l->c[to], 1);
+    if (to == cols) to = l->n;  /* 幅を縮めて、画面の右に隠れているものも消す */
     blank(l->c + from, to - from);
-    if (to == cols) l->wrapped = false;
+    if (to == l->n) l->wrapped = false;
 }
 
 static void remember(Line l)
@@ -117,7 +125,7 @@ static void scroll_up(int from, int n)
             remember(l);
             l = new_line(cols);
         } else {
-            blank(l.c, cols);
+            blank(l.c, l.n);
             l.wrapped = false;
         }
         grid[bottom] = l;
@@ -130,7 +138,7 @@ static void scroll_down(int from, int n)
     for (; n > 0; n--) {
         Line l = grid[bottom];
         memmove(&grid[from + 1], &grid[from], (bottom - from) * sizeof *grid);
-        blank(l.c, cols);
+        blank(l.c, l.n);
         l.wrapped = false;
         grid[from] = l;
     }
@@ -142,13 +150,13 @@ static void line_feed(void)
     else if (cy < rows - 1) cy++;
 }
 
+/* 幅を n まで広げる。縮めるときは、また広げたときに見えるように、右側を残しておく。l->n は cols より大きいことがある */
 static void fit_line(Line *l, int n)
 {
-    if (l->n == n) return;
+    if (l->n >= n) return;
     Line new = new_line(n);
     for (int i = 0; i < n; i++) new.c[i] = i < l->n ? l->c[i] : (Cell){' ', DEFAULT, DEFAULT, 0};
-    if (n < l->n && l->c[n].attr & TAIL) new.c[n - 1] = (Cell){' ', DEFAULT, DEFAULT, 0};
-    new.wrapped = l->wrapped && n >= l->n;
+    new.wrapped = l->wrapped;
     new.gap = l->gap;
     new.end = l->end;
     free(l->c);
@@ -255,6 +263,7 @@ static void put(uint32_t c)
     if (w > 2) w = 2;
     if (pending || (w == 2 && cx == cols - 1)) {
         if (autowrap) {
+            drop_hidden(&grid[cy]);
             grid[cy].wrapped = true;
             grid[cy].gap = !pending;
             grid[cy].end = cols;
@@ -270,7 +279,7 @@ static void put(uint32_t c)
     }
     bool wrapped = l->wrapped;
     erase(cy, cx, cx + w);
-    l->wrapped = wrapped && cx + w < l->end;
+    l->wrapped = wrapped && cx + w < l->end && cx + w < cols;
     l->c[cx] = pen;
     l->c[cx].ch = c;
     if (w == 2) {
@@ -466,6 +475,7 @@ static void csi(char c)
     switch (c) {
     case '@': case 'P': {
         Line *l = &grid[cy];
+        drop_hidden(l);
         if (n > cols - cx) n = cols - cx;
         int rest = cols - cx - n;
         if (l->c[cx].attr & TAIL) erase(cy, cx, cx + 1);
@@ -670,7 +680,7 @@ static void feed(unsigned char c)
         if (middle == ')') graphic[1] = c == '0';
         if (middle == '#' && c == '8')
             for (int y = 0; y < rows; y++)
-                for (int x = 0; x < cols; x++) grid[y].c[x] = (Cell){'E', DEFAULT, DEFAULT, 0};
+                for (int x = 0; x < grid[y].n; x++) grid[y].c[x] = (Cell){'E', DEFAULT, DEFAULT, 0};
         return;
     case CSI:
         if (c >= '0' && c <= '9') {
@@ -824,7 +834,7 @@ static void redraw(void)
                 int x = MARGIN + c * FW;
                 if (!pass) fill(&v, x, y, x + FW - 1, y + FH - 1, bg);
                 else {
-                    if (!(p->attr & TAIL)) letter(&v, x, y, p, fg);
+                    if (!(p->attr & TAIL) && !(p->attr & WIDE && c == cols - 1)) letter(&v, x, y, p, fg);
                     if (p->attr & UNDER) fill(&v, x, y + FH - 1, x + FW - 1, y + FH - 1, fg);
                     if (here && !focused) fill(&v, x, y + FH - 2, x + FW - 1, y + FH - 1, fg);
                 }
@@ -848,8 +858,9 @@ static void copy(Time t)
         const Line *l = line_at(i);
         if (!l) continue;
         /* 幅を縮めた後の、画面に出ていない右側は写さない */
-        const bool cut = l->n > cols, wrapped = l->wrapped && !cut;
-        int end = cut ? cols : wrapped ? l->end : l->n;  /* 幅を広げても、折り返した桁まで */
+        const bool wrapped = l->wrapped && l->end <= cols;
+        int end = wrapped ? l->end : l->n < cols ? l->n : cols;  /* 幅を広げても、折り返した桁まで */
+        if (end == cols && l->c[end - 1].attr & WIDE) end--;  /* 右半分が隠れていて、画面に出ていない */
         if (!wrapped) while (end && l->c[end - 1].ch == ' ' && !(l->c[end - 1].attr & TAIL)) end--;
         else {  /* 全角が入らずに空いた右端は、文字ではない */
             const Line *next = line_at(i + 1);

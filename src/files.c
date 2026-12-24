@@ -625,6 +625,7 @@ typedef struct {
     char *undo;      /* 移せなかったら消す、ごみ箱の記録 */
     Id record;       /* info か undo の、決めたときのもの */
     Id was;          /* 選んだときのもの。確かめないなら 0 */
+    Id into;         /* 貼り付け先のフォルダ。確かめないなら 0 */
     Id folder;       /* コピーしたときに入っていたフォルダ。確かめないなら 0 */
     Look seen;       /* 消すと決めたときの中身 */
     bool same;       /* 消し始めたとき、それから変わっていなかった */
@@ -844,22 +845,34 @@ static int hide_place(const char *path, int up, char *dir, char *in, size_t n)
 /* hide_place で作ったものを片付ける。中に残っていれば、フォルダは残る */
 static void leave_place(int fd, const char *dir)
 {
+    const int up = openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);  /* 上のフォルダの名前が変わっていても消す */
     close(fd);
-    rmdir(dir);
+    if (up < 0) return;
+    unlinkat(up, strrchr(dir, '/') + 1, AT_REMOVEDIR);
+    close(up);
+}
+
+/* 隠したフォルダ fd のあるフォルダが into で、そこに to の名前で入れるときの場所を out に入れる。時間がかかる間に、to のパスから
+   別のフォルダが見えるようになっていても、初めのフォルダに入れるため。into でなければ false */
+static bool beside(char *out, size_t n, int fd, const char *to, const Id *into)
+{
+    Id now;
+    if (!identify_as(fd, "..", 0, &now) || !same_id(&now, into)) return false;
+    return snprintf(out, n, "/proc/self/fd/%d/..%s", fd, strrchr(to, '/')) < (int)n;
 }
 
 /* 写す。途中のものが見えたり、その間にできた同じ名前のフォルダに混ざったりしないように、隠したフォルダに写してから入れる */
-static bool copy_new(const char *from, const char *to)
+static bool copy_new(const char *from, const char *to, const Id *into)
 {
-    char stage[8192], in[8192];
+    char stage[8192], in[8192], end[8192];
     struct stat st;
     const int fd = hide_place(to, 1, stage, in, sizeof stage);
     if (fd < 0) return false;
-    bool ok = perform('c', from, in) && !lstat(in, &st);
+    bool ok = beside(end, sizeof end, fd, to, into) && perform('c', from, in) && !lstat(in, &st);
     /* 書き込めないフォルダは、別のフォルダへ移せない */
     const bool shut = ok && S_ISDIR(st.st_mode) && (st.st_mode & 0700) != 0700 && !chmod(in, 0700);
     const int made = shut ? open(in, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
-    ok = ok && !rename_new(in, to);
+    ok = ok && !rename_new(in, end);
     if (made >= 0) {
         if (ok) fchmod(made, st.st_mode & 07777);
         close(made);
@@ -1065,13 +1078,15 @@ static bool dispose(const char *path, const char *info, const Look *was, const c
    隠したフォルダに写してから入れる。写している間に元のものが変わっていれば、消さずにやめる */
 static bool move(const Move *m)
 {
-    char stage[8192], in[8192];
+    char stage[8192], in[8192], end[8192];
     Look before;
     if (!rename_new(m->from, m->to)) return true;
     if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before) || before.locked) return false;
     const int fd = hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage);
     if (fd < 0) return false;  /* ごみ箱との間では、files ではなく Trash の中 */
-    const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, m->info, &before, in, m->to);
+    const char *to = m->into.ino ? end : m->to;
+    const bool ok = (!m->into.ino || beside(end, sizeof end, fd, m->to, &m->into)) && perform('c', m->from, in) &&
+                    unchanged(m->from, &before) && dispose(m->from, m->info, &before, in, to);
     if (exists(in)) perform('r', in, NULL);
     leave_place(fd, stage);
     return ok;
@@ -1181,7 +1196,7 @@ static void start(const char *op, const char *name)
             }
             const bool ok = *op == 'm' ? move(&todo[i])
                             : *op == 'r' ? dispose(todo[i].from, todo[i].info, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
-                            : copy_new(todo[i].from, todo[i].to);
+                            : copy_new(todo[i].from, todo[i].to, &todo[i].into);
             if (ok && todo[i].info) drop_record(todo[i].info, &todo[i].record);
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) drop_record(todo[i].undo, &todo[i].record);
             bad |= !ok;
@@ -1316,6 +1331,7 @@ static void paste(Time t)
         if (known && (k + 1) * sizeof id <= nids) memcpy(&id, ids + k * sizeof id, sizeof id);
         if (!id.ino) known = false;  /* ファイル窓が書いたものではない */
         if (cut && !id.ino) id = now;  /* 確かめる間に替えられたものは動かさない */
+        if (m) m->into = place;
         if (m && known) m->folder = source;
         if (m && cut) m->was = id;  /* コピーでは、保存し直して別のファイルになっていても、新しいほうを写せばよい */
     }

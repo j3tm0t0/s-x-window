@@ -3325,7 +3325,7 @@ def dpi_after_merge(t):
     assert b"Xft.dpi:\t192\n" in now, now
     t.root.change_property(rm, Xatom.STRING, 8, now.replace(b"192", b"288"))    # 利用者が値を変えたら残す
     t.settle()
-    now = b"XTerm*foo:\t1\nXft.dpi:\t288\nMyApp.label:\tHello! s-x-window\nMyApp.color:\tblue\n"    # 目印と紛らわしい行
+    now = b"XTerm*foo:\t1\n! s-x-window\nXft.dpi:\t288\nMyApp.label:\tHello! s-x-window\nMyApp.color:\tblue\n"    # 目印と紛らわしい行
     for _ in range(2):                                  # 次に起動した後も残す
         stop_wm(t)
         eq(bytes(t.root.get_full_property(rm, Xatom.STRING).value), b"XTerm*foo:\t1\nXft.dpi:\t288\n")
@@ -5603,6 +5603,57 @@ def session_renamed_class(t):
 
 
 @test()
+def session_renamed_crash(t):
+    """WM_CLASS が変わったアプリが開いたまま s-x-window だけが異常終了しても、2 つ目を開かない"""
+    def names():
+        return sorted(w.get_wm_class()[0] for w in client_windows(t))
+    for each in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_home(t, tmp)
+            stop_wm(t)
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                for name in ("old", "older"):           # 2 つ目は開いていないので、開く
+                    f.write(f"100 100 100 100 0 {0 if each else 7 + len(name)}\t{name}\tXClock\t"
+                            f"{screen_command(tmp, 'xclock', '-name', 'new' if name == 'old' else name, each=each)}\n")
+            p = subprocess.Popen(["sh", "-c", screen_command(tmp, "xclock", "-name", "new", each=each)], env=t.env(),
+                                 start_new_session=True, stderr=subprocess.DEVNULL)
+            t.procs.append(p)
+            time.sleep(0.5)
+            t.start_wm()
+            wait(lambda: "older" in names(), "開かない")
+            time.sleep(0.7)
+            t.settle()
+            eq((each, names()), (each, ["new", "older"]))
+            for w in client_windows(t):
+                w.kill_client()
+            t.settle(0.4)
+
+
+@test()
+def session_always_fullscreen(t):
+    """常に記憶するときは、全画面表示の間に最大化の状態だけが変わっても登録する"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("always 1\n")
+        state_home(t, tmp)
+        t.run("xclock", "-name", "full")
+        wait(lambda: client_list(t), "開かない")
+        win = client_windows(t)[0]
+        a = t.d.intern_atom
+
+        def state(add, *names):
+            message(t, win, "_NET_WM_STATE", add, *(a("_NET_WM_STATE_" + n) for n in names))
+            t.settle(3)
+            return [row[0].split()[4] for row in saved_screen(tmp)]
+        eq(state(1, "FULLSCREEN"), ["0"])
+        eq(state(1, "MAXIMIZED_VERT", "MAXIMIZED_HORZ"), ["1"])
+        eq(state(0, "MAXIMIZED_VERT", "MAXIMIZED_HORZ"), ["0"])
+        stop_wm(t)
+
+
+@test()
 def session_handed_over(t):
     """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す。終わるのが後でもよい"""
     code = """import os, sys, time
@@ -5808,6 +5859,104 @@ def edit_odd_line_ends(t):
                 eq(f.read(), data)
             app_window(t, "edit").kill_client()
             wait(lambda: not app_window(t, "edit"), "閉じない")
+
+
+@test()
+def edit_paste_elsewhere(t):
+    """文書編集: 改行が混ざった文書で切り取り、CR+LF の文書に貼り付けても、CR が重ならない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        for name, data in (("a", b"A\r\nB\nC\r\n"), ("b", b"1\r\n")):
+            with open(f"{tmp}/home/{name}", "wb") as f:
+                f.write(data)
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", tmp + "/home/a")
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")
+        t.key("Control_L", "o")
+        wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
+        t.settle(0.3)
+        t.key("b")
+        t.key("Return")
+        wait(lambda: not app_window(t, "dialog"), "ダイアログが閉じない")
+        t.settle(0.3)
+        t.key("Control_L", "v")
+        t.key("Control_L", "s")
+        t.settle(0.4)
+        with open(tmp + "/home/b", "rb") as f:
+            eq(f.read(), b"A\r\nB\r\nC\r\n1\r\n")
+
+
+@test()
+def edit_crash_while_saving(t):
+    """文書編集: 新しい文書を書いている途中で異常終了しても、書きかけのファイルを残さない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        name = tmp + "/home/new"
+        text = ("0123456789" * 6 + "\n") * 100
+        for limit, extra in (("ulimit -f 4; ", {}), ("", {}), ("", {"SXW_NO_TMPFILE": "1"})):    # 上限を超えて書くと、シグナルで終わる
+            p = subprocess.Popen(["sh", "-c", limit + 'exec "$0" "$@"', t.wm_path, "-scale", "1", "-app", "edit", name],
+                                 env=dict(t.env(), **extra), stderr=subprocess.DEVNULL)
+            t.procs.append(p)
+            wait(lambda: app_window(t, "edit"), "開かない")
+            t.settle(0.4)
+            own_clipboard(t, text.encode())
+            t.key("Control_L", "v")
+            t.settle(0.3)
+            t.key("Control_L", "s")
+            if limit:
+                eq(p.wait(10), -signal.SIGXFSZ)
+                eq([n for n in os.listdir(tmp + "/home") if n == "new" or n.startswith(".sxw")], [])
+                continue
+            wait(lambda: os.path.exists(name) and os.path.getsize(name) == len(text), "保存しない")
+            mask = os.umask(0)
+            os.umask(mask)
+            eq(os.stat(name).st_mode & 0o777, 0o666 & ~mask)
+            os.unlink(name)
+            app_window(t, "edit").kill_client()
+            wait(lambda: not app_window(t, "edit"), "閉じない")
+
+
+@test()
+def edit_copy_large(t):
+    """文書編集: 開ける大きさの上限の文書を全部コピーしても、ほかのアプリに貼り付けられる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        text = ("0123456789" * 10 + "\n") * ((4 << 20) // 101)
+        with open(tmp + "/home/big", "w") as f:
+            f.write(text)
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", tmp + "/home/big")
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(1)
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")
+        t.settle(0.5)
+        assert clipboard(t) == text, "違う"
+
+
+@test()
+def files_paste_replaced(t):
+    """ファイル窓: 写している間に貼り付け先のフォルダが別のものに替わったら、新しいほうには入れない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        os.makedirs(tmp + "/from")
+        os.mkdir(tmp + "/to")
+        with open(tmp + "/from/a", "w") as f:
+            f.write("a")
+        with open(tmp + "/cp", "w") as f:               # 写し終えたところで、フォルダを替える
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nmv '{tmp}/to' '{tmp}/old' && mkdir '{tmp}/to'\n")
+        os.chmod(tmp + "/cp", 0o755)
+        t.run(t.wm_path, "-scale", "1", "-app", "files", tmp + "/to")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncopy\nfile://{tmp}/from/a\n".encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 1)
+        wait(lambda: os.path.exists(tmp + "/old") and os.listdir(tmp + "/old") == ["a"],
+             lambda: ("初めのフォルダに入らない", os.listdir(tmp), os.listdir(tmp + "/to"), app_window(t, "dialog")))
+        t.settle(0.4)
+        eq(os.listdir(tmp + "/to"), [])
 
 
 @test()
@@ -7327,6 +7476,21 @@ def console_history(t):
         t.settle(0.2)
         assert "a" * 40 in c.text(10, 40), c.text(10, 40)
         t.key("x")
+
+        def widen(n):
+            c.win.configure(width=8 + n * 6 + 18, height=8 + 10 * 14)
+            t.settle(0.5)
+            c.place()
+        long = "".join(chr(97 + i % 26) for i in range(70))
+        widen(80)                                                   # 縮めてから広げると、右側がまた見える
+        c.show("\033[2J\033[H" + long + "\r\n" + "日" * 30 + "\r\n" + long + "\r\n" + long + "\r\n" + long + "\r\n" + "z" * 90 + "\r\n")
+        widen(41)
+        eq(c.text(10, 41)[:2], [long[:41], "日" * 20])
+        c.show("\033[3;5H\033[K\033[4;1H" + "0" * 45 + "\033[7;1H" + "9" * 45)      # 消した行と上書きした行には、前の右側が残らない
+        eq(c.text(10, 41)[2:4], ["abcd", "0" * 45 + long[4:41]])
+        widen(80)
+        eq(c.text(10, 80)[:5], [long, "日" * 30, "abcd", "0" * 45 + long[4:], "z" * 80 + "9" * 45])
+        widen(40)
         c.show("\033[2J\033[H\033[999;999H\033[6n")
         eq(c.typed()[-8:], b"\033[10;40R")
         t.key("Alt_L", "F4")

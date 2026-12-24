@@ -1510,6 +1510,7 @@ void client_set_maximized(Client *c, bool on)
     if (c->fullscreen) {  /* 全画面表示をやめたときに当てはめる */
         if (on) c->saved = c->normal, c->normal_filled = true;
         else c->normal = c->saved;
+        session_changed();  /* 大きさは変わらないが、登録する内容は変わる */
     } else if (on) {
         c->saved = (Rect){c->x, c->y, c->w, c->h};
         fill_screen(c, home);
