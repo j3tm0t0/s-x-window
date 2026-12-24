@@ -845,10 +845,14 @@ static int hide_place(const char *path, int up, char *dir, char *in, size_t n)
 /* hide_place で作ったものを片付ける。中に残っていれば、フォルダは残る */
 static void leave_place(int fd, const char *dir)
 {
+    Id made, now;
+    const char *name = strrchr(dir, '/') + 1;
     const int up = openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);  /* 上のフォルダの名前が変わっていても消す */
+    const bool known = identify_as(fd, "", AT_EMPTY_PATH, &made);
     close(fd);
     if (up < 0) return;
-    unlinkat(up, strrchr(dir, '/') + 1, AT_REMOVEDIR);
+    /* 動かされて名前も変わっていれば、その名前は別のもの */
+    if (known && identify(up, name, &now) && same_id(&now, &made)) unlinkat(up, name, AT_REMOVEDIR);
     close(up);
 }
 

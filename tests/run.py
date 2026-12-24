@@ -5686,6 +5686,51 @@ time.sleep(100)
 
 
 @test()
+def session_renamed_server(t):
+    """WM_CLASS が変わったウィンドウを持つプロセスが、残りも開いたら、登録し直すときに二重に書かない"""
+    code = """
+import os, time
+from Xlib import X, display
+if os.path.exists("running"):                           # もう動いているプロセスに頼んで終わる
+    open("ask", "w").close()
+    raise SystemExit
+open("running", "w").close()
+d = display.Display()
+def show():
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class("new", "Each")
+    w.map()
+    d.sync()
+show()
+while not os.path.exists("ask"):
+    time.sleep(0.1)
+show()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/server.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        cmd = screen_command(tmp, sys.executable, "server.py", each=True)
+        t.procs.append(subprocess.Popen(["sh", "-c", cmd], env=t.env(), start_new_session=True, stderr=subprocess.DEVNULL))
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.wm.kill()
+        t.wm.wait()
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"100 100 80 50 0 0\told\tEach\t{cmd}\n" * 2)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "残りを開かない")
+        t.settle(0.4)
+        stop_wm(t)
+        eq([row[1] for row in saved_screen(tmp)], ["new", "new"])
+        subprocess.run(["pkill", "-f", "server.py"])
+        t.settle(0.3)
+
+
+@test()
 def session_always_fullscreen(t):
     """常に記憶するときは、全画面表示の間に最大化の状態だけが変わっても登録する"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -6015,6 +6060,20 @@ def files_paste_replaced(t):
              lambda: ("初めのフォルダに入らない", os.listdir(tmp), os.listdir(tmp + "/to"), app_window(t, "dialog")))
         t.settle(0.4)
         eq((os.listdir(tmp + "/to"), os.listdir(tmp + "/away")), ([], []))
+        with open(tmp + "/cp", "w") as f:               # 動かして名前も変え、元の名前で別のフォルダを作る
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nn=$(basename '{tmp}'/from/.sxw-*)\n"
+                    f"mv '{tmp}'/from/.sxw-* '{tmp}/away/moved'; mkdir \"{tmp}/away/$n\"\n")
+        app_window(t, "files").kill_client()
+        wait(lambda: not app_window(t, "files"), "閉じない")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", tmp + "/from")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncopy\nfile://{tmp}/old/a\n".encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 1)
+        wait(lambda: len([n for n in os.listdir(tmp + "/from") if n[0] != "."]) == 3, "写さない")
+        t.settle(0.4)
+        eq(len(os.listdir(tmp + "/away")), 2)
 
 
 @test()
