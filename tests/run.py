@@ -5779,15 +5779,14 @@ def files_replaced_folder(t):
         t.settle(0.5)
         os.remove(to + "/a.txt")
         os.rmdir(to)
-        for n in ("one", "two"):
-            os.mkdir(tmp + "/" + n)
-        os.symlink(tmp + "/one", to)
+        os.mkdir(tmp + "/one")
+        os.symlink(tmp + "/one", to)                    # リンクに替わり、その後で指す先が替わる
         time.sleep(1.3)
         t.key("Control_L", "a")
         file_menu(t, (x0 + 40, y0 + 100), 8)            # フォルダを作る
         wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
-        os.remove(to)
-        os.symlink(tmp + "/two", to)
+        os.rename(tmp + "/one", tmp + "/two")
+        os.mkdir(tmp + "/one")
         t.key("Return")
         t.settle(0.4)
         eq((os.listdir(tmp + "/one"), os.listdir(tmp + "/two")), ([], []))
