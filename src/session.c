@@ -420,8 +420,9 @@ static bool safe_argument(const char *cwd, const char *v)
     struct stat st;
     const char *eq = *v == '-' ? strchr(v, '=') : NULL;
     if (eq) v = eq + 1;
-    /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文など。名前に空白のあるファイルとは区別する */
-    if (v[strcspn(v, " \t'\"`;|&<>()")] && !found_at(cwd, v)) {
+    /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文、java -cp の「a.jar:/tmp/b.jar」など。名前に空白などのあるファイルとは
+       区別する */
+    if (v[strcspn(v, gap)] && !found_at(cwd, v)) {
         for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
             const int n = strcspn(p, gap);
             if (!safe_module(cwd, p, n)) return false;
@@ -434,7 +435,10 @@ static bool safe_argument(const char *cwd, const char *v)
             if (!safe_to_run(cwd, at)) return false;
         }
     }
-    if (!eq && *v == '-') return true;
+    if (!eq && *v == '-') {  /* -I/tmp/lib のように、続けて書いたもの */
+        const char *p = strchr(v, '/');
+        return !p || safe_to_run(cwd, p);
+    }
     if (!*v || strstr(v, "://")) return true;
     if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
     if (!stat(at, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return true;
@@ -479,8 +483,8 @@ static bool command_of(FILE *out, long pid, bool *each)
     /* 作業ディレクトリが変わっていると、同じ名前の別のファイルを実行することがある。1 つ目の引数が絶対パスのスクリプトなら
        関係ない。オプションの後ろは、どれがスクリプトかを決められない (perl -I /opt/lib app.pl など) */
     bool here = runs_script && second < arg + n && *second != '/';
-    /* ほかのアプリでも、引数に相対パスらしいものがあれば、同じように確かめる */
-    for (const char *a = second; !runs_script && a < arg + n; a += strlen(a) + 1) {
+    /* スクリプトの後ろの引数やほかのアプリでも、相対パスらしいものがあれば、同じように確かめる */
+    for (const char *a = second; a < arg + n; a += strlen(a) + 1) {
         const char *eq = *a == '-' ? strchr(a, '=') : NULL, *v = eq ? eq + 1 : a;
         here |= *v && *v != '/' && !strstr(v, "://") && (strchr(v, '/') || found_at(cwd, v));
     }

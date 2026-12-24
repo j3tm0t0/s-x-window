@@ -4653,6 +4653,18 @@ time.sleep(100)
         stop_wm(t)
         rows = saved_screen(tmp)
         eq([(r[1], shlex.split(r[3])[5]) for r in rows], [("stayed", tmp + "/./python")])
+        os.remove(tmp + "/s-x-window/screen")
+        t.start_wm()                                    # 絶対パスのスクリプトに、相対パスの引数を渡したとき
+        for p in t.procs:
+            if p.args[0] == "./python":
+                p.kill()
+        wait(lambda: not client_list(t), "閉じない")
+        for name in ("stayed", "moved"):
+            t.procs.append(subprocess.Popen([shutil.which("python3"), tmp + "/app.py", name, "docs/data.txt"], cwd=tmp,
+                                            env=dict(t.env(), PWD=tmp)))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq([r[1] for r in saved_screen(tmp)], ["stayed"])
         for p in t.procs:
             p.kill()
         t.settle(0.3)
@@ -5057,13 +5069,17 @@ time.sleep(100)
                           ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
                           ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
                           ((tmp + "/app.py", "ok2", tmp + "/run", tmp + "/app.py"), tmp),
-                          ((tmp + "/app.py", "x", "-jar", shared + "/app.py"), tmp)):
+                          ((tmp + "/app.py", "x", "-jar", shared + "/app.py"), tmp),
+                          ((tmp + "/app.py", "y", "-cp", tmp + "/run:" + shared + "/run"), tmp),
+                          ((tmp + "/app.py", "z", "-I" + shared), tmp),
+                          ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
+                          ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 29, "開かない")
+        wait(lambda: len(client_list(t)) == 34, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8"])
 
 
 @test()
