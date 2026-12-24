@@ -421,11 +421,22 @@ static const char *write_to(const char *name)
         }
         data = coded;
     }
+    if (n > LIMIT) {  /* 改行と文字コードを元に戻すと、開いたときより大きくなることがある */
+        free(made);
+        free(coded);
+        return "4 M バイトを超えるので、保存できない。保存しても開けなくなる";
+    }
     char *real = realpath(name, NULL);  /* リンクは、指している先を書き換える */
     const char *to = real ? real : name;
     char tmp[4200];
     struct stat st;
     bool had = !stat(to, &st), ok = false;
+    if (had && !S_ISREG(st.st_mode)) {  /* 名前つきパイプやデバイスを、ファイルに置き換えない */
+        free(real);
+        free(made);
+        free(coded);
+        return "ふつうのファイルではないので、保存できない";
+    }
     snprintf(tmp, sizeof tmp, "%s.XXXXXX", to);
     int fd = !had || (st.st_nlink == 1 && st.st_uid == getuid()) ? mkostemp(tmp, O_CLOEXEC) : -1;
     if (fd >= 0) {

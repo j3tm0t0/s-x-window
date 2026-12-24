@@ -555,13 +555,18 @@ static void open_own(const char *app, const char *arg)
     app_run((const char *const[]){self ? self : "/proc/self/exe", "-scale", num, "-app", app, arg, NULL});
 }
 
-/* cmd の最初の語のコマンドがあるか。引用符や変数を使ったものは調べず、あるものとする */
+/* cmd の最初の語のコマンドがあるか。変数などを使ったものは調べず、あるものとする */
 static bool found(const char *cmd)
 {
     char word[TYPE_COMMAND];
     cmd += strspn(cmd, " \t");
-    snprintf(word, sizeof word, "%.*s", (int)strcspn(cmd, " \t"), cmd);
-    if (!*word || word[strcspn(word, "\"'\\$`;&|<>(){}*?[]~=#!")]) return true;
+    const char quote[] = {*cmd == '"' || *cmd == '\'' ? *cmd : 0, 0};
+    if (*quote) {  /* 語の全体を囲んだもの */
+        const size_t n = strcspn(++cmd, quote);
+        if (!cmd[n] || !strchr(" \t", cmd[n + 1])) return true;
+        snprintf(word, sizeof word, "%.*s", (int)n, cmd);
+    } else snprintf(word, sizeof word, "%.*s", (int)strcspn(cmd, " \t"), cmd);
+    if (!*word || word[strcspn(word, *quote == '\'' ? "" : *quote ? "\\$`" : "\"'\\$`;&|<>(){}*?[]~=#!")]) return true;
     /* 組み込みのコマンドもあるので、シェルに聞く */
     const pid_t p = fork();
     if (p < 0) return true;

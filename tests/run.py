@@ -9,6 +9,7 @@ import select
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -6127,6 +6128,31 @@ def edit_files(t):
         t.settle(0.3)
         with open(home + "/mixed", "rb") as f:
             eq(f.read(), b"xa\r\nb\nc\n")
+        os.mkfifo("fifo")                                           # 名前つきパイプを、ファイルに置き換えない
+        t.key("Control_L", "Shift_L", "s")
+        wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
+        t.settle(0.3)
+        t.key("Control_L", "a")
+        for c in "fifo":
+            t.key(c)
+        dialog_button(t, 1)
+        dialog_button(t, 1)                                         # 上書き
+        answer()                                                    # 「ふつうのファイルではない」
+        assert stat.S_ISFIFO(os.stat("fifo").st_mode), "置き換えた"
+        os.unlink("fifo")
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
+        big = (b"a" * 1022 + b"\r\n") * 4096                        # ちょうど 4 M バイト。1 文字足すと、開けなくなる
+        with open(home + "/big", "wb") as f:
+            f.write(big)
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/big")
+        wait(lambda: app_window(t, "edit"), "開かない")
+        t.settle(1)
+        t.key("x")
+        t.key("Control_L", "s")
+        answer()
+        with open(home + "/big", "rb") as f:
+            assert f.read() == big, "保存した"
         app_window(t, "edit").kill_client()
         t.settle(0.3)
         with open(home + "/bin", "wb") as f:
