@@ -5356,8 +5356,8 @@ def session_console_command(t):
         def ran(n):
             with open(f"{tmp}/{n}") as f:
                 return len(f.read())
-        for path in (good, bad):
-            t.run(t.wm_path, "-scale", "1", "-app", "console", "sh " + path)
+        for name in ("good.sh", "bad.sh"):              # 調べるのも実行するのも、起動したときのフォルダにあるもの
+            t.procs.append(subprocess.Popen([t.wm_path, "-scale", "1", "-app", "console", "sh " + name], cwd=tmp, env=t.env()))
         wait(lambda: len(client_list(t)) == 2 and os.path.exists(tmp + "/good") and os.path.exists(tmp + "/bad"), "開かない")
         t.settle(0.5)
         stop_wm(t)
@@ -5375,6 +5375,30 @@ def session_console_command(t):
         t.log.seek(0)
         assert "飛ばす" in t.log.read()
         t.log.truncate(0)
+
+
+@test()
+def edit_odd_line_ends(t):
+    """文書編集: 改行ではない CR も、切り取って貼り戻せば元のまま"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        name = tmp + "/a.txt"
+        for data in (b"A\r\r\nB", b"A\rB\r\nC\r\n", b"A\nB\r\nC\r"):
+            with open(name, "wb") as f:
+                f.write(data)
+            t.run(t.wm_path, "-scale", "1", "-app", "edit", name)
+            wait(lambda: app_window(t, "edit"), "開かない")
+            t.settle(0.4)
+            for k in ("a", "x", "v"):
+                t.key("Control_L", k)
+            before = os.stat(name).st_ino
+            t.key("Control_L", "s")
+            wait(lambda: os.stat(name).st_ino != before, "保存しない")
+            t.settle(0.3)
+            with open(name, "rb") as f:
+                eq(f.read(), data)
+            app_window(t, "edit").kill_client()
+            wait(lambda: not app_window(t, "edit"), "閉じない")
 
 
 @test()
@@ -6878,6 +6902,11 @@ def console_history(t):
         t.settle(0.5)
         c.place()
         eq(c.text(10, 40), [str(i) for i in range(2492, 2500)] + ["new"])
+        c.show("b" * 45 + "\r\n")                                  # 折り返した行は、幅を広げても、間に空白を入れずに写す
+        c.win.configure(width=8 + 60 * 6 + 18, height=8 + 10 * 14)
+        t.settle(0.5)
+        c.place()
+        assert "b" * 45 in c.text(10, 60), c.text(10, 60)
         c.win.configure(width=8 + 80 * 6 + 18, height=8 + 10 * 14)
         t.settle(0.5)
         c.place()

@@ -273,6 +273,8 @@ static char *recode(const char *to, const char *from, const char *s, size_t n, s
 
 static void paste(Time t)
 {
+    /* 自分で切り取ったものは、そのまま戻す */
+    const bool own = XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == win;
     char *s = app_paste(win, t);
     if (!s) return;
     size_t m;
@@ -284,7 +286,7 @@ static void paste(Time t)
     }
     free(ok);
     size_t n = 0;  /* 改行を \n に揃える。混ざっている文書では、切り取ったものをそのまま戻せるように変えない */
-    if (mixed && !crlf) n = strlen(s);
+    if (own || (mixed && !crlf)) n = strlen(s);
     else for (char *p = s; *p; p++) {
         if (*p == '\r' && p[1] == '\n') continue;
         s[n++] = *p == '\r' && !mixed ? '\n' : *p;

@@ -29,7 +29,7 @@
 enum { BOLD = 1, DIM = 2, UNDER = 4, REVERSE = 8, HIDDEN = 16, WIDE = 32, TAIL = 64 };  /* TAIL: 全角の右半分 */
 enum { DEFAULT = 16 };  /* 色の番号。0 から 15 は端末の 16 色 */
 typedef struct { uint32_t ch; uint8_t fg, bg, attr; } Cell;
-typedef struct { Cell *c; int n; bool wrapped, gap; } Line;   /* wrapped: 次の行に続く。gap: 全角が入らずに、右端が空いた */
+typedef struct { Cell *c; int n; bool wrapped, gap; int end; } Line;   /* wrapped: end 桁で折り返して、次の行に続く。gap: 全角が入らずに、右端が空いた */
 typedef struct { int x, y; Cell pen; bool graphic[2], shift, origin; } Saved;
 
 static Window win;
@@ -68,7 +68,7 @@ static void blank(Cell *c, int n)
 
 static Line new_line(int n)
 {
-    Line l = {malloc(n * sizeof(Cell)), n, false, false};
+    Line l = {malloc(n * sizeof(Cell)), n, false, false, 0};
     if (!l.c) {
         perror("s-x-window");
         exit(1);
@@ -150,6 +150,7 @@ static void fit_line(Line *l, int n)
     if (n < l->n && l->c[n].attr & TAIL) new.c[n - 1] = (Cell){' ', DEFAULT, DEFAULT, 0};
     new.wrapped = l->wrapped && n >= l->n;
     new.gap = l->gap;
+    new.end = l->end;
     free(l->c);
     *l = new;
 }
@@ -256,6 +257,7 @@ static void put(uint32_t c)
         if (autowrap) {
             grid[cy].wrapped = true;
             grid[cy].gap = !pending;
+            grid[cy].end = cols;
             line_feed();
             cx = 0;
         } else cx = cols - w;
@@ -268,7 +270,7 @@ static void put(uint32_t c)
     }
     bool wrapped = l->wrapped;
     erase(cy, cx, cx + w);
-    l->wrapped = wrapped && cx + w < cols;
+    l->wrapped = wrapped && cx + w < l->end;
     l->c[cx] = pen;
     l->c[cx].ch = c;
     if (w == 2) {
@@ -847,7 +849,7 @@ static void copy(Time t)
         if (!l) continue;
         /* 幅を縮めた後の、画面に出ていない右側は写さない */
         const bool cut = l->n > cols, wrapped = l->wrapped && !cut;
-        int end = cut ? cols : l->n;
+        int end = cut ? cols : wrapped ? l->end : l->n;  /* 幅を広げても、折り返した桁まで */
         if (!wrapped) while (end && l->c[end - 1].ch == ' ' && !(l->c[end - 1].attr & TAIL)) end--;
         else {  /* 全角が入らずに空いた右端は、文字ではない */
             const Line *next = line_at(i + 1);
@@ -1026,7 +1028,7 @@ static bool start(const char *command)
         unsetenv("COLORTERM");
         unsetenv("COLUMNS");
         unsetenv("LINES");
-        if (home && chdir(home)) {}
+        if (!command && home && chdir(home)) {}  /* コマンドは、画面の登録で調べたのと同じ場所で実行する */
         close_range(3, ~0U, 0);
         if (command) execl("/bin/sh", "sh", "-c", command, (char *)NULL);
         else execl(shell, shell, (char *)NULL);
