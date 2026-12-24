@@ -5894,6 +5894,33 @@ def trash_of_unplugged_drive(t):
 
 
 @test()
+def files_rename_link(t):
+    """大文字と小文字だけが違う名前のハードリンクがあれば、その名前には変えられない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        os.mkdir(tmp + "/two")
+        open(tmp + "/two/a", "w").close()
+        os.link(tmp + "/two/a", tmp + "/two/A")
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/two")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.click(*item_at(t, app_window(t, "files"), 0))
+        shown = []
+        for name in (("a",), ("Shift_L", "a")):         # どちらが先に並んでも、片方はもう一方の名前になる
+            t.key("F2")
+            wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+            t.settle(0.3)
+            t.key(*name)
+            t.key("Return")
+            t.settle(0.4)
+            shown.append(len(app_windows(t, "dialog")))
+            while app_window(t, "dialog"):
+                t.key("Escape")
+                t.settle(0.3)
+        eq((sorted(shown), sorted(os.listdir(tmp + "/two"))), ([0, 1], ["A", "a"]))
+
+
+@test()
 def files_damaged_copy(t):
     """別のドライブへ写したものが欠けていれば、元のものを消さない。戻す前に同じ名前ができていれば、番号を付けて戻す"""
     if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
