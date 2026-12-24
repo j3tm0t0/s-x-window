@@ -5113,9 +5113,20 @@ def session_renamed_class(t):
         os.mkdir(tmp + "/s-x-window")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # D-Bus から起動されるものは、ウィンドウごとに書いてある
+            f.write("100 100 100 100 0 0\told\tXClock\texport SXW_EACH=$$ && exec xclock -name new\n" * 2)
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        stop_wm(t)
+        eq([row[1] for row in saved_screen(tmp)], ["new", "new"])
+        for w in t.root.query_tree().children:
+            if w.get_wm_class() == ("new", "XClock"):
+                w.kill_client()
+        t.settle(0.5)
         with open(tmp + "/s-x-window/screen", "w") as f:
             f.write("100 100 100 100 0 7\told\tXClock\texec xclock -name new\n")
-        state_home(t, tmp)
+        t.start_wm()
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.3)
         stop_wm(t)
@@ -5126,11 +5137,12 @@ def session_renamed_class(t):
 
 @test()
 def session_handed_over(t):
-    """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す"""
+    """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す。終わるのが後でもよい"""
     code = """import os, sys, time
 from Xlib import X, display
 if os.path.exists("resident"):                          # 頼んで終わる
     open("asked", "w").close()
+    time.sleep(0 if sys.argv[1:] == [] else float(sys.argv[1]))
     sys.exit()
 open("resident", "w").close()
 while not os.path.exists("asked"):
@@ -5143,18 +5155,22 @@ w.map()
 d.sync()
 time.sleep(100)
 """
-    with tempfile.TemporaryDirectory() as tmp:
-        os.mkdir(tmp + "/s-x-window")
-        with open(tmp + "/app.py", "w") as f:
-            f.write(code)
-        with open(tmp + "/s-x-window/screen", "w") as f:
-            f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
-        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
-        wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
-        state_home(t, tmp)
-        wait(lambda: len(client_list(t)) == 1, "開かない")
-        t.settle(0.3)
-        eq(t.frame(client_windows(t)[0])[:2], (400, 300))
+    for late in ("0", "2"):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && "
+                        f"exec '{shutil.which('python3')}' 'app.py' '{late}'\n")
+            t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py", late], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+            wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
+            state_home(t, tmp)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
+            client_windows(t)[0].kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
 
 
 @test()
@@ -5842,6 +5858,40 @@ def trash_of_unplugged_drive(t):
             f.write(record)
         file_menu(t, item_at(t, win, 0), 0)
         wait(lambda: os.listdir(far) == ["a.txt"], "元に戻さない")
+
+
+@test()
+def files_damaged_copy(t):
+    """別のドライブへ写したものが欠けていれば、元のものを消さない。戻す前に同じ名前ができていれば、番号を付けて戻す"""
+    if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
+        return
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
+        file_home(t, tmp)
+        with open(tmp + "/cp", "w") as f:               # 写した後で、1 つがなくなる
+            f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nfor x; do :; done\n"
+                    f"[ -e '{tmp}/lose' ] && /usr/bin/rm \"$x/b\"\nexit 0\n")
+        with open(tmp + "/rm", "w") as f:               # 消せず、その間に同じ名前のものができる
+            f.write(f"#!/bin/sh\n[ -e '{tmp}/keep' ] || exec /usr/bin/rm \"$@\"\necho new > '{far}/d'\nexit 1\n")
+        for n in ("cp", "rm"):
+            os.chmod(tmp + "/" + n, 0o755)
+        os.mkdir(far + "/d")
+        for n in ("a", "b"):
+            open(f"{far}/d/{n}", "w").close()
+        open(tmp + "/lose", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)
+        eq((os.listdir(far), sorted(os.listdir(far + "/d")), os.listdir(tmp + "/data/Trash/files")), (["d"], ["a", "b"], []))
+        os.remove(tmp + "/lose")
+        open(tmp + "/keep", "w").close()
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        dialog_button(t, 0)
+        eq((sorted(os.listdir(far)), sorted(os.listdir(far + "/d (2)"))), (["d", "d (2)"], ["a", "b"]))
 
 
 @test()

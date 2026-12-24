@@ -610,6 +610,7 @@ static void open_item(int i)
    消したときにも変わるので、動かす前だけ比べる */
 typedef struct {
     unsigned long long sum, strict;
+    unsigned long long shape;  /* 種類と大きさだけ。写したものと比べる */
     bool locked;  /* 書き込めないフォルダに中身があり、消しきれない */
 } Look;
 
@@ -745,6 +746,11 @@ static int visit(const char *path, const struct stat *st, int type, struct FTW *
     mix(&look.sum, &st->st_size, sizeof st->st_size);
     mix(&look.sum, &st->st_mtim, sizeof st->st_mtim);
     mix(&look.strict, &st->st_ctim, sizeof st->st_ctim);
+    /* 写したものと比べる。並ぶ順はファイルシステムで違うので、順に関係なく足す */
+    unsigned long long one = 14695981039346656037ull;
+    const long long is[] = {at->level, st->st_mode & S_IFMT, S_ISDIR(st->st_mode) ? 0 : st->st_size};
+    mix(&one, is, sizeof is);
+    look.shape += one;
     if (at->level) {
         static char dir[8192];
         snprintf(dir, sizeof dir, "%.*s", at->base, path);
@@ -755,7 +761,7 @@ static int visit(const char *path, const struct stat *st, int type, struct FTW *
 
 static bool measure(const char *path, Look *out)
 {
-    look = (Look){14695981039346656037ull, 14695981039346656037ull, false};
+    look = (Look){.sum = 14695981039346656037ull, .strict = 14695981039346656037ull};
     root_length = strlen(path);
     const bool ok = !nftw(path, visit, 32, FTW_PHYS | FTW_MOUNT);
     *out = look;
@@ -861,13 +867,16 @@ static bool being_written(const char *path)
    ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す */
 static bool dispose(const char *path, int up, const Look *was, const char *from, const char *to)
 {
-    char dir[8192], in[8192];
-    Look now;
+    char dir[8192], in[8192], again[8192];
+    Look now, copy;
     if (mounted_below(path) || !hide_place(path, up, dir, in, sizeof dir)) return false;
     bool ok = !rename_new(path, in);
     if (ok) {
-        ok = !(to && being_written(in)) && measure(in, &now) && now.sum == was->sum && (!to || !rename_new(from, to)) && perform('r', in, NULL);
-        if (!ok) rename_new(in, path);  /* 権限がなくて消せなかったものも、見えるところに戻す */
+        ok = !(to && being_written(in)) && measure(in, &now) && now.sum == was->sum &&
+             (!to || (measure(from, &copy) && copy.shape == was->shape && !rename_new(from, to))) && perform('r', in, NULL);
+        /* 権限がなくて消せなかったものも、見えるところに戻す。その間に同じ名前のものができていれば、番号を付ける */
+        for (int i = 1; !ok && rename_new(in, path) && errno == EEXIST && i < 100; i++)
+            if (snprintf(again, sizeof again, "%s (%d)", path, i + 1) < (int)sizeof again && !rename_new(in, again)) break;
     }
     rmdir(dir);  /* 戻せなかったときは、中に残っている */
     return ok;
@@ -898,6 +907,53 @@ static void forget(void)
     ntodo = 0;
 }
 
+/* 途中に %00 があれば、別の名前になってしまうので false */
+static bool decode(char *s)
+{
+    char *d = s;
+    for (; *s; s++) {
+        unsigned int c;
+        if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2]) && sscanf(s + 1, "%2x", &c) == 1) {
+            if (!c) return false;
+            *d++ = c;
+            s += 2;
+        } else *d++ = *s;
+    }
+    *d = 0;
+    return true;
+}
+
+/* ごみ箱の記録を開く */
+static FILE *open_record(const char *info)
+{
+    struct stat st;
+    const int fd = open(info, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);  /* 名前つきパイプなどで止まらないように */
+    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
+    if (fd >= 0 && !f) close(fd);
+    return f;
+}
+
+#define DRIVE_KEY "X-SXW-Drive="
+
+/* 記録に、別のドライブから入れたと書いてあれば、そのドライブの場所に、いま何かがつながっているか */
+static bool drive_there(const char *info)
+{
+    char line[16384], up[sizeof line + 4];
+    bool there = true;
+    FILE *f = open_record(info);
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        if (strncmp(line, DRIVE_KEY "/", sizeof DRIVE_KEY)) continue;
+        char *at = line + sizeof DRIVE_KEY - 1;
+        struct stat a, b;
+        there = decode(at);
+        snprintf(up, sizeof up, "%s/..", at);
+        if (at[1]) there = there && !stat(at, &a) && !stat(up, &b) && a.st_dev != b.st_dev;
+    }
+    if (f) fclose(f);
+    return there;
+}
+
 /* todo を順に実行する。op は cp、mv、rm */
 static void start(const char *op, const char *name)
 {
@@ -923,6 +979,10 @@ static void start(const char *op, const char *name)
                 continue;
             }
             struct stat sb;
+            if (todo[i].info && !drive_there(todo[i].info)) {  /* 前のものを写している間に外れた */
+                bad = 1;
+                continue;
+            }
             const bool ok = *op == 'm' ? move(&todo[i])
                             : *op == 'r' ? dispose(todo[i].from, 2, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
                             : perform('c', todo[i].from, todo[i].to);
@@ -988,22 +1048,6 @@ static void put_uri(FILE *f, const char *p)
         if (isalnum((unsigned char)*p) || strchr("/-_.~", *p)) fputc(*p, f);
         else fprintf(f, "%%%02X", (unsigned char)*p);
     }
-}
-
-/* 途中に %00 があれば、別の名前になってしまうので false */
-static bool decode(char *s)
-{
-    char *d = s;
-    for (; *s; s++) {
-        unsigned int c;
-        if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2]) && sscanf(s + 1, "%2x", &c) == 1) {
-            if (!c) return false;
-            *d++ = c;
-            s += 2;
-        } else *d++ = *s;
-    }
-    *d = 0;
-    return true;
 }
 
 /* 切り取ったときのファイルの番号。貼り付けるまでに同じ名前の別のものに替わっていれば、動かさない。
@@ -1095,8 +1139,6 @@ static void paste(Time t)
 }
 
 /* ---- ごみ箱 ---- */
-
-#define DRIVE_KEY "X-SXW-Drive="
 
 /* path のあるドライブが、ごみ箱と違えば、つないである場所を at に入れる */
 static bool other_drive(const char *path, char at[PATH_MAX])
@@ -1196,24 +1238,14 @@ static bool origin(const char *name, char *path, size_t n, char *info, size_t ni
     if (!trash_dir(dir, sizeof dir, "info", false) ||
         snprintf(s, sizeof s, "%s.trashinfo", name) >= (int)sizeof s || !join(info, ninfo, dir, s))
         return false;
-    struct stat st;
-    const int fd = open(info, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);  /* 名前つきパイプなどで止まらないように */
-    FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
-    if (fd >= 0 && !f) close(fd);
-    bool ok = false, there = true;
+    FILE *f = open_record(info);
+    bool ok = false;
     while (f && fgets(line, sizeof line, f)) {
         line[strcspn(line, "\n")] = 0;
         if (!ok && !strncmp(line, "Path=/", 6)) ok = decode(line + 5) && snprintf(path, n, "%s", line + 5) < (int)n;
-        if (!strncmp(line, DRIVE_KEY "/", sizeof DRIVE_KEY)) {
-            char *at = line + sizeof DRIVE_KEY - 1, up[sizeof line + 4];
-            struct stat a, b;
-            there = decode(at);
-            snprintf(up, sizeof up, "%s/..", at);
-            if (at[1]) there = there && !stat(at, &a) && !stat(up, &b) && a.st_dev != b.st_dev;
-        }
     }
     if (f) fclose(f);
-    return ok && there;
+    return ok && drive_there(info);
 }
 
 static void restore(void)
