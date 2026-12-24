@@ -8,12 +8,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+#include <unistd.h>
 
 int app_main(const char *name)
 {
     static const struct { const char *name; int (*run)(void); } app[] = {
-        {"about", about_main}, {"calc", calc_main}, {"clock", clock_main}, {"meminfo", meminfo_main},
+        {"about", about_main}, {"startscreen", startscreen_main}, {"screenstate", screenstate_main},
+        {"calc", calc_main}, {"chars", chars_main}, {"clipboard", clipboard_main},
+        {"clock", clock_main}, {"meminfo", meminfo_main},
     };
     for (size_t i = 0; i < sizeof app / sizeof *app; i++)
         if (!strcmp(name, app[i].name)) {
@@ -29,6 +31,7 @@ Window app_window(const char *name, const char *title, int w, int h, AppFrame fr
 {
     Window win = XCreateSimpleWindow(dpy, root, 0, 0, w * scale, h * scale, 0, 0, pixel[L]);
     XSetWindowBackgroundPixmap(dpy, win, None);  /* 描き直すときにちらつかないように、背景を塗らせない */
+    XSetWMProperties(dpy, win, NULL, NULL, NULL, 0, NULL, NULL, NULL);  /* WM_CLIENT_MACHINE を付ける */
     XStoreName(dpy, win, name);
     XChangeProperty(dpy, win, _NET_WM_NAME, UTF8_STRING, 8, PropModeReplace, (const unsigned char *)title, strlen(title));
     if (frame == APP_DIALOG)
@@ -45,11 +48,24 @@ Window app_window(const char *name, const char *title, int w, int h, AppFrame fr
     XSetWMHints(dpy, win, &wm);
     XClassHint ch = {(char *)name, "S-x-window"};
     XSetClassHint(dpy, win, &ch);
+    long pid = getpid();
+    XChangeProperty(dpy, win, XInternAtom(dpy, "_NET_WM_PID", False), XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&pid, 1);
     XSetWMProtocols(dpy, win, &WM_DELETE_WINDOW, 1);
     XDefineCursor(dpy, win, cursor_arrow);
     XSelectInput(dpy, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | ButtonMotionMask | KeyPressMask |
                            PropertyChangeMask);
     return win;
+}
+
+/* 大きさを変えられるようにする。w と h は、いちばん小さい大きさ */
+void app_resizable(Window win, int w, int h)
+{
+    XSizeHints z = {.flags = PMinSize | PResizeInc | PBaseSize, .min_width = w * scale, .min_height = h * scale,
+                    .width_inc = scale, .height_inc = scale};
+    XSetWMNormalHints(dpy, win, &z);
+    XSelectInput(dpy, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | ButtonMotionMask | KeyPressMask |
+                           StructureNotifyMask | PropertyChangeMask);
 }
 
 /* 四角でないウィンドウの形。r は論理ドット */
@@ -59,14 +75,6 @@ void app_shape(Window w, const Rect *r, int n)
     if (n > 8) n = 8;
     for (int i = 0; i < n; i++) x[i] = (XRectangle){r[i].x * scale, r[i].y * scale, r[i].w * scale, r[i].h * scale};
     XShapeCombineRectangles(dpy, w, ShapeBounding, 0, 0, x, n, ShapeSet, Unsorted);
-}
-
-/* 単調に増える時刻 (ミリ秒) */
-long long app_now(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
 /* イベントを 1 つ取る。ms ミリ秒 (負ならいつまでも) 待っても届かなければ false */
@@ -107,25 +115,6 @@ bool app_in(const Rect *r, int px, int py)
     return x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
 }
 
-/* 文字の付いたボタン */
-void app_button(Canvas *v, const Rect *r, const char *label, bool down)
-{
-    int x1 = r->x + r->w - 1, y1 = r->y + r->h - 1;
-    fill(v, r->x, r->y, x1, y1, down ? D : K);
-    fill(v, r->x, r->y, x1 - 1, y1 - 1, down ? K : W);
-    fill(v, r->x + 1, r->y + 1, x1 - 1, y1 - 1, D);
-    int tw = text_width(label);
-    text(v, r->x + (r->w - tw) / 2, r->y + (r->h - 11) / 2, tw, label, W);
-}
-
-/* 右下に明るい影の付いた文字 */
-void app_text(Canvas *v, int x, int y, const char *s)
-{
-    int w = text_width(s);
-    text(v, x + 1, y + 1, w, s, W);
-    text(v, x, y, w, s, K);
-}
-
 /* 操作のイベントの時刻。選択範囲の持ち主になるときと、受け取るときに使う */
 Time app_time(const XEvent *e)
 {
@@ -148,12 +137,14 @@ void app_copy(Window w, const char *s, Time t)
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), w, t);
 }
 
-/* type のイベントを、until (app_now の時刻) まで待つ */
+bool (*app_meanwhile)(void);
+
+/* type のイベントを、until (now_ms の時刻) まで待つ */
 static bool await(Window w, int type, XEvent *e, long long until)
 {
     for (;;) {
-        long long left = until - app_now();
-        if (left <= 0) return false;  /* 先に確かめないと、届き続ける間は終わらない */
+        long long left = until - now_ms();
+        if (left <= 0 || (app_meanwhile && !app_meanwhile())) return false;  /* 先に確かめないと、届き続ける間は終わらない */
         if (XCheckTypedWindowEvent(dpy, w, type, e)) return true;
         XFlush(dpy);
         struct pollfd p = {.fd = ConnectionNumber(dpy), .events = POLLIN};
@@ -162,64 +153,140 @@ static bool await(Window w, int type, XEvent *e, long long until)
     }
 }
 
-/* prop に届いた分を s に足し、足した大きさを返す。文字列でなければ -1、分けて送られてくるなら -2 */
-static long receive(Window w, Atom prop, char **s, size_t *len)
+/* prop に届いた分を f に足し、足した大きさを返す。受け取れなければ -1、分けて送られてくるなら -2、max を超えるなら -3 */
+static long receive(Window w, Atom prop, size_t max, Fetched *f)
 {
-    Atom type;
     int fmt;
     unsigned long n, rest;
     unsigned char *p = NULL;
     /* 分けて送る相手は、プロパティを消したのを見て次を送る */
-    if (XGetWindowProperty(dpy, w, prop, 0, 1 << 24, True, AnyPropertyType, &type, &fmt, &n, &rest, &p) != Success)
+    if (XGetWindowProperty(dpy, w, prop, 0, (max - f->len) / 4 + 1, True, AnyPropertyType, &f->type, &fmt, &n, &rest,
+                           &p) != Success)
         return -1;
     long got = -1;
+    if (rest) XDeleteProperty(dpy, w, prop);  /* 残りがあると、サーバーは消さない */
+    size_t size = n * (fmt == 32 ? sizeof(long) : (size_t)fmt / 8);
     char *q;
-    if (type == XInternAtom(dpy, "INCR", False)) got = -2;
-    else if (p && fmt == 8 && type == UTF8_STRING && !rest && (q = realloc(*s, *len + n + 1))) {
-        memcpy(q + *len, p, n);
-        q[*len += n] = 0;
-        *s = q;
-        got = n;
+    f->format = fmt;
+    if (f->type == XInternAtom(dpy, "INCR", False)) got = -2;
+    else if (rest || f->len + size > max) got = -3;
+    else if (p && fmt && (q = realloc(f->data, f->len + size + 1))) {
+        memcpy(q + f->len, p, size);
+        q[f->len += size] = 0;
+        f->data = q;
+        got = size;
     }
     if (p) XFree(p);
     return got;
 }
 
-/* クリップボードの文字列。使い終わったら free する。文字列でないか、1 秒待っても届かなければ NULL。
-   待っている間の操作は、受け取った後に処理される */
+/* X サーバーの時刻。分からなければ CurrentTime */
+static Time stamp(Window w)
+{
+    Atom a = XInternAtom(dpy, "_SXW_TIME", False);
+    long long end = now_ms() + 1000;
+    XEvent e;
+    XChangeProperty(dpy, w, a, XA_INTEGER, 32, PropModeAppend, NULL, 0);
+    while (await(w, PropertyNotify, &e, end))
+        if (e.xproperty.atom == a) return e.xproperty.time;
+    return CurrentTime;
+}
+
+static FetchStatus fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
+{
+    Atom prop = XInternAtom(dpy, "_SXW_PASTE", False);
+    XEvent e;
+    XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), target, prop, w, t);
+    const long long end = now_ms() + 1000, limit = end + 4000;  /* 少しずつ送り続けられても、合わせて 5 秒でやめる */
+    do {
+        if (!await(w, SelectionNotify, &e, end)) return FETCH_TIMEOUT;
+    } while (e.xselection.selection != XInternAtom(dpy, "CLIPBOARD", False) || e.xselection.target != target || e.xselection.time != t ||
+             (e.xselection.property != None && e.xselection.property != prop));
+    if (e.xselection.property == None) return FETCH_REFUSED;
+    while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
+    long got = receive(w, prop, max, f);
+    if (got >= 0) return FETCH_OK;
+    if (got != -2) return got == -3 ? FETCH_BIG : FETCH_REFUSED;
+    FetchStatus r = FETCH_TIMEOUT;
+    bool drop = false;  /* 途中でやめると、送る側が待ち続ける。残りも受け取って捨てる */
+    Atom type = None;
+    int format = 0;
+    while (await(w, PropertyNotify, &e, limit)) {
+        if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
+        long n = receive(w, prop, max, f);
+        if (!n && !drop) {
+            if (type) f->type = type, f->format = format;  /* 終わりを知らせる空のものは、種類が違ってもよい */
+            return FETCH_OK;
+        }
+        if (n == -3 && !drop) {
+            drop = true;
+            r = FETCH_BIG;
+        } else if (n <= 0 && n != -3) {
+            if (!drop) r = FETCH_REFUSED;
+            break;
+        } else if (!drop && type && (f->type != type || f->format != format)) {  /* 途中で種類が変わった */
+            drop = true;
+            r = FETCH_REFUSED;
+        }
+        if (!type) type = f->type, format = f->format;
+        if (drop) f->len = 0;
+    }
+    free(f->data);
+    f->data = NULL;
+    f->len = 0;
+    return r;
+}
+
+/* クリップボードの中身を target の種類で受け取る。t が CurrentTime なら、いまの時刻で求める。1 秒待っても届かなければあきらめる。
+   待っている間の操作は、受け取った後に処理される。data は使い終わったら free する */
+FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f)
+{
+    *f = (Fetched){0};
+    if (t == CurrentTime) t = stamp(w);
+    /* 毎回、別のウィンドウで受け取る。前に求めたものへの遅れた返事と混ざらず、途中でやめたときも、消えたことが
+       送る側に伝わる */
+    XSetWindowAttributes a = {.event_mask = PropertyChangeMask};
+    Window in = XCreateWindow(dpy, w, -10, -10, 1, 1, 0, 0, InputOnly, CopyFromParent, CWEventMask, &a);
+    FetchStatus r = fetch(in, target, max, t, f);
+    XDestroyWindow(dpy, in);
+    return r;
+}
+
+/* クリップボードの文字列を UTF-8 で受け取る。UTF8_STRING を渡せない持ち主には、STRING (ISO 8859-1) を求める */
+FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f)
+{
+    FetchStatus r = app_fetch(w, UTF8_STRING, max, t, f);
+    if (r != FETCH_REFUSED && (r != FETCH_OK || (f->type == UTF8_STRING && f->format == 8))) return r;
+    free(f->data);
+    r = app_fetch(w, XA_STRING, max, t, f);
+    if (r != FETCH_OK) return r;
+    char *s = f->type == XA_STRING && f->format == 8 ? malloc(f->len * 2 + 1) : NULL;
+    size_t n = 0;
+    for (size_t i = 0; s && i < f->len; i++) {
+        unsigned char c = f->data[i];
+        if (c >= 0x80) s[n++] = 0xc0 | c >> 6;
+        s[n++] = c < 0x80 ? c : 0x80 | (c & 0x3f);
+    }
+    free(f->data);
+    *f = (Fetched){.data = s, .len = n, .type = UTF8_STRING, .format = 8};
+    if (!s) return FETCH_REFUSED;
+    s[n] = 0;
+    if (n <= max) return FETCH_OK;
+    free(s);
+    f->data = NULL;
+    return FETCH_BIG;
+}
+
+/* クリップボードの文字列。使い終わったら free する。受け取れなければ NULL */
 char *app_paste(Window w, Time t)
 {
-    char name[24];
-    static unsigned int count;
-    snprintf(name, sizeof name, "_SXW_PASTE_%u", count++ % 8);  /* 遅れて届いた前の返事と、混ざらないように */
-    Atom prop = XInternAtom(dpy, name, False), sel = XInternAtom(dpy, "CLIPBOARD", False);
-    if (copied && XGetSelectionOwner(dpy, sel) == w) return strdup(copied);  /* 自分に求めると、答えられずに待つ */
-    XEvent e;
-    char *s = NULL;
-    size_t len = 0;
-    XDeleteProperty(dpy, w, prop);
-    XConvertSelection(dpy, sel, UTF8_STRING, prop, w, t);
-    long long end = app_now() + 1000;
-    do {
-        if (!await(w, SelectionNotify, &e, end)) return NULL;
-    } while (e.xselection.target != UTF8_STRING || e.xselection.time != t ||
-             (e.xselection.property != None && e.xselection.property != prop));
-    if (e.xselection.property == None) return NULL;
-    while (XCheckTypedWindowEvent(dpy, w, PropertyNotify, &e)) {}
-    long got = receive(w, prop, &s, &len);
-    if (got >= 0 && memchr(s, 0, len)) got = -1;  /* 途中に 0 があると、続きを見落とす */
-    if (got == -1) free(s), s = NULL;
-    if (got != -2) return s;
-    long long until = app_now() + 1000, limit = app_now() + 5000;  /* 少しずつ送り続けられても、5 秒でやめる */
-    while (await(w, PropertyNotify, &e, until)) {
-        if (e.xproperty.atom != prop || e.xproperty.state != PropertyNewValue) continue;
-        got = receive(w, prop, &s, &len);
-        if (!got && !memchr(s ? s : "", 0, len)) return s;
-        if (!got) break;
-        if (got < 0 || len > PASTE_MAX) break;
-        until = app_now() + 1000 < limit ? app_now() + 1000 : limit;
-    }
-    free(s);
+    Fetched f;
+    /* 自分に求めると、答えられずに待つ */
+    if (copied && XGetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False)) == w) return strdup(copied);
+    if (app_fetch_text(w, PASTE_MAX, t, &f) == FETCH_OK &&
+        !memchr(f.data, 0, f.len))  /* 途中に 0 があると、続きを見落とす */
+        return f.data;
+    free(f.data);
     return NULL;
 }
 

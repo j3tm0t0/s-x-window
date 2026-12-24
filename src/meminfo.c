@@ -84,13 +84,13 @@ int meminfo_main(void)
     for (;;) {
         XEvent e;
         bool redraw = false;
-        long long rest = next - app_now();
+        long long rest = next - now_ms();
         if (app_event(&e, rest > 0 ? rest : 0)) {
             if (app_closed(&e) || (e.type == KeyPress && XLookupKeysym(&e.xkey, 0) == XK_Escape)) break;
             if (e.type == Expose && !e.xexpose.count) redraw = true;
-            else if (app_now() < next) continue;
+            else if (now_ms() < next) continue;
         }
-        next = app_now() + 2000;
+        next = now_ms() + 2000;
         v[0] = item("MemTotal");
         v[1] = item("MemAvailable");
         v[2] = largest();

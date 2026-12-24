@@ -17,7 +17,7 @@ sudo apt install ./s-x-window_*.deb
 deb パッケージを自分でビルドするときは、次のコマンドを実行する。パッケージは親ディレクトリにできる。
 
 ```sh
-sudo apt install build-essential debhelper pkgconf python3 libx11-dev libxext-dev libxrandr-dev
+sudo apt install build-essential debhelper pkgconf python3 libx11-dev libxext-dev libxrandr-dev libxres-dev
 dpkg-buildpackage -us -uc -b
 ```
 
@@ -39,7 +39,7 @@ dpkg-buildpackage -us -uc -b
 ## ビルド
 
 ```sh
-sudo apt install build-essential pkg-config python3 libx11-dev libxext-dev libxrandr-dev
+sudo apt install build-essential pkg-config python3 libx11-dev libxext-dev libxrandr-dev libxres-dev
 make
 build/s-x-window            # X のセッションの中で起動する
 ```
@@ -50,7 +50,7 @@ build/s-x-window            # X のセッションの中で起動する
 | `-config ファイル` | 設定ファイル。省くと `~/.config/s-x-window/config` を読む |
 | `-replace` | 動いているウィンドウマネージャと入れ替わる |
 | `-display 名前` | 接続する X サーバー |
-| `-app 名前` | ウィンドウマネージャではなく、付属アプリとして動く。名前は `calc` (電卓)、`clock` (時計)、`meminfo` (メモリ情報)、`about` (シェル情報) |
+| `-app 名前` | ウィンドウマネージャではなく、付属アプリとして動く。名前は `calc` (電卓)、`chars` (文字選択)、`clipboard` (クリップボード)、`clock` (時計)、`meminfo` (メモリ情報)、`screenstate` (画面状態の記憶)、`startscreen` (スタート画面設定)、`about` (シェル情報) |
 
 ## 設定ファイル
 

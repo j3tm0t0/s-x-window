@@ -30,7 +30,7 @@ ATOMS(X)
 static Rect *monitors;
 static int nmonitors, rr_event, shape_event = -1000;
 static Window selection_owner;
-static bool running = true, restarting, fit_scale;  /* fit_scale: 倍率の指定がなく、画面に合わせる */
+static bool running = true, restarting, replaced, fit_scale;  /* fit_scale: 倍率の指定がなく、画面に合わせる */
 
 /* ---- X のエラー ---- */
 
@@ -173,12 +173,14 @@ Time server_time(void)
     return ev.xproperty.time;
 }
 
-static void take_selection(bool replace)
+/* ほかのウィンドウマネージャと入れ替わったら true */
+static bool take_selection(bool replace)
 {
     char name[16];
     snprintf(name, sizeof name, "WM_S%d", screen);
     Atom sel = XInternAtom(dpy, name, False);
     Window old = XGetSelectionOwner(dpy, sel);
+    const bool took_over = old != None;
     if (old && !replace) on_other_wm(dpy, NULL);
     selection_owner = XCreateSimpleWindow(dpy, root, -10, -10, 1, 1, 0, 0, 0);
     XSelectInput(dpy, selection_owner, PropertyChangeMask);
@@ -206,6 +208,7 @@ static void take_selection(bool replace)
     m.xclient.data.l[1] = sel;
     m.xclient.data.l[2] = selection_owner;
     XSendEvent(dpy, root, False, StructureNotifyMask, &m);
+    return took_over;
 }
 
 static void manage_existing(void)
@@ -225,6 +228,7 @@ static void manage_existing(void)
         /* 開いているメニューなど。どれかのウィンドウより前にあったものは、枠よりも前に出し直す */
         if (popup && clients) kids[popups++] = w;
     }
+    ewmh_adopted();
     client_adopted(focus);
     trap_errors();
     for (unsigned int i = 0; i < popups; i++) XRaiseWindow(dpy, kids[i]);
@@ -327,8 +331,13 @@ static void run_item(const MenuItem *it)
         client_raise(c);
         return;
     }
+    if (it->act != ACT_END) session_goes_on();
     switch (it->act) {
     case ACT_EXEC: spawn(it->cmd); break;
+    case ACT_END:  /* パソコンを再起動するか、電源を切る */
+        session_ending();
+        session_ending_by(spawn(it->cmd));
+        break;
     case ACT_ABOUT: {
         char cmd[64];
         snprintf(cmd, sizeof cmd, "exec \"$SXW_SELF\" -scale %d -app about", scale);
@@ -595,7 +604,7 @@ static void handle(XEvent *e)
     case SelectionRequest: on_selection_request(&e->xselectionrequest); break;
     case SelectionClear:
         if (xsettings_lost(e->xselectionclear.window)) break;
-        if (e->xselectionclear.window == selection_owner) running = false;  /* 置き換えられた */
+        if (e->xselectionclear.window == selection_owner) running = false, replaced = true;
         break;
     }
 }
@@ -649,7 +658,8 @@ int main(int argc, char **argv)
     intern_atoms();
     keys_defaults();
     config_load(config);
-    if (!want_scale) want_scale = conf.scale;
+    if (!want_scale && app && getenv("SXW_SCALE")) want_scale = atoi(getenv("SXW_SCALE"));
+    if (want_scale < 1 || want_scale > 8) want_scale = conf.scale;
     fit_scale = !want_scale;
     scale = want_scale ? want_scale : auto_scale();
     if (app) {
@@ -666,6 +676,9 @@ int main(int argc, char **argv)
         if (gone && !gone[10]) *gone = 0;
     } else snprintf(self, sizeof self, "%s", argv[0]);
     setenv("SXW_SELF", self, 1);
+    char num[16];
+    snprintf(num, sizeof num, "%d", scale);
+    setenv("SXW_SCALE", num, 1);  /* 付属アプリが使う */
 
     sigset_t set;
     sigemptyset(&set);
@@ -673,6 +686,7 @@ int main(int argc, char **argv)
     sigaddset(&set, SIGTERM);
     sigaddset(&set, SIGHUP);
     sigaddset(&set, SIGCHLD);
+    sigaddset(&set, SESSION_SIGNAL);
     sigprocmask(SIG_BLOCK, &set, NULL);
     int sfd = signalfd(-1, &set, SFD_CLOEXEC | SFD_NONBLOCK);
     if (sfd < 0) {
@@ -680,7 +694,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    take_selection(replace);
+    const bool took_over = take_selection(replace);
     XSetErrorHandler(on_other_wm);
     XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask |
                                 PropertyChangeMask | FocusChangeMask);
@@ -706,9 +720,14 @@ int main(int argc, char **argv)
     ewmh_init(selection_owner);
     keys_grab();
     xsettings_init();
+    session_carry(false);
     manage_existing();
-    if (!getenv("SXW_RESTARTED"))
-        for (int i = 0; i < conf.startup.n; i++) spawn(conf.startup.item[i].cmd);
+    if (!getenv("SXW_RESTARTED") && !took_over) session_restore();
+    if (!getenv("SXW_RESTARTED")) {
+        setenv(SESSION_FROM, "1", 1);
+        for (int i = 0; i < conf.startup.n; i++) session_startup(spawn(conf.startup.item[i].cmd));
+    }
+    unsetenv(SESSION_FROM);
     unsetenv("SXW_RESTARTED");
 
     struct pollfd fds[3] = {{.fd = ConnectionNumber(dpy), .events = POLLIN}, {.fd = sfd, .events = POLLIN},
@@ -721,15 +740,17 @@ int main(int argc, char **argv)
             handle(&e);
         }
         if (!running) break;
-        int t = menu_timeout(), h = hold_timeout(), v = volume_timeout();
+        int t = menu_timeout(), h = hold_timeout(), v = volume_timeout(), s = session_timeout();
         if (t < 0 || (h >= 0 && h < t)) t = h;
         if (t < 0 || (v >= 0 && v < t)) t = v;
+        if (t < 0 || (s >= 0 && s < t)) t = s;
         fds[2].fd = power_fd();  /* 負なら poll は見ない */
         if (poll(fds, 3, XPending(dpy) ? 0 : t) < 0 && errno != EINTR) break;
         power_tick();
         menu_tick();
         hold_tick();
         volume_tick();
+        session_tick();
         struct signalfd_siginfo si;
         while (read(sfd, &si, sizeof si) == sizeof si) {
             if (si.ssi_signo == SIGCHLD) {
@@ -738,11 +759,14 @@ int main(int argc, char **argv)
                 while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
                     volume_reaped(pid, status);
                     power_reaped(pid, status);
+                    session_reaped(pid, status);
                 }
             }
+            else if ((int)si.ssi_signo == SESSION_SIGNAL) session_request((Window)(uint32_t)si.ssi_int);
             else running = false;
         }
     }
+    if (!restarting && !replaced) session_exit();
     menu_close();
     drag_cancel();
     volume_tini();
@@ -757,7 +781,7 @@ int main(int argc, char **argv)
     }
     client_release_all(restarting);
     desktop_tini();
-    ewmh_tini();
+    ewmh_tini(restarting);
     xsettings_tini();
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
     XSelectInput(dpy, root, NoEventMask);
@@ -770,8 +794,10 @@ int main(int argc, char **argv)
     XUngrabServer(dpy);
     XCloseDisplay(dpy);
     if (restarting) {
+        sigdelset(&set, SESSION_SIGNAL);  /* 登録の要求は、止めたまま次に渡す。外すと、届いたときに終わってしまう */
         sigprocmask(SIG_UNBLOCK, &set, NULL);
         setenv("SXW_RESTARTED", "1", 1);
+        session_carry(true);
         execvp(self, argv);
         execv("/proc/self/exe", argv);  /* 実行ファイルが消されていても、いま動いているものを使える */
         perror("s-x-window");

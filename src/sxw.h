@@ -2,6 +2,7 @@
 #define SXW_H
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -119,6 +120,7 @@ void canvas_free(Canvas *c);
 void fill(Canvas *c, int x0, int y0, int x1, int y1, enum color col);  /* 両端を含む */
 void dot(Canvas *c, int x, int y, enum color col);
 int text_width(const char *utf8);
+int text_next(const char **utf8);
 void text(Canvas *c, int x, int y, int max_w, const char *utf8, enum color col);
 void blit(const Canvas *c, Drawable d, int px, int py, int pad);
 
@@ -134,7 +136,8 @@ Part frame_part(const Client *c, int px, int py);
 
 /* ewmh.c */
 void ewmh_init(Window w);
-void ewmh_tini(void);
+void ewmh_tini(bool restarting);
+void ewmh_adopted(void);
 void ewmh_geometry(void);
 void ewmh_lists(void);
 void ewmh_active(void);
@@ -180,7 +183,7 @@ void client_arrange(void);                /* 重なりをずらして並べ直�
 /* menu.c */
 long long now_ms(void);
 typedef enum {
-    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE,
+    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_END, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE,
     ACT_MAXIMIZE, ACT_CLOSE, ACT_WINDOW,
 } Action;
 typedef struct { char *label; Action act; char *cmd; Window win; } MenuItem;
@@ -215,7 +218,7 @@ void desktop_window_menu(Client *c, int rx, int ry, bool keys);
 void desktop_menu_keys(int which);
 void desktop_quit_menu(void);  /* 「終了」の選択肢 */
 int desktop_launcher_right(Rect m);
-void spawn(const char *cmd);
+pid_t spawn(const char *cmd);  /* 実行したプロセス。できなければ -1 */
 
 /* config.c */
 typedef struct {
@@ -266,26 +269,84 @@ void volume_raise_over(Window w);  /* w が開いたとき */
 void volume_expose(Window w);
 void volume_tini(void);
 
+/* session.c */
+#define SESSION_FROM "SXW_FROM_STARTUP"    /* startup から起動したプロセスの環境変数 */
+#define SESSION_SIGNAL SIGRTMIN            /* ダイアログが送ると、いまの画面を登録する */
+#define SESSION_SAVED "_SXW_SCREEN_SAVED"  /* 登録したかどうかを、ダイアログに返す */
+void session_settings(bool *always, bool *at_exit);
+bool session_set(bool always, bool at_exit);
+void session_restore(void);
+bool session_save(void);
+void session_changed(void);              /* ウィンドウを開いたり、動かしたりした */
+void session_startup(pid_t pid);           /* 設定ファイルの startup のプロセス */
+void session_carry(bool out);              /* それを、再起動の前後で引き継ぐ */
+int session_ask(Window w);
+void session_request(Window w);
+void session_ending_by(pid_t pid);       /* 電源を切るなどのコマンドのプロセス */
+void session_reaped(pid_t pid, int status);
+void session_ending(void);               /* このあと、アプリが順に終わっていく */
+void session_goes_on(void);              /* 電源が切れずに、まだ使っている */
+void session_exit(void);
+int session_timeout(void);
+void session_tick(void);
+typedef struct { Rect r; bool maximized; } Place;
+bool session_claim(Window w, Place *p);  /* 開いたウィンドウの、登録してある位置 */
+
 /* app.c */
 typedef enum { APP_NORMAL, APP_DIALOG, APP_BARE } AppFrame;  /* ふつうの枠、ダイアログの枠、枠なし */
 int app_main(const char *name);  /* その名前のアプリがなければ -1 */
 Window app_window(const char *name, const char *title, int w, int h, AppFrame frame);
+void app_resizable(Window win, int w, int h);
 void app_shape(Window w, const Rect *r, int n);
-long long app_now(void);  /* ミリ秒 */
 bool app_event(XEvent *e, int ms);
 bool app_closed(const XEvent *e);
 void app_move(const XButtonEvent *e);
 bool app_in(const Rect *r, int px, int py);  /* px と py は画素、r は論理ドット */
-void app_button(Canvas *v, const Rect *r, const char *label, bool down);
-void app_text(Canvas *v, int x, int y, const char *s);
 Time app_time(const XEvent *e);
 void app_copy(Window w, const char *s, Time t);
+typedef enum { FETCH_OK, FETCH_REFUSED, FETCH_TIMEOUT, FETCH_BIG } FetchStatus;
+typedef struct {
+    char *data;            /* 32 ビットのものは long の並び。末尾に 0 を足してある */
+    size_t len;
+    Atom type;
+    int format;
+} Fetched;
+FetchStatus app_fetch(Window w, Atom target, size_t max, Time t, Fetched *f);
+FetchStatus app_fetch_text(Window w, size_t max, Time t, Fetched *f);
 char *app_paste(Window w, Time t);
+extern bool (*app_meanwhile)(void);       /* クリップボードの返事を待つ間に呼ぶ。待つのをやめるなら false を返す */
 bool app_clipboard(const XEvent *e);
+
+/* widget.c */
+typedef struct {
+    Rect r;                /* 幅は 16。右と下に 2 ドットの影が付く */
+    int total, page, pos;  /* 全体の行数、見えている行数、先頭の行 */
+    enum { SCROLL_IDLE, SCROLL_UP, SCROLL_DOWN, SCROLL_PAGE_UP, SCROLL_PAGE_DOWN, SCROLL_DRAG } held;
+    int grab, y;           /* つまみを押した位置 (つまみの上端から)、いまの位置 */
+    int pressed_y;
+    long long next;        /* 押し続けたときに、次に動かす時刻 */
+} Scroll;
+#define SCROLL_W 16
+void scroll_draw(Canvas *v, const Scroll *s);
+void scroll_to(Scroll *s, int pos);
+bool scroll_event(Scroll *s, const XEvent *e);  /* このイベントを使ったら true */
+int scroll_wait(const Scroll *s);
+bool scroll_repeat(Scroll *s);
+void app_button(Canvas *v, const Rect *r, const char *label, bool down);
+void app_switch(Canvas *v, int x, int y, bool on);  /* 32×9 */
+void app_text(Canvas *v, int x, int y, const char *s);
+void app_groove(Canvas *v, int x0, int y0, int x1, int y1);
+const char *app_wrap(const char *s, const char *end, int w);
+void app_line(Canvas *v, int x, int y, const char *s, const char *end, enum color c);
+int app_key(const XEvent *e, char *s, int n, KeySym *k);
 
 /* 付属アプリ */
 int about_main(void);
+int startscreen_main(void);
+int screenstate_main(void);
 int calc_main(void);
+int chars_main(void);
+int clipboard_main(void);
 int clock_main(void);
 int meminfo_main(void);
 

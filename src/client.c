@@ -369,6 +369,7 @@ void client_place(Client *c, int x, int y, int w, int h)
     XMoveResizeWindow(dpy, c->win, e.l, e.t, w, h);
     frame_shape(c);
     client_send_configure(c);
+    session_changed();
     frame_draw(c);
     drag_refresh(c);
 }
@@ -1047,8 +1048,22 @@ static void forget_window(Client *c)
     XDestroyWindow(dpy, c->frame);
 }
 
-/* サーバーをグラブして呼ぶ */
-static void manage(Window w, bool existing)
+/* 登録してある位置に戻すウィンドウか。プロセスのファイルを調べるのに待たされることがあるので、サーバーをグラブする前に
+   呼ぶ */
+static bool claim(Window w, Place *p)
+{
+    XWindowAttributes a;
+    Client look = {.win = w};
+    trap_errors();
+    bool ok = XGetWindowAttributes(dpy, w, &a) && !a.override_redirect && a.class != InputOnly && !client_by_window(w);
+    if (ok) read_type(&look);
+    ok = ok && !look.unmanaged_type && !look.dialog && !look.transient_for && session_claim(w, p);
+    untrap_errors();
+    return ok;
+}
+
+/* サーバーをグラブして呼ぶ。back があれば、その位置に置く */
+static void manage(Window w, bool existing, const Place *back)
 {
     XWindowAttributes a;
     trap_errors();
@@ -1100,6 +1115,12 @@ static void manage(Window w, bool existing)
         } else {
             initial_place(c, false, &c->x, &c->y);
         }
+        if (back) {
+            c->x = back->r.x;
+            c->y = back->r.y;
+            if (!c->fixed) c->w = back->r.w, c->h = back->r.h;
+            client_constrain(c, 0, &c->w, &c->h);
+        }
     }
 
     XSetWindowAttributes sa = {
@@ -1129,6 +1150,7 @@ static void manage(Window w, bool existing)
     set_extents(c);
     read_strut(c);
     restore_state(c);
+    if (back) client_set_maximized(c, back->maximized);  /* 最大化して開くアプリも、登録したときの状態にする */
     ewmh_state(c);
     ewmh_actions(c);
     XMapWindow(dpy, w);
@@ -1166,18 +1188,20 @@ static void manage(Window w, bool existing)
 void client_manage(Window w, bool existing)
 {
     if (existing) {
-        manage(w, true);
+        manage(w, true, NULL);
         return;
     }
     Window r, parent = None, *kids = NULL;
     unsigned int n;
+    Place place;
+    const bool back = claim(w, &place);
     XGrabServer(dpy);
     trap_errors();
     if (!XQueryTree(dpy, w, &r, &parent, &kids, &n)) parent = None;
     if (kids) XFree(kids);
     if (parent != root) XMapWindow(dpy, w);  /* すでに別の親へ移っている。開く要求だけを代わりに果たす */
     untrap_errors();
-    if (parent == root) manage(w, false);
+    if (parent == root) manage(w, false, back ? &place : NULL);
     XUngrabServer(dpy);
 }
 

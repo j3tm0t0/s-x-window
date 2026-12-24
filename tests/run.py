@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Xvfb の中でウィンドウマネージャを動かし、枠の絵柄と操作を調べる。使い方: run.py <s-x-window のパス> [試験の名前...]"""
+import atexit
+import fcntl
 import os
+import pty
+import pwd
+import select
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import traceback
 
@@ -18,6 +24,10 @@ WM = os.path.abspath(sys.argv[1])
 K, D, L, W, G = (3, 3, 3), (0x75, 0x7C, 0x7C), (0xAA, 0xB9, 0xB9), (0xDE, 0xEE, 0xEE), (3, 0xEE, 3)
 NAMES = {K: "K", D: "D", L: "L", W: "W", G: "G"}
 
+
+# /tmp にあるアプリは、画面の登録に書かれない。ほかの利用者が書き換えられないところに置く
+tempfile.tempdir = tempfile.mkdtemp(prefix=".sxw-test-", dir=pwd.getpwuid(os.getuid()).pw_dir)
+atexit.register(shutil.rmtree, tempfile.tempdir, True)
 
 ORIGINAL_CONF = os.path.join(tempfile.mkdtemp(), "config")
 with open(ORIGINAL_CONF, "w") as f:
@@ -49,7 +59,7 @@ def rows(*labels):
     return {name: 16 * i + 10 for i, name in enumerate(labels)}
 
 
-LOGO = rows("シェル情報", "メモリ情報", "全クローズ", "", "再起動", "終了")
+LOGO = rows("シェル情報", "メモリ情報", "画面状態の記憶", "クリップボード", "全クローズ", "", "再起動", "終了")
 MACHINE = rows("文書編集", "コンソール", "文字選択", "電卓", "時計", "コントロールパネル", "ブラウザ")
 
 class Session:
@@ -71,7 +81,7 @@ class Session:
             self.start_wm()
 
     def env(self):
-        return dict(os.environ, PATH=FAKE_BIN + ":" + os.environ["PATH"], DISPLAY=self.name, LC_ALL="C.UTF-8", HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent")
+        return dict(os.environ, PATH=FAKE_BIN + ":" + os.environ["PATH"], DISPLAY=self.name, LC_ALL="C.UTF-8", HOME="/nonexistent", XDG_CONFIG_HOME="/nonexistent", XDG_STATE_HOME="/nonexistent")
 
     def start_wm(self, *extra):
         self.log = tempfile.TemporaryFile("w+")
@@ -105,7 +115,8 @@ class Session:
                 self.wm.send_signal(signal.SIGTERM)
             code = self.wm.wait(10)
             self.log.seek(0)
-            err = self.log.read()
+            # WM から開いたアプリを、試験が切断したとき
+            err = "".join(x for x in self.log if "KillClient" not in x and "explicit kill" not in x).strip()
         self.d.close()
         self.xvfb.kill()
         self.xvfb.wait()
@@ -2746,9 +2757,9 @@ def menu_looks(t):
     t.grab()
     px = lambda i, j: t.px(x + i * s, y + j * s)
     eq([px(i, 1) for i in range(1, 152)], [W] * 151)
-    eq([px(1, j) for j in range(1, 98)], [W] * 97)
-    eq([px(i, 98) for i in range(1, 153)], [K] * 152)
-    eq([px(152, j) for j in range(2, 99)], [K] * 97)
+    eq([px(1, j) for j in range(1, 130)], [W] * 129)
+    eq([px(i, 130) for i in range(1, 153)], [K] * 152)
+    eq([px(152, j) for j in range(2, 131)], [K] * 129)
     eq({px(i, 18) for i in range(2, 13)}, {D})
     eq({px(i, 33) for i in range(80, 152)}, {D})
     eq({px(i, 34) for i in range(2, 152)}, {L})
@@ -2981,7 +2992,7 @@ def long_press(t):
     s = t.s
     win = t.window(200 * s, 100 * s, "w", pos=(200 * s, 100 * s), delete=True)
     n = len(t.root.query_tree().children)
-    for x, y, rows in ((300, 110, 2), (700, 400, 1), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
+    for x, y, rows in ((300, 110, 2), (700, 400, 2), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
         t.move(x * s, y * s)
         t.press()
         t.move((x + 1) * s, y * s)                      # 指は少し揺れる
@@ -3087,7 +3098,7 @@ BITMAP
         eq(win.get_attributes().map_state, X.IsViewable)
         u.press_menu(22, 45, 10)                        # X68000 本体のメニュー
         wait(lambda: os.path.exists(tmp + "/menu"), "menu のコマンドが動かない")
-        u.press_menu(700, 450, 16 + 10)                 # 背景のメニュー。整頓の下に足す
+        u.press_menu(700, 450, 16 * 2 + 10)             # 背景のメニュー。整頓の下に足す
         wait(lambda: os.path.exists(tmp + "/desk"), "背景のメニューのコマンドが動かない")
         os.remove(tmp + "/started")
         u.press_menu(22, 15, LOGO["再起動"])               # 再起動では startup を実行しない
@@ -3842,9 +3853,12 @@ def about(t):
 def app_window(t, name):
     """開いている付属アプリのウィンドウ。なければ None"""
     for f in t.root.query_tree().children:
-        for c in f.query_tree().children:
-            if c.get_wm_class() == (name, "S-x-window"):
-                return c
+        try:
+            for c in f.query_tree().children + [f]:     # WM が動いていなければ、枠がない
+                if c.get_wm_class() == (name, "S-x-window"):
+                    return c
+        except (error.BadWindow, error.BadDrawable):    # 調べている間に閉じた
+            pass
     return None
 
 
@@ -3916,7 +3930,7 @@ def clipboard(t):
     return bytes(p.value).decode() if p else None
 
 
-def own_clipboard(t, data, kind="UTF8_STRING"):
+def own_clipboard(t, data, kind="UTF8_STRING", more=(), quiet=False):
     """クリップボードに data を置く。別のプロセスで動かす"""
     code = f"""
 import sys
@@ -3935,8 +3949,10 @@ while True:
     if e.type != X.SelectionRequest:
         continue
     prop = e.property
+    if {quiet!r} and e.target == a("TIMESTAMP"):
+        continue
     if e.target == a("TARGETS"):
-        e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r})])
+        e.requestor.change_property(prop, Xatom.ATOM, 32, [a("TARGETS"), a({kind!r}), *{more!r}])
     elif e.target == a({kind!r}):
         e.requestor.change_property(prop, a({kind!r}), 8, {data!r})
     else:
@@ -3948,6 +3964,104 @@ while True:
     p = subprocess.Popen([sys.executable, "-c", code], env=t.env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     t.procs.append(p)
     eq(p.stdout.readline(), b"ok\n")
+    return p
+
+
+@test()
+def clipboard_drains_incr(t):
+    """分けて送られてきた中身が大きすぎても、最後まで受け取る。途中でやめると、送る側が待ち続ける"""
+    code = """
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+a = d.intern_atom
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+text, left, to = a("UTF8_STRING"), -1, None
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionRequest:
+        if e.target == a("TARGETS"):
+            e.requestor.change_property(e.property, Xatom.ATOM, 32, [a("TARGETS"), text])
+        elif e.target == text and left < 0:
+            to, left = (e.requestor.id, e.property), 30
+            e.requestor.change_attributes(event_mask=X.PropertyChangeMask)
+            e.requestor.change_property(e.property, a("INCR"), 32, [30 * 65536])
+        else:
+            e.property = X.NONE
+        e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                     target=e.target, property=e.property))
+    elif e.type == X.PropertyNotify and e.state == X.PropertyDelete and to == (e.window.id, e.atom):
+        if left:
+            left -= 1
+            e.window.change_property(e.atom, text, 8, b"x" * 65536 if left else b"")
+            if not left:
+                print("sent", flush=True)
+    d.flush()
+"""
+    p = subprocess.Popen([sys.executable, "-c", code], env=t.env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+    open_app(t, "clipboard")
+    assert select.select([p.stdout], [], [], 8)[0], "最後まで受け取らない"
+    eq(p.stdout.readline(), b"sent\n")
+
+
+@test()
+def clipboard_mixed_incr(t):
+    """分けて送られてきた中身の種類が途中で変われば、受け取らない。終わりを知らせる空のものだけなら、種類が違ってもよい"""
+    code = """
+import sys
+from Xlib import X, display, Xatom
+from Xlib.protocol import event
+d = display.Display()
+a = d.intern_atom
+w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+w.set_selection_owner(a("CLIPBOARD"), X.CurrentTime)
+d.sync()
+print("ok", flush=True)
+text, raw, parts, to = a("UTF8_STRING"), a("RAW"), [], None
+while True:
+    e = d.next_event()
+    if e.type == X.SelectionRequest:
+        if e.target == text:
+            parts = ([(text, b"12"), (raw, b"34"), (text, b"")] if sys.argv[1] == "mixed" else [(text, b"12"), (raw, b"")]
+                     if sys.argv[1] == "plain" else [(text, b"12")])
+            to = e.requestor.id, e.property
+            e.requestor.change_attributes(event_mask=X.PropertyChangeMask)
+            e.requestor.change_property(e.property, a("INCR"), 32, [4])
+        else:
+            e.property = X.NONE
+        e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                     target=e.target, property=e.property))
+    elif e.type == X.PropertyNotify and e.state == X.PropertyDelete and to == (e.window.id, e.atom) and parts:
+        kind, data = parts.pop(0)
+        e.window.change_property(e.atom, kind, 8, data)
+    d.flush()
+"""
+    open_app(t, "calc")
+    for how, want in (("mixed", b"0"), ("plain", b"12")):
+        p = subprocess.Popen([sys.executable, "-c", code, how], env=t.env(), stdout=subprocess.PIPE)
+        t.procs.append(p)
+        eq(p.stdout.readline(), b"ok\n")
+        t.key("Control_L", "v")
+        t.settle(1)
+        t.key("Control_L", "c")
+        t.settle(0.3)
+        eq((how, clipboard(t).encode()), (how, want))
+        p.kill()
+    p = subprocess.Popen([sys.executable, "-c", code, "stalled"], env=t.env(), stdout=subprocess.PIPE)   # 途中で止まる
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+    t.run(t.wm_path, "-scale", "1", "-app", "clipboard")
+    wait(lambda: app_window(t, "clipboard"), "開かない")
+    t.settle(0.5)
+    began = time.time()
+    t.key("Escape")                                     # 5 秒待つ間も閉じられる
+    wait(lambda: not app_window(t, "clipboard"), "閉じない")
+    assert time.time() - began < 2, "すぐに閉じない"
 
 
 @test()
@@ -4118,6 +4232,1323 @@ def meminfo_app(t):
         for left, right in ((20, 100), (100, 168)):
             assert any(t.px(x + i * t.s, y + (22 + 16 + 20 * row + j) * t.s) == K
                        for i in range(left, right) for j in range(12)), f"{row + 1} 行目に文字がない"
+
+
+@test(1, 2)
+def chars_app(t):
+    s = t.s
+    t.press_menu(22, 45, MACHINE["文字選択"])
+    wait(lambda: app_window(t, "chars"), "文字選択が開かない")
+    t.settle(0.4)
+    x, y, w, h = t.frame(app_window(t, "chars"))
+    eq((w, h), (396 * s, 222 * s))
+    x, y = x + s, y + 22 * s
+    t.move(0, 0)
+    t.check(x, y, [(K, 12, 5, 380, 5), (W, 13, 126, 381, 126), (W, 26, 11, 29, 119), (K, 62, 10, 353, 10),
+                   (W, 64, 12, 80, 12), (K, 81, 13, 81, 28), (K, 83, 29, 99, 29), (W, 358, 10, 358, 120),
+                   (K, 374, 12, 375, 122), (W, 12, 150, 381, 160), (W, 334, 179, 374, 179), (K, 375, 180, 375, 196)])
+
+    def cell(row, col):
+        t.click(x + (64 + 18 * col + 9) * s, y + (12 + 18 * row + 9) * s)
+
+    def send():
+        t.click(x + 350 * s, y + 187 * s)
+        t.settle(0.1)
+        return clipboard(t)
+    cell(4, 0)                                          # 8180 は ÷
+    cell(4, 7)
+    cell(3, 15)                                         # 817F は文字がない
+    eq(send(), "÷∞")
+    t.key("BackSpace")
+    t.key("a")
+    eq(send(), "÷a")
+    t.click(x + 366 * s, y + (10 + 36) * s)             # 1 行進む
+    cell(4, 1)
+    eq(send(), "÷a¢")
+    t.click(x + 366 * s, y + (10 + 105) * s)            # 1 画面進む
+    t.key("Page_Up")
+    t.drag(x + 366 * s, y + 20 * s, x + 366 * s, y + 190 * s)       # 最後まで進む
+    cell(5, 1)
+    eq(send(), "÷a¢" + bytes((0xEA, 0xA1)).decode("shift_jis"))
+    t.drag(x + 366 * s, y + 110 * s, x + 366 * s, y - 50 * s)       # 先頭まで戻る
+    cell(2, 1)
+    eq(send()[-1], "A")
+    n = len(send())
+    t.drag(x + 366 * s, y + 20 * s, x + 366 * s, y + 190 * s)
+    t.key("space")                                      # 選んだ文字が見えていなければ、入れずに見えるところへ戻す
+    eq(len(send()), n)
+    t.key("space")
+    eq(send()[n - 1:], "AA")
+    t.key("Escape")
+    wait(lambda: not app_window(t, "chars"), "Esc で閉じない")
+
+
+@test(1, 2)
+def clipboard_app(t):
+    s = t.s
+    t.press_menu(22, 15, LOGO["クリップボード"])
+    wait(lambda: app_window(t, "clipboard"), "クリップボードが開かない")
+    win = app_window(t, "clipboard")
+    t.settle(0.4)
+    x, y, w, h = t.frame(win)
+    eq((w, h), (258 * s, (143 + 22 + 19) * s))
+    x, y = x + s, y + 22 * s
+
+    def lines():
+        """中身を描いた行の番号"""
+        t.move(0, 0)
+        t.settle(1.3)
+        t.grab()
+        return [i for i in range(7) if any(t.px(x + a * s, y + (37 + 14 * i + b) * s) == K
+                                           for a in range(4, 230) for b in range(12))]
+
+    def shows(want):
+        """返事が 1 秒より遅れると、次に尋ねるのは 5 秒後になるので、違っていれば見直す"""
+        for _ in range(6):
+            if lines() == want: return
+        eq(lines(), want)
+    shows([])                                           # 空のときの文は、薄い色で描く
+    t.check(x, y, [(K, 22, 20, 52, 20), (D, 24, 22, 51, 26), (K, 98, 20, 101, 21), (W, 0, 31, 255, 31),
+                   (K, 0, 32, 255, 32), (W, 238, 34, 253, 34), (K, 254, 36, 255, 142)])
+    own_clipboard(t, "一\n\n三".encode())
+    shows([0, 2])
+    own_clipboard(t, b"x" * 38 + b"yy")                 # 1 行に入るのは 37 文字
+    shows([0, 1])
+    t.click(x + 180 * s, y + 24 * s)                    # 16 進表示。40 バイトは 5 行
+    shows([0, 1, 2, 3, 4])
+    t.click(x + 36 * s, y + 24 * s)                     # リスト表示。TARGETS と UTF8_STRING
+    shows([0, 1])
+    own_clipboard(t, b"abc", more=(0x1ffffff0, 0, 0x1ffffff1))  # 正しくないアトムが混ざっても、ほかの名前は出す
+    time.sleep(1.2)
+    shows([0, 1])
+    t.key("Tab")                                        # 内容表示
+    own_clipboard(t, b"\x89PNG", "image/png")
+    shows([])
+    own_clipboard(t, b"caf\xe9", "STRING")               # UTF8_STRING を渡せない持ち主
+    shows([0])
+    own_clipboard(t, b"a\n\nb", quiet=True)             # TIMESTAMP に返事をしない持ち主
+    shows([0, 2])
+    p = own_clipboard(t, b"abc")
+    shows([0])
+    p.send_signal(signal.SIGSTOP)                       # 持ち主が返事をしなければ、そのことを出す
+    t.key("Tab")
+    time.sleep(1.2)
+    shows([])
+    t.key("Tab")
+    p.send_signal(signal.SIGCONT)
+    t.key("Tab")
+    own_clipboard(t, b"\n" * 30 + b"z")
+    shows([])
+    t.key("End")
+    shows([6])
+    win.configure(width=400 * s, height=250 * s)        # 大きくすると、入る分だけ戻る
+    t.settle(0.4)
+    x, y, w, h = t.frame(win)
+    eq((w, h), (402 * s, (250 + 41) * s))
+    x, y = x + s, y + 22 * s
+    t.check(x, y, [(W, 382, 34, 397, 34), (K, 398, 36, 399, 249)])
+    shows([])
+    win.configure(width=10, height=10)                  # 小さくしすぎない
+    t.settle(0.4)
+    eq(t.frame(win)[2:], (252 * s, (110 + 41) * s))
+
+
+def client_list(t):
+    return root_prop(t, "_NET_CLIENT_LIST") or []
+
+
+def client_windows(t):
+    return [t.d.create_resource_object("window", w) for w in client_list(t)]
+
+
+def state_home(t, tmp):
+    """登録した画面を tmp に置くようにして、WM を起動し直す"""
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+    t.wm_env = dict(t.env(), XDG_STATE_HOME=tmp)
+    t.start_wm()
+
+
+def stop_wm(t):
+    t.wm.send_signal(signal.SIGTERM)
+    t.wm.wait(10)
+
+
+def screen_command(cwd, *args, each=False):
+    """登録するときと同じ書き方のコマンド"""
+    q = lambda s: "'" + str(s).replace("'", "'\\''") + "'"
+    args = [shutil.which(args[0]), *args[1:]]
+    return f"cd {q(cwd)} 2>/dev/null && " + "export SXW_EACH=$$ && " * each + "exec " + " ".join(map(q, args))
+
+
+def shell_file(path, code):
+    with open(path, "w") as f:
+        f.write(code + "\n")
+    return path
+
+
+def saved_screen(tmp):
+    try:
+        with open(tmp + "/s-x-window/screen") as f:
+            return [line.rstrip("\n").split("\t") for line in f]
+    except FileNotFoundError:
+        return None
+
+
+@test(1, 2)
+def start_screen_dialog(t):
+    """スタート画面設定: 寸法、取消、終了時の登録、いまの画面の登録"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        state_home(t, tmp)
+        settings = tmp + "/s-x-window/settings"
+
+        def dialog():
+            t.move(700 * s, 400 * s)
+            t.press(3)
+            t.move(720 * s, (400 + 26) * s)
+            t.settle(0.1)
+            t.release(3)
+            wait(lambda: app_window(t, "startscreen"), "スタート画面設定が開かない")
+            t.settle(0.4)
+            x, y, w, h = t.frame(app_window(t, "startscreen"))
+            eq((w, h), (235 * s, 94 * s))
+            return x + 5 * s, y + 23 * s
+
+        def closed():
+            wait(lambda: not app_window(t, "startscreen"), "閉じない")
+        x, y = dialog()
+        t.move(0, 0)
+        t.check(x, y, [(K, 143, 20, 173, 20), (D, 145, 22, 172, 26), (K, 186, 20, 189, 21), (W, 145, 48, 174, 48),
+                       (K, 146, 65, 175, 65), (W, 16, 48, 114, 48)])
+        win = app_window(t, "startscreen")              # ほかのアプリが送ったキーは受け取らない
+        for kind in (event.KeyPress, event.KeyRelease):
+            win.send_event(kind(time=X.CurrentTime, root=t.root, window=win, child=X.NONE, root_x=0, root_y=0, event_x=5,
+                                event_y=5, state=0, same_screen=1, detail=t.d.keysym_to_keycode(XK.XK_Return)))
+        t.settle(0.3)
+        assert app_window(t, "startscreen") and not os.path.exists(settings), "送られたキーで保存した"
+        t.click(x + 158 * s, y + 24 * s)                # する
+        t.click(x + 200 * s, y + 57 * s)                # 取消
+        closed()
+        assert not os.path.exists(settings), "取消なのに保存した"
+        x, y = dialog()
+        t.click(x + 158 * s, y + 24 * s)
+        t.click(x + 160 * s, y + 57 * s)                # 設定
+        closed()
+        with open(settings) as f:
+            eq(f.read(), "always 0\nat-exit 1\n")
+        open_app(t, "clock")
+        x, y = dialog()
+        t.check(x, y, [(K, 143, 20, 146, 21), (D, 188, 22, 215, 26)])
+        t.click(x + 60 * s, y + 57 * s)                 # 現在の画面を登録。ダイアログ自身は含まない
+        closed()
+        wait(lambda: saved_screen(tmp), "登録しない")
+        eq([r[1:] for r in saved_screen(tmp)], [["clock", "S-x-window", 'exec "$SXW_SELF" -app clock']])
+        with open(settings, "w") as f:                  # 開いた後で、もう一方の設定が変わっても戻さない
+            f.write("always 0\nat-exit 0\n")
+        x, y = dialog()
+        with open(settings, "w") as f:
+            f.write("always 1\nat-exit 0\n")
+        t.click(x + 158 * s, y + 24 * s)
+        t.click(x + 160 * s, y + 57 * s)
+        closed()
+        with open(settings) as f:
+            eq(f.read(), "always 1\nat-exit 1\n")
+        with open(settings, "w") as f:
+            f.write("always 0\nat-exit 0\n")
+        os.remove(tmp + "/s-x-window/screen")
+        os.mkdir(tmp + "/s-x-window/screen")
+        x, y = dialog()                                 # 書けなければ、閉じずに知らせる
+        t.click(x + 60 * s, y + 57 * s)
+        t.settle(0.5)
+        assert app_window(t, "startscreen"), "登録できなかったのに閉じた"
+        t.key("Escape")
+        closed()
+        stop_wm(t)
+        t.start_wm()                                    # 標準エラー出力に書いたエラーを捨てる
+
+
+@test()
+def session_restore(t):
+    """終了したときの画面を、次に起動したときに開き直す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        open_app(t, "calc")
+        open_app(t, "clipboard")
+        t.run("xterm", "-geometry", "30x5+300+200", "-T", "it's", "-e", "sleep 100")
+        t.run("xclock", "-geometry", "100x100+500+50")
+        wait(lambda: len(client_list(t)) == 4, "開かない")
+        t.settle(0.5)
+        calc, clip = app_window(t, "calc"), app_window(t, "clipboard")
+        change_state(t, clip, 1, *MAX)
+        x, y, _, _ = t.frame(calc)
+        t.drag(x + 4, y + 100, x + 4 + 333, y + 100 + 77)
+        before = {t.frame(w) for w in client_windows(t)}
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq(sorted(r[1] for r in rows), ["calc", "clipboard", "xclock", "xterm"])
+        assert "'it'\\''s'" in [r[3] for r in rows if r[1] == "xterm"][0], rows
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "calc"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 4, "開き直さない")
+        t.settle(0.8)
+        eq({t.frame(w) for w in client_windows(t)}, before)
+        clip = app_window(t, "clipboard")
+        change_state(t, clip, 0, *MAX)
+        eq(t.frame(clip)[2:], (258, 184))
+        for w in client_windows(t):
+            w.kill_client()
+        t.d.sync()
+        wait(lambda: not client_list(t), "閉じない")
+        open_app(t, "calc")                             # 後から開いたものは、ふつうの位置に開く
+        assert t.frame(app_window(t, "calc"))[:2] != (x + 333, y + 77)
+
+
+@test()
+def session_real_command(t):
+    """登録するのは、X サーバーが知っているプロセスのコマンド。アプリが書いた WM_COMMAND と _NET_WM_PID は使わない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # 開かないままのアプリ
+            true = screen_command(tmp, "true")
+            f.write(f"1 2 30 40 0 7\tgone\tGone\t{true}\n5 6 30 40 0 -7\tother\tGone\t{true}\n1 2 30 40 0 7\tgone\tGone\t\n")
+        state_home(t, tmp)
+        code = ("import sys, time; from Xlib import X, Xatom, display; d = display.Display(); "
+                "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); w.set_wm_class('forged', 'Forged'); "
+                "w.change_property(d.intern_atom('WM_COMMAND'), Xatom.STRING, 8, b'evil\\0'); "
+                "w.change_property(d.intern_atom('_NET_WM_PID'), Xatom.CARDINAL, 32, [int(sys.argv[1])]); "
+                "w.map(); d.sync(); time.sleep(100)")
+        with open(tmp + "/forged.py", "w") as f:
+            f.write(code)
+        args = ["python3", tmp + "/forged.py", str(t.wm.pid)]
+        t.procs.append(subprocess.Popen(args, env=t.env()))
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        far = t.window(100, 60, "far")
+        far.set_wm_class("far", "Far")
+        far.change_property(t.d.intern_atom("WM_CLIENT_MACHINE"), Xatom.STRING, 8, b"another-host")    # ssh -X で開いたもの
+        t.d.sync()
+        stop_wm(t)
+        forged, *gone = saved_screen(tmp)                       # 待っている間は残す。番号は重ならない
+        eq([r[1:] for r in gone], [["gone", "Gone", true], ["other", "Gone", true], ["gone", "Gone", ""]])
+        a, b, c = (int(r[0].split()[5]) for r in gone)
+        assert a == c and a < 0 and b < 0 and a != b, (a, b, c)
+        eq(forged[1:3], ["forged", "Forged"])
+        eq(shlex.split(forged[3]), ["cd", os.getcwd(), "2>/dev/null", "&&", "exec", shutil.which("python3"), *args[1:]])
+
+
+@test()
+def session_same_class(t):
+    """同じ種類のウィンドウが、登録と違う順で開いても取り違えない。もう開いているものは、開かない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        def rows(*rows):
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.writelines("\t".join(r) + "\n" for r in rows)
+        def positions():
+            return sorted(t.frame(w)[:2] for w in client_windows(t))
+        late = screen_command(tmp, "sh", shell_file(tmp + "/late.sh", "sleep 1.5; exec xclock -geometry 60x60"))
+        rows(("50 60 100 100 0 0", "xclock", "XClock", late),
+             ("300 200 120 120 0 0", "xclock", "XClock", screen_command(tmp, "xclock")))
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        eq(positions(), [(300, 200)])
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        eq(positions(), [(50, 60), (300, 200)])
+        t.wm.kill()                                     # 異常終了。ウィンドウは残る
+        t.wm.wait()
+        t.settle(0.3)
+        rows(("50 60 100 100 0 0", "xclock", "XClock", screen_command(tmp, "xclock", "-geometry", "60x60")),
+             ("300 200 120 120 0 0", "xclock", "XClock", screen_command(tmp, "xclock")),
+             ("400 50 145 149 0 0", "calc", "S-x-window", 'exec "$SXW_SELF" -app calc'))
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 3, "開かない")
+        t.settle(0.8)
+        eq((len(client_list(t)), t.frame(app_window(t, "calc"))[:2]), (3, (400, 50)))
+
+
+@test()
+def session_two_windows_each(t):
+    """2 つのウィンドウを開くプロセスが 2 つあり、登録と違う順で開いても、位置を取り違えない。プロセスの中の順も問わない"""
+    code = """
+import sys, time
+from Xlib import X, display
+d = display.Display()
+time.sleep(float(sys.argv[1]))
+for i in (1, 0):
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class("two" + str(i), "Two")
+    w.set_wm_name(sys.argv[2] + str(i))
+    w.map()
+    d.sync()
+    time.sleep(0.2)
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/two.py", "w") as f:
+            f.write(code)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for n, (name, delay) in enumerate((("a", 1.5), ("b", 0))):
+                for i in range(2):
+                    cmd = screen_command(tmp, sys.executable, "two.py", delay, name) if not i else ""
+                    f.write(f"{100 + 200 * i} {100 + 150 * n} 80 50 0 {n + 1}\ttwo{i}\tTwo\t{cmd}\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 4, "開かない")
+        t.settle(0.5)
+        eq({w.get_wm_name(): t.frame(w)[:2] for w in client_windows(t)},
+           {"a0": (100, 100), "a1": (300, 100), "b0": (100, 250), "b1": (300, 250)})
+        t.wm.kill()                                     # もう開いているウィンドウは、開き直さない
+        t.wm.wait()
+        t.settle(0.3)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for i in range(2):
+                cmd = f"cd '{tmp}' 2>/dev/null && exec '{sys.executable}' 'two.py' '1.5' 'a'" if not i else ""
+                f.write(f"100 100 80 50 0 1\ttwo{i}\tTwo\t{cmd}\n")
+        t.start_wm()
+        t.settle(2.5)
+        eq(len(client_list(t)), 4)
+
+
+@test()
+def session_packaged(t):
+    """snap のアプリは snap run で、D-Bus から起動されたアプリは --gapplication-service を除いて登録する"""
+    if os.geteuid() or os.path.exists("/snap"):         # Docker の中だけで確かめる
+        return
+    code = """
+import sys, time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class(sys.argv[1], "App")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        try:
+            os.makedirs("/snap/web/1")
+            shutil.copy(os.path.realpath(sys.executable), "/snap/web/1/python")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            for exe, name, env in (("/snap/web/1/python", "good", "web"), ("/snap/web/1/python", "bad", "web;x"),
+                                   (sys.executable, "plain", "web")):
+                t.procs.append(subprocess.Popen([exe, tmp + "/app.py", name],
+                                                env=dict(t.env(), SNAP_INSTANCE_NAME=env, PYTHONHOME=sys.base_prefix)))
+            wait(lambda: len(client_list(t)) == 3, "開かない")
+            stop_wm(t)
+        finally:
+            shutil.rmtree("/snap")
+        rows = {r[1]: r[3] for r in saved_screen(tmp)}
+        eq((sorted(rows), rows["good"]), (["good", "plain"], "exec snap run web"))
+        assert rows["plain"].endswith(" 'plain'"), rows
+
+
+@test()
+def session_relative(t):
+    """相対パスで実行したアプリは、絶対パスで登録する。作業ディレクトリを変えていて、別のファイルになるなら登録しない"""
+    code = """
+import os, sys, time
+from Xlib import X, display
+if sys.argv[1] == "moved":
+    os.chdir("/")
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class(sys.argv[1], "App")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        shutil.copy(os.path.realpath(sys.executable), tmp + "/python")
+        runnable(tmp + "/python")
+        for name in ("stayed", "moved"):
+            t.procs.append(subprocess.Popen(["./python", tmp + "/app.py", name], cwd=tmp,
+                                            env=dict(t.env(), PYTHONHOME=sys.base_prefix)))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq([(r[1], shlex.split(r[3])[5]) for r in rows], [("stayed", tmp + "/./python")])
+        os.remove(tmp + "/s-x-window/screen")
+        t.start_wm()                                    # 絶対パスのスクリプトに、相対パスの引数を渡したとき
+        for p in t.procs:
+            if p.args[0] == "./python":
+                p.kill()
+        wait(lambda: not client_list(t), "閉じない")
+        for name in ("stayed", "moved"):
+            t.procs.append(subprocess.Popen([shutil.which("python3"), tmp + "/app.py", name, "docs/data.txt"], cwd=tmp,
+                                            env=dict(t.env(), PWD=tmp)))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq([r[1] for r in saved_screen(tmp)], ["stayed"])
+        for p in t.procs:
+            p.kill()
+        t.settle(0.3)
+        os.remove(tmp + "/s-x-window/screen")
+        t.start_wm()                                    # PATH の違うところで実行したアプリは、実際のファイルで登録する
+        os.rename(tmp + "/python", tmp + "/xclock")
+        t.procs.append(subprocess.Popen(["xclock", tmp + "/app.py", "path"], cwd="/",
+                                        env=dict(t.env(), PYTHONHOME=sys.base_prefix, PATH=tmp + ":/usr/bin:/bin"),
+                                        executable=tmp + "/xclock"))
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        stop_wm(t)
+        eq([(r[1], shlex.split(r[3])[5]) for r in saved_screen(tmp)], [("path", tmp + "/xclock")])
+        t.procs[-1].kill()
+        t.settle(0.3)
+        os.remove(tmp + "/s-x-window/screen")
+        t.start_wm()                                    # まだ保存していないファイルを開いているアプリも登録する
+        with open(tmp + "/edit.c", "w") as f:
+            f.write("""#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <unistd.h>
+int main(int n, char **v) {
+    Display *d = XOpenDisplay(0);
+    Window w = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, 80, 50, 0, 0, 0);
+    XSetClassHint(d, w, &(XClassHint){"edit", "Edit"});
+    XMapWindow(d, w);
+    XFlush(d);
+    sleep(100);
+    return n + !v;
+}
+""")
+        subprocess.run(["cc", tmp + "/edit.c", "-o", tmp + "/edit", "-lX11"], check=True)
+        os.mkdir(tmp + "/docs")
+        for arg in (tmp + "/new.txt", "docs/new.txt", "none/new.txt", "'" * 40000, "app.py", "deleted"):  # 「'」が並ぶものは、書くと長すぎる
+            at = tmp
+            if arg == "deleted":                        # 作業ディレクトリが消え、紛らわしい名前のものがある
+                at = tmp + "/gone"
+                os.mkdir(at)
+            pwd = "/" if arg in ("none/new.txt", "app.py") else at      # 作業ディレクトリを変えたもの
+            t.procs.append(subprocess.Popen([tmp + "/edit", arg], cwd=at, env=dict(t.env(), PWD=pwd)))
+        os.rmdir(tmp + "/gone")
+        os.mkdir(tmp + "/gone (deleted)")
+        # 引数に直接書いたプログラムは、何を実行するか調べられないので登録しない
+        t.procs.append(subprocess.Popen(["python3", "-c", "import time; from Xlib import X, display; d = display.Display(); "
+                                         "w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent); "
+                                         "w.set_wm_class('inline', 'Inline'); w.map(); d.sync(); time.sleep(100)  # " + "x" * 300],
+                                        env=dict(t.env(), PWD=os.getcwd())))
+        for name in ("here", "elsewhere"):              # スクリプトの場所が確かなものだけを登録する
+            t.procs.append(subprocess.Popen(["python3", "app.py", name], cwd=tmp,
+                                            env=dict(t.env(), PWD=tmp if name == "here" else "/")))
+        t.procs.append(subprocess.Popen(["python3", "-mapp", "joined"], cwd=tmp, env=dict(t.env(), PWD="/")))
+        os.symlink(os.path.realpath(sys.executable), tmp + "/alias")
+        t.procs.append(subprocess.Popen([tmp + "/alias", "app.py", "alias"], cwd=tmp, env=dict(t.env(), PWD="/")))
+        wait(lambda: len(client_list(t)) == 11, "開かない")
+        stop_wm(t)
+        eq(sorted(shlex.split(r[3])[6] for r in saved_screen(tmp)), sorted([tmp + "/new.txt", "docs/new.txt", "app.py"]))
+
+
+@test()
+def session_dbus_app(t):
+    """D-Bus から起動されたアプリは、ウィンドウの数だけコマンドを実行し、1 つのプロセスが開いても元の位置に戻す"""
+    code = f"""#!{sys.executable}
+import os, sys, time
+from Xlib import X, display
+here = os.path.dirname(os.path.abspath(__file__))
+if sys.argv[1:] == ["--gapplication-service"]:
+    count = 2
+else:
+    open(here + "/ran" + str(os.getpid()), "w").close()
+    time.sleep(0.3)
+    first = min(f for f in os.listdir(here) if f.startswith("ran"))
+    count = 2 if first == "ran" + str(os.getpid()) else 0
+d = display.Display()
+for i in range(count):
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class("svc", "Svc")
+    w.set_wm_normal_hints(flags=1, x=0, y=0)
+    w.map()
+    d.sync()
+    time.sleep(0.3)
+time.sleep(100 if count else 0)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/svc", "w") as f:
+            f.write(code)
+        os.chmod(tmp + "/svc", 0o755)
+        runnable(tmp + "/svc")
+        state_home(t, tmp)
+        t.run(tmp + "/svc", "--gapplication-service")
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        a, b = client_windows(t)
+        a.configure(x=100, y=100)
+        b.configure(x=400, y=250)
+        t.settle()
+        at = {t.frame(w)[:2] for w in (a, b)}
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq((len(rows), "gapplication" in str(rows), rows[0][3]), (2, False, rows[1][3]))
+        for p in t.procs:
+            p.terminate()
+        t.settle(0.5)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.5)
+        eq({t.frame(w)[:2] for w in client_windows(t)}, at)
+        stop_wm(t)
+        eq(saved_screen(tmp), rows)                     # 開き直したものも、ウィンドウの数だけ登録する
+        t.wm_args = ["-config", tmp + "/config"]        # startup に書いてあれば登録しない
+        with open(tmp + "/config", "w") as f:
+            f.write(f"startup sleep 0; env -u NOTHING nice -n 1 {tmp}/alias\n")
+        os.symlink(tmp + "/svc2/svc", tmp + "/alias")   # 別名でも見分ける
+        os.mkdir(tmp + "/svc2")
+        shutil.copy("/bin/true", tmp + "/svc2/svc")
+        os.remove(tmp + "/s-x-window/screen")
+        for w in t.root.query_tree().children:
+            try:
+                if w.get_wm_class() == ("svc", "Svc"):
+                    w.kill_client()
+                    t.d.sync()
+            except error.BadWindow:                     # 1 つ目と一緒に消えた
+                pass
+        t.run(tmp + "/svc", "--gapplication-service")   # s-x-window より前に開いたので、名前で見分ける
+        t.settle(1.5)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq(saved_screen(tmp), [])
+        os.makedirs(tmp + "/share/applications")        # ランチャーから起動しても見分ける
+        with open(tmp + "/share/applications/org.x.Svc.desktop", "w") as f:
+            f.write(f"[Desktop Action new]\nExec=true\n[Desktop Entry]\nName=S\nExec=env A=1 {tmp}/svc %U\n")
+        with open(tmp + "/config", "w") as f:
+            f.write("startup gio open /nowhere; false && gtk-launch org.x.Svc\n")
+        t.wm_env["XDG_DATA_DIRS"] = tmp + "/share"
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq(saved_screen(tmp), [])
+        with open(tmp + "/config", "w") as f:           # 引数に名前があるだけなら登録する
+            f.write("startup true svc\nstartup env X=1 true svc\n")
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        stop_wm(t)
+        eq(len(saved_screen(tmp)), 2)
+
+
+@test()
+def session_startup_setsid(t):
+    """startup から別のセッションで起動したものも登録しない。同じ環境変数を引き継いだほかのアプリは登録する"""
+    def body(u, tmp):
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        stop_wm(u)
+        u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+        u.start_wm()
+        wait(lambda: len(client_list(u)) >= 1, "開かない")
+        master, slave = pty.openpty()                   # startup の端末から開いたもの
+        u.procs.append(subprocess.Popen(["xterm"], env=dict(u.env(), SXW_FROM_STARTUP="1"), stderr=subprocess.DEVNULL,
+                                        start_new_session=True, pass_fds=[slave],
+                                        preexec_fn=lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0)))
+        wait(lambda: any(w.get_wm_class()[0] == "xterm" for w in client_windows(u)), "開かない")
+        u.settle(0.3)
+        stop_wm(u)
+        eq([r[1] for r in saved_screen(tmp)], ["xterm"])
+        u.start_wm()                                    # もう開いているので、開き直さない
+        u.settle(1.5)
+        eq([w.get_wm_class()[0] for w in client_windows(u)].count("xterm"), 1)
+        os.close(master)
+        os.close(slave)
+    for text in ("startup setsid -f xclock\n", "startup sh '@/launch.sh'\n"):
+        with_config(text, body, files={"launch.sh": "setsid xclock &\n"})
+
+
+@test()
+def session_startup_dbus(t):
+    """startup のランチャーを通して D-Bus から起動されたアプリも登録しない"""
+    code = """#!/usr/bin/env python3
+import os, sys, time
+from Xlib import X, display
+while not os.path.exists(os.path.dirname(os.path.abspath(__file__)) + "/go"):
+    time.sleep(0.1)
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("svc", "Svc")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    def body(u, tmp):
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        stop_wm(u)
+        os.remove(tmp + "/go")
+        u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+        u.procs.append(subprocess.Popen([sys.executable, tmp + "/svc", "--gapplication-service"], env=u.env(),
+                                        stderr=subprocess.DEVNULL))
+        u.start_wm()
+        wait(lambda: len(client_list(u)) == 1, "開かない")
+        u.settle(0.3)
+        stop_wm(u)
+        eq(saved_screen(tmp), [])
+        u.start_wm()                                    # 起動し直しても覚えている
+        u.settle(0.5)
+        stop_wm(u)
+        eq(saved_screen(tmp), [])
+    with_config("startup touch '@/go'\n", body, files={"svc": code})
+
+
+@test()
+def session_same_class_order(t):
+    """同じプロセスが開いた同じ種類のウィンドウは、重なり順が変わっていても、開いた順に登録する。値を取るオプションがあってもよい"""
+    code = """import time
+from Xlib import X, display
+d = display.Display()
+made = [d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent) for i in range(2)]
+for i, w in enumerate(reversed(made)):                  # 作った順と、開く順は違う
+    w.set_wm_class("a", "A")
+    w.set_wm_name(str(i))
+    w.map()
+    d.sync()
+    time.sleep(0.2)
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        t.procs.append(subprocess.Popen(["python3", "-W", "ignore", tmp + "/app.py", "x"], env=t.env()))
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+
+        def places():
+            return {w.get_wm_name(): t.frame(w)[:2] for w in client_windows(t)}
+        for w in client_windows(t):
+            w.configure(x=100 + 300 * int(w.get_wm_name()), y=200)
+        t.settle()
+        for w in client_windows(t):
+            if w.get_wm_name() == "0":                  # 先に開いたほうを前に出す
+                x, y, _, _ = t.frame(w)
+                t.click(x + 60, y + 8)
+        at = places()
+        restart = [w.id for w in client_windows(t)]
+        t.press_menu(22, 15, LOGO["再起動"])            # 再起動しても、開いた順を覚えている
+        time.sleep(0.7)
+        t.settle()
+        eq([w.id for w in client_windows(t)], restart)
+        stop_wm(t)
+        eq(len(saved_screen(tmp)), 2)
+        for p in t.procs:
+            p.terminate()
+        t.settle(0.5)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.5)
+        eq(places(), at)
+
+
+@test()
+def session_unmaximized_venv(t):
+    """最大化して開くアプリを戻して登録すると、戻した大きさで開く。仮想環境の Python は、そこにあるもので開き直す"""
+    code = """import time
+from Xlib import X, Xatom, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 200, 100, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.change_property(d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32,
+                  [d.intern_atom("_NET_WM_STATE_MAXIMIZED_VERT"), d.intern_atom("_NET_WM_STATE_MAXIMIZED_HORZ")])
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(tmp + "/s-x-window")
+        os.mkdir(tmp + "/bin")
+        os.symlink(shutil.which("python3"), tmp + "/bin/python3")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        t.procs.append(subprocess.Popen(["python3", tmp + "/app.py"], executable=tmp + "/bin/python3",
+                                        env=dict(t.env(), PATH=tmp + "/bin:" + t.env()["PATH"])))
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        win = client_windows(t)[0]
+        assert t.frame(win)[2] > 500
+        change_state(t, win, 0, *MAX)
+        at = t.frame(win)
+        stop_wm(t)
+        assert f"exec '{tmp}/bin/python3' " in saved_screen(tmp)[0][3], saved_screen(tmp)
+        win.kill_client()
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.5)
+        eq(t.frame(client_windows(t)[0]), at)
+
+
+@test()
+def session_slow_to_open(t):
+    """開くのが遅いアプリを開き直している間に、同じコマンドを自分で実行しても、登録した位置を取られない"""
+    code = """import os, sys, time
+from Xlib import X, display
+slow = not os.path.exists("quick")
+if slow and os.path.exists("fork"):                     # 起動したプロセスは終わり、セッションも分ける
+    if os.fork():
+        sys.exit()
+    os.setsid()
+time.sleep(2.5 if slow else 0)
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.set_wm_name("slow" if slow else "quick")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    for fork in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
+            if fork:
+                open(tmp + "/fork", "w").close()
+            state_home(t, tmp)
+            time.sleep(1)
+            open(tmp + "/quick", "w").close()
+            t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+            wait(lambda: len(client_list(t)) == 2, "開かない")
+            t.settle(0.3)
+            eq({w.get_wm_name(): t.frame(w)[:2] == (400, 300) for w in client_windows(t)}, {"slow": True, "quick": False})
+            for w in client_windows(t):
+                w.kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_shared_place(t):
+    """ほかの利用者が書き換えられるところにあるものを実行するアプリは、登録しない"""
+    code = """import sys, time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class(sys.argv[1], "A")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    python = shutil.which("python3")
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/tmp") as shared:
+        os.mkdir(tmp + "/s-x-window")
+        state_home(t, tmp)
+        for at in (tmp, shared):
+            with open(at + "/app.py", "w") as f:
+                f.write(code)
+            with open(at + "/run", "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(at + "/run", 0o755)
+        os.symlink(shared + "/app.py", tmp + "/link.py")
+        os.symlink(shared + "/gone", tmp + "/dangling")
+        os.symlink(shared + "/app.py", tmp + "/module.py")
+        os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
+        os.symlink(shared + "/app.py", tmp + "/-app.py")
+        os.mkfifo(shared + "/fifo")
+        os.symlink(shared + "/run", tmp + "/linked.sh")
+        os.symlink(shared + "/run", tmp + "/linked file")
+        shutil.copy(tmp + "/run", tmp + "/own.sh")
+        os.mkdir(tmp + "/my share")
+        shutil.copy(tmp + "/run", tmp + "/my share")
+        os.chmod(tmp + "/my share", 0o777)
+        shutil.copy(tmp + "/app.py", tmp + "/-own.py")
+        os.mkdir(tmp + "/deep")
+        os.symlink(shared + "/app.py", tmp + "/deep/__main__.py")
+        os.mkdir(shared + "/pack")
+        for at in (shared, tmp):
+            open(at + "/a b.txt", "w").close()
+        os.symlink(tmp + "/app.py", shared + "/middle")     # リンクの途中だけが、書き換えられるところにある
+        os.symlink(shared + "/middle", tmp + "/twice.py")
+        os.mkdir(tmp + "/open")
+        shutil.copy(tmp + "/app.py", tmp + "/open")
+        os.chmod(tmp + "/open", 0o777)
+        shutil.copytree(tmp + "/open", tmp + "/team")
+        os.chmod(tmp + "/team", 0o775)
+        shutil.copytree(tmp + "/open", tmp + "/mine")
+        os.chmod(tmp + "/mine", 0o775)
+        if not os.getuid():
+            os.chown(tmp + "/team", 0, 100)             # 利用者のいるグループ (users)
+            subprocess.run(["useradd", "-M", "-g", "100", "sxw-other"], check=False, capture_output=True)
+        for args, cwd in (((tmp + "/app.py", "ok"), tmp), ((tmp + "/app.py", "ok4", "sh " + tmp + "/run /dev/null"), tmp),
+                          ((tmp + "/app.py", "m", "cd " + shared + " && ./run"), tmp),
+                          ((tmp + "/app.py", "v", shared + "/a b.txt"), tmp), ((tmp + "/app.py", "w", "--log=" + shared + "/a b.txt"), tmp),
+                          ((tmp + "/app.py", "ok5", "--log=" + tmp + "/a b.txt", tmp + "/a b.txt", "/dev/null"), tmp), ((tmp + "/mine/app.py", "ok3"), tmp),
+                          ((tmp + "/team/app.py", "g" if not os.getuid() else "ok6"), tmp),
+                          ((tmp + "/app.py", "h", "-e", shared + "/gone"), tmp),
+                          ((tmp + "/app.py", "i", "-e", tmp + "/dangling"), tmp),
+                          ((tmp + "/twice.py", "j"), tmp), ((tmp + "/app.py", "k", "sh", "gone"), shared),
+                          ((tmp + "/app.py", "n", "python3", "-m", "pack"), shared),
+                          (("-m", "module", "p"), tmp), (("-m", "deep", "q"), tmp), (("-m", "app", "ok7"), tmp),
+                          (("--", "-app.py", "y4"), tmp),
+                          ((tmp + "/app.py", "y5", f"sh '{tmp}/my share/run'"), tmp),
+                          ((tmp + "/app.py", "y6", f"sh {tmp}/my\\ share/run"), tmp),
+                          ((tmp + "/app.py", "y7", "sh $PWD/run"), tmp),
+                          ((tmp + "/app.py", "y8", f"sh -c \"sh '{tmp}/my share/run'\""), tmp),
+                          ((tmp + "/app.py", "y9", "cd deep && sh run.sh"), tmp), (("--", "-own.py", "ok9"), tmp),
+                          ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
+                          ((tmp + "/app.py", "yg", "sh linked.sh"), tmp), ((tmp + "/app.py", "ok93", "sh own.sh"), tmp),
+                          ((tmp + "/app.py", "yj", "./run;true"), tmp),
+                          ((tmp + "/app.py", "ok94", "mailto:a@example.com?subject=x&body=y"), tmp),
+                          ((tmp + "/app.py", "yh", 'sh "linked file"'), tmp), ((tmp + "/app.py", "yi", "sh linked\\ file"), tmp),
+                          ((tmp + "/app.py", "yd", "-Iopen"), tmp), ((tmp + "/app.py", "ye", "-Iopen/none"), tmp),
+                          ((tmp + "/app.py", "yf", "--lib:open"), tmp), ((tmp + "/app.py", "ok92", "-Ideep"), tmp),
+                          ((tmp + "/app.py", "yc", "~/run"), tmp), ((tmp + "/app.py", "ok91", "https://example.com/?a=1&b=~2*"), tmp),
+                          ((tmp + "/app.py", "r", "python3 -m module"), tmp), ((tmp + "/app.py", "u", "python3", "-m", "bytes"), tmp), ((tmp + "/app.py", "s", "python3", "-mdeep"), tmp),
+                          ((tmp + "/app.py", "o", "python3", shared + "/pack"), tmp),
+                          ((tmp + "/app.py", "l", "sh " + shared + "/gone"), tmp), ((shared + "/app.py", "a"), tmp), (("app.py", "b"), shared),
+                          ((tmp + "/link.py", "c"), tmp), ((tmp + "/open/app.py", "d"), tmp),
+                          ((tmp + "/app.py", "e", shared + "/run"), tmp), ((tmp + "/app.py", "f", "sh", shared + "/app.py"), tmp),
+                          ((tmp + "/app.py", "ok2", tmp + "/run", tmp + "/app.py"), tmp),
+                          ((tmp + "/app.py", "x", "-jar", shared + "/app.py"), tmp),
+                          ((tmp + "/app.py", "y", "-cp", tmp + "/run:" + shared + "/run"), tmp),
+                          ((tmp + "/app.py", "z", "-I" + shared), tmp),
+                          ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
+                          ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
+            t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
+        wait(lambda: len(client_list(t)) == 55, "開かない")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        stop_wm(t)
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92", "ok93", "ok94"])
+
+
+@test()
+def session_closed_while_opening(t):
+    """ウィンドウの 1 つだけを開いて終わったアプリは、残りを待っている間に登録しても、登録に残らない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"100 100 100 100 0 7\txclock\tXClock\t{screen_command(tmp, 'xclock')}\n200 100 100 100 0 7\tother\tXClock\t\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        client_windows(t)[0].kill_client()
+        t.d.sync()
+        wait(lambda: not client_list(t), "閉じない")
+        t.settle(0.3)
+        stop_wm(t)
+        eq(saved_screen(tmp), [])
+
+
+@test()
+def session_renamed_class(t):
+    """アプリの更新で WM_CLASS が変わっても、開き直している間の登録で、コマンドを 2 つ書かない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # D-Bus から起動されるものは、ウィンドウごとに書いてある
+            f.write(f"100 100 100 100 0 0\told\tXClock\t{screen_command(tmp, 'xclock', '-name', 'new', each=True)}\n" * 2)
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        stop_wm(t)
+        eq([row[1] for row in saved_screen(tmp)], ["new", "new"])
+        for w in t.root.query_tree().children:
+            if w.get_wm_class() == ("new", "XClock"):
+                w.kill_client()
+        t.settle(0.5)
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"100 100 100 100 0 7\told\tXClock\t{screen_command(tmp, 'xclock', '-name', 'new')}\n")
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(0.3)
+        stop_wm(t)
+        rows = saved_screen(tmp)
+        eq([row[1] for row in rows], ["new", "old"])
+        eq([bool(row[3]) for row in rows], [True, False])
+
+
+@test()
+def session_handed_over(t):
+    """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す。終わるのが後でもよい"""
+    code = """import os, sys, time
+from Xlib import X, display
+if os.path.exists("resident"):                          # 頼んで終わる
+    open("asked", "w").close()
+    time.sleep(0 if sys.argv[1:] == [] else float(sys.argv[1]))
+    sys.exit()
+open("resident", "w").close()
+while not os.path.exists("asked"):
+    time.sleep(0.1)
+time.sleep(0.5)
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.set_wm_normal_hints(flags=16, min_width=90, min_height=60)
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    for late in ("0", "2", "20"):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && "
+                        f"exec '{shutil.which('python3')}' 'app.py' '{late}'\n")
+            t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py", late], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+            wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
+            state_home(t, tmp)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            if late == "20":                            # 待っている間に登録しても、コマンドは 1 つだけ書く
+                t.settle(0.3)
+                client_windows(t)[0].configure(x=200, y=200)
+                t.settle(0.8)
+                with open(tmp + "/s-x-window/settings", "w") as f:
+                    f.write("at-exit 1\n")
+                stop_wm(t)
+                eq([bool(r[3]) for r in saved_screen(tmp)], [True, False])
+                break
+            wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
+            g = client_windows(t)[0].get_geometry()     # 登録したときより最小の大きさが増えていれば、それに従う
+            eq((g.width, g.height), (90, 60))
+            client_windows(t)[0].kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_unsafe_later(t):
+    """開き直した後で、ほかの利用者が書き換えられるようになったアプリのコマンドは、まだ開いていない分にも残さない"""
+    code = """import time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    for mode, count in ((0o644, 2), (0o666, 0)):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' '{tmp}/app.py'\n"
+                        "200 300 80 50 0 7\tb\tA\t\n")
+            state_home(t, tmp)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            t.settle(0.3)
+            os.chmod(tmp + "/app.py", mode)
+            with open(tmp + "/s-x-window/settings", "w") as f:
+                f.write("at-exit 1\n")
+            stop_wm(t)
+            eq(len(saved_screen(tmp)), count)
+            t.start_wm()
+            client_windows(t)[0].kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_checked_again(t):
+    """登録した後で書き換えられるようになったものと、登録するときの書き方と違うコマンドは、実行しない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        for d in ("s-x-window", "ours", "theirs"):
+            os.mkdir(f"{tmp}/{d}")
+        os.chmod(tmp + "/theirs", 0o777)
+        good = shell_file(tmp + "/ours/it's.sh", 'touch "$1"; exec xclock')
+        bad = shell_file(tmp + "/theirs/a.sh", 'touch "$1"')
+        os.symlink(tmp + "/theirs", tmp + "/link")
+        open_file = shell_file(tmp + "/open.sh", 'touch "$1"')
+        os.chmod(open_file, 0o666)
+        cmd = screen_command(tmp, "sh", good, tmp + "/ran-0")
+        cmds = [cmd, screen_command(tmp, "sh", bad, tmp + "/ran-1"), screen_command(tmp, "sh", open_file, tmp + "/ran-2"),
+                screen_command(tmp + "/theirs", "sh", good, tmp + "/ran-3"),
+                screen_command(tmp, "sh", tmp + "/link/a.sh", tmp + "/ran-4"),
+                cmd.replace("ran-0", "ran-5") + f"; touch '{tmp}/ran-6'", cmd.replace("ran-0'", "ran-7"),
+                f"cd '{tmp}' 2>/dev/null && touch '{tmp}/ran-8'", f"touch '{tmp}/ran-9'", f"exec snap run a; touch '{tmp}/ran-10'",
+                f"exec \"$SXW_SELF\" -app calc; touch '{tmp}/ran-11'", f"cd '{tmp}' 2>/dev/null && exec 'touch' '{tmp}/ran-12'"]
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for c in cmds:
+                f.write(f"300 200 120 120 0 0\txclock\tXClock\t{c}\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        t.settle(1)
+        eq([n for n in os.listdir(tmp) if n.startswith("ran")], ["ran-0"])
+        t.log.seek(0)
+        eq(t.log.read().count("飛ばす"), len(cmds) - 1)
+        t.log.truncate(0)
+        client_windows(t)[0].kill_client()
+        t.d.sync()
+        wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_forwarded(t):
+    """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
+    code = """import time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("calc", "S-x-window")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(tmp + "/far.py", "w") as f:
+            f.write(code)
+        state_home(t, tmp)
+        for name, count in (("ssh", 0), ("other", 1)):
+            shutil.copy(os.path.realpath(sys.executable), tmp + "/" + name)
+            p = subprocess.Popen([tmp + "/" + name, tmp + "/far.py"], env=dict(t.env(), PYTHONHOME=sys.prefix),
+                                 stderr=subprocess.DEVNULL)
+            t.procs.append(p)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            stop_wm(t)
+            rows = saved_screen(tmp)
+            eq((name, len(rows)), (name, count))
+            assert "-app" not in str(rows), rows        # 名前が付属アプリと同じでも、取り違えない
+            p.kill()
+            p.wait()
+            os.remove(tmp + "/s-x-window/screen")
+            t.start_wm()
+
+
+@test()
+def session_one_group(t):
+    """1 つのプロセスは、同じコマンドのほかのプロセスの分として登録したウィンドウまで取らない"""
+    code = """import os, time
+from Xlib import X, display
+d = display.Display()
+for i in range(2 if os.path.exists("two") else 1):
+    w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+    w.set_wm_class("a", "A")
+    w.map()
+    d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/app.py", "w") as f:
+            f.write(code)
+        open(tmp + "/two", "w").close()
+        state_home(t, tmp)
+        stop_wm(t)
+        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+        t.settle(1)
+        os.remove(tmp + "/two")
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            for g in (7, 8):
+                f.write(f"{g * 40} 200 80 50 0 {g}\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
+        t.start_wm()
+        wait(lambda: len(client_list(t)) == 3, "もう 1 つを開かない")
+        t.wm.kill()                                     # 同じコマンドの 2 つのうち、開いているウィンドウが合うほうにする
+        t.wm.wait()
+        t.settle(0.3)
+        open(tmp + "/two", "w").close()
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            cmd = f"cd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'"
+            f.write(f"10 200 80 50 0 8\ta\tA\t{cmd}\n10 200 80 50 0 7\ta\tA\t{cmd}\n10 300 80 50 0 7\ta\tA\t\n")
+        t.start_wm()
+        t.settle(1.5)
+        eq(len(client_list(t)), 3)
+
+
+@test()
+def session_unknown_pids(t):
+    """ウィンドウのプロセスが分からない X サーバーでは、開き直さず、登録したものを残す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        run = shell_file(tmp + "/run.sh", f"touch '{tmp}/ran'; exec xclock")
+        row = f"300 200 120 120 0 0\txclock\tXClock\t{screen_command(tmp, 'sh', run)}\n"
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(row)
+        for server, ran in ((("-extension", "X-Resource"), False), ((), True)):
+            u = Session(start=False, server=server)
+            try:
+                u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+                u.start_wm()
+                time.sleep(1)
+                eq(os.path.exists(tmp + "/ran"), ran)
+                stop_wm(u)
+                if not ran:
+                    u.log.seek(0)
+                    assert "プロセスを調べられない" in u.log.read()
+                    u.log.truncate(0)
+            finally:
+                u.close()
+            if not ran:
+                with open(tmp + "/s-x-window/screen") as f:
+                    eq(f.read(), row)
+
+
+@test()
+def session_startup_twin(t):
+    """登録した画面と startup に同じコマンドがあっても、登録した位置には、登録した画面のために実行したほうを置く"""
+    def body(u, tmp):
+        state = tmp + "/s-x-window"
+        os.mkdir(state)
+        with open(state + "/settings", "w") as f:
+            f.write("at-exit 1\n")
+        with open(state + "/screen", "w") as f:
+            late = shell_file(tmp + "/late.sh", "sleep 1.2; exec xclock")
+            f.write(f"300 200 120 120 0 0\txclock\tXClock\t{screen_command(tmp, 'sh', late)}\n")
+        stop_wm(u)
+        u.wm_env = dict(u.env(), XDG_STATE_HOME=tmp)
+        u.start_wm()
+        wait(lambda: len(client_list(u)) >= 1, "開かない")
+        u.settle(0.3)
+        first = client_windows(u)[0]
+        assert u.frame(first)[:2] != (300, 200), "startup のほうが位置を取った"
+        wait(lambda: len(client_list(u)) == 2, "開かない")
+        u.settle(0.3)
+        eq(sum(u.frame(w)[:2] == (300, 200) for w in client_windows(u)), 1)
+        u.press_menu(22, 15, LOGO["再起動"])
+        time.sleep(0.7)
+        u.settle()
+        stop_wm(u)
+        eq(len(saved_screen(tmp)), 1)                   # startup のほうは登録しない
+    with_config("startup cd '@' && [ -e s-x-window ] && exec xclock\n", body)
+
+
+@test()
+def session_group_closed(t):
+    """同じプロセスの 1 つ目が先に閉じても、開いていないウィンドウのコマンドを残す"""
+    code = """
+import sys, time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("one0", "One")
+w.map()
+d.sync()
+time.sleep(1)
+w.destroy()
+d.sync()
+time.sleep(100)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/one.py", "w") as f:
+            f.write(code)
+        cmd = screen_command(tmp, sys.executable, tmp + "/one.py")
+        with open(tmp + "/s-x-window/screen", "w") as f:
+            f.write(f"100 100 80 50 0 1\tone0\tOne\t{cmd}\n300 100 80 50 0 1\tone1\tOne\t\n")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 1, "開かない")
+        wait(lambda: not client_list(t), "閉じない")
+        stop_wm(t)
+        eq([r[1:] for r in saved_screen(tmp)], [["one1", "One", cmd]])
+
+
+@test()
+def session_after_failed_poweroff(t):
+    """電源を切れなかったら、その後の変化も登録する。ほかの WM と入れ替わったときは、開き直さない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("always 1\n")
+        with open(tmp + "/systemctl", "w") as f:
+            f.write(f"#!/bin/sh\necho >> {tmp}/called\nexit 1\n")
+        os.chmod(tmp + "/systemctl", 0o755)
+        state_home(t, tmp)
+        stop_wm(t)
+        t.wm_env["PATH"] = tmp + ":" + t.wm_env["PATH"]
+        t.start_wm()
+        t.press_menu(22, 15, LOGO["終了"])
+        x, y, w, h = menu_rect(t)
+        t.click(x + 30, y + 2 + 16 * 3 + 8)             # 電源を切る
+        wait(lambda: os.path.exists(tmp + "/called"), "systemctl を呼ばない")
+        t.settle(0.3)
+        open_app(t, "calc")
+        wait(lambda: len(saved_screen(tmp)) == 1, "書かない")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        app_window(t, "calc").kill_client()
+        t.d.sync()
+        t.settle(0.3)
+        old = t.wm
+        t.start_wm("-replace")
+        eq(old.wait(10), 0)
+        t.settle(1)
+        eq((client_list(t), len(saved_screen(tmp))), ([], 1))
+
+
+@test()
+def session_always(t):
+    """常に記憶するときは、変わってから 2 秒後に書く。電源を切る前に登録し、その後は書かない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("always 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # 壊れた行は読み飛ばす
+            f.write("x\n1 2 3\n10 10 10 10 0\n0 0 99999 5 0 0\ta\tb\ttouch @/bad\n10 10 10 10 0 0\ta\tb\ttouch @/bad\0 x\n60 70 145 149 0 0\tcalc\tS-x-window\t"
+                    'exec "$SXW_SELF" -app calc\n10 10 10 10 0 0\ta\tb\ttouch @/bad'.replace("@", tmp))
+        state_home(t, tmp)
+        wait(lambda: app_window(t, "calc"), "開かない")
+        t.settle(0.3)
+        eq(t.frame(app_window(t, "calc")), (60, 70, 145, 149))
+        assert not os.path.exists(tmp + "/bad")
+        open_app(t, "clock")
+        wait(lambda: len(saved_screen(tmp)) == 2, "書かない")
+        eq(os.stat(tmp + "/s-x-window/screen").st_mode & 0o777, 0o600)
+        app_window(t, "clock").kill_client()
+        t.d.sync()
+        wait(lambda: len(saved_screen(tmp)) == 1, "書かない")
+        with open(tmp + "/systemctl", "w") as f:
+            f.write(f"#!/bin/sh\necho $* > {tmp}/called\n")
+        os.chmod(tmp + "/systemctl", 0o755)
+        stop_wm(t)
+        t.wm_env["PATH"] = tmp + ":" + t.wm_env["PATH"]
+        app_window(t, "calc").kill_client()
+        t.d.sync()
+        t.start_wm()
+        wait(lambda: app_window(t, "calc"), "開かない")
+        t.settle(0.3)
+        t.press_menu(22, 15, LOGO["終了"])
+        x, y, w, h = menu_rect(t)
+        t.click(x + 30, y + 2 + 16 * 3 + 8)             # 電源を切る
+        wait(lambda: os.path.exists(tmp + "/called"), "systemctl を呼ばない")
+        app_window(t, "calc").kill_client()             # アプリが先に終わっていく
+        t.d.sync()
+        t.settle(2.5)
+        eq(len(saved_screen(tmp)), 1)
+        t.press_menu(22, 15, LOGO["シェル情報"])   # 電源が切れずに使い続けたら、また登録する
+        wait(lambda: saved_screen(tmp) == [], "書かない")
+        stop_wm(t)
 
 
 @test()
@@ -5311,6 +6742,9 @@ def screenshot(t):
 
 def main():
     want = sys.argv[2:]
+    here = os.getcwd()
+    os.chdir(tempfile.tempdir)  # 画面の登録は、作業ディレクトリと PWD も調べる
+    os.environ["PWD"] = tempfile.tempdir
     failed = 0
     part, parts = map(int, os.environ.get("SHARD", "0/1").split("/"))  # 分けて並行に実行するとき
     for name, f, s in TESTS[part::parts]:
@@ -5327,7 +6761,7 @@ def main():
             print("FAIL", name)
             traceback.print_exc()
             if t:
-                for f in (lambda: t.save(f"build/fail-{name}.png"), t.close):
+                for f in (lambda: t.save(f"{here}/build/fail-{name}.png"), t.close):
                     try:
                         f()
                     except Exception as e:
