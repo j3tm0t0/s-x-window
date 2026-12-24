@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <signal.h>
@@ -588,7 +589,10 @@ static void open_item(int i)
     const Item *it = &item[i];
     if (kind == TRASH_WINDOW) return;
     if (kind == DRIVE_WINDOW) {
-        if (it->path) open_own("files", it->path);
+        if (it->device && !still_mounted(it)) {  /* 一覧に出した後で外れたか、差し替えられた */
+            load();
+            redraw();
+        } else if (it->path) open_own("files", it->path);
         else open_own("trash", NULL);
         return;
     }
@@ -823,8 +827,9 @@ static bool unchanged(const char *path, const Look *was)
     return measure(path, &now) && now.sum == was->sum && now.strict == was->strict && !now.locked;
 }
 
-/* path の、up だけ上のフォルダに、隠したフォルダを作る。in は、その中に置くものの名前 */
-static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
+/* path の、up だけ上のフォルダに、隠したフォルダ dir を作って開く。in は、その中に置くものの名前。親に書き込める
+   ほかのプロセスがフォルダを差し替えても、作ったものを指し続けるように、開いた番号でたどる。できなければ -1 */
+static int hide_place(const char *path, int up, char *dir, char *in, size_t n)
 {
     struct stat near, far;
     char inner[8192];
@@ -839,12 +844,43 @@ static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
         *p = '/';
         break;
     }
-    if (strlen(dir) + 20 > n) return false;
+    if (strlen(dir) + 20 > n) return -1;
     strcat(dir, "/.sxw-XXXXXX");
-    if (!mkdtemp(dir)) return false;
-    strcpy(in, dir);
-    strcat(in, "/x");
-    return true;
+    if (!mkdtemp(dir)) return -1;
+    const int fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);  /* cp と rm にも渡す */
+    snprintf(in, n, "/proc/self/fd/%d/x", fd);
+    if (fd >= 0 && !fstat(fd, &near) && near.st_uid == geteuid() && !exists(in)) return fd;
+    if (fd >= 0) close(fd);
+    rmdir(dir);
+    return -1;
+}
+
+/* hide_place で作ったものを片付ける。中に残っていれば、フォルダは残る */
+static void leave_place(int fd, const char *dir)
+{
+    close(fd);
+    rmdir(dir);
+}
+
+/* 写す。途中のものが見えたり、その間にできた同じ名前のフォルダに混ざったりしないように、隠したフォルダに写してから入れる */
+static bool copy_new(const char *from, const char *to)
+{
+    char stage[8192], in[8192];
+    struct stat st;
+    const int fd = hide_place(to, 1, stage, in, sizeof stage);
+    if (fd < 0) return false;
+    bool ok = perform('c', from, in) && !lstat(in, &st);
+    /* 書き込めないフォルダは、別のフォルダへ移せない */
+    const bool shut = ok && S_ISDIR(st.st_mode) && (st.st_mode & 0700) != 0700 && !chmod(in, 0700);
+    const int made = shut ? open(in, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+    ok = ok && !rename_new(in, to);
+    if (made >= 0) {
+        if (ok) fchmod(made, st.st_mode & 07777);
+        close(made);
+    }
+    if (!ok && exists(in)) perform('r', in, NULL);
+    leave_place(fd, stage);
+    return ok;
 }
 
 /* リースでは調べられなかったファイル */
@@ -961,7 +997,8 @@ static bool dispose(const char *path, const char *info, const Look *was, const c
 {
     char dir[8192], in[8192], back[8192], folder[8192];
     Look now, copy;
-    if (mounted_below(path) || !hide_place(path, info ? 2 : 1, dir, in, sizeof dir)) return false;
+    const int fd = mounted_below(path) ? -1 : hide_place(path, info ? 2 : 1, dir, in, sizeof dir);
+    if (fd < 0) return false;
     bool ok = !rename_new(path, in);
     if (ok) {
         /* 元のものを調べてから消すまでを短くするために、写したものを先に調べる */
@@ -992,7 +1029,7 @@ static bool dispose(const char *path, const char *info, const Look *was, const c
             }
         }
     }
-    rmdir(dir);  /* 戻せなかったときは、中に残っている */
+    leave_place(fd, dir);  /* 戻せなかったときは、中に残っている */
     return ok;
 }
 
@@ -1004,9 +1041,11 @@ static bool move(const Move *m)
     Look before;
     if (!rename_new(m->from, m->to)) return true;
     if (errno != EXDEV || mounted_below(m->from) || !measure(m->from, &before) || before.locked) return false;
-    if (!hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage)) return false;  /* ごみ箱との間では、files ではなく Trash の中 */
+    const int fd = hide_place(m->to, m->undo ? 2 : 1, stage, in, sizeof stage);
+    if (fd < 0) return false;  /* ごみ箱との間では、files ではなく Trash の中 */
     const bool ok = perform('c', m->from, in) && unchanged(m->from, &before) && dispose(m->from, m->info, &before, in, m->to);
-    perform('r', stage, NULL);
+    if (exists(in)) perform('r', in, NULL);
+    leave_place(fd, stage);
     return ok;
 }
 
@@ -1099,7 +1138,7 @@ static void start(const char *op, const char *name)
             }
             const bool ok = *op == 'm' ? move(&todo[i])
                             : *op == 'r' ? dispose(todo[i].from, todo[i].info, &todo[i].seen, NULL, NULL)  /* files ではなく Trash の中で消す */
-                            : perform('c', todo[i].from, todo[i].to);
+                            : copy_new(todo[i].from, todo[i].to);
             if (ok && todo[i].info) drop_record(todo[i].info, &todo[i].record);
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) drop_record(todo[i].undo, &todo[i].record);
             bad |= !ok;
@@ -1367,6 +1406,60 @@ static void restore(void)
     if (bad) tell("ごみ箱", "元に戻せないものがあった。元の場所が分からないか、ドライブがつながっていないか、同じ名前のものがある%s", "");
 }
 
+/* 消すものを調べて、todo の seen に入れる。たくさんあると時間がかかるので、子プロセスで調べ、その間も描き直しや
+   クリップボードの求めに応じる。Esc か、閉じる求めが来れば、やめて false */
+static bool survey(void)
+{
+    int p[2];
+    if (pipe2(p, O_CLOEXEC)) return false;
+    XFlush(dpy);
+    const pid_t child = fork();
+    if (!child) {
+        close(ConnectionNumber(dpy));
+        signal(SIGPIPE, SIG_DFL);
+        for (int i = 0; i < ntodo; i++) {
+            Look l;
+            if (!measure(todo[i].from, &l)) l.locked = true;
+            if (write(p[1], &l, sizeof l) != sizeof l) _exit(1);  /* PIPE_BUF より小さいので、途中で切れない */
+        }
+        _exit(0);
+    }
+    close(p[1]);
+    int got = 0;
+    bool stop = child < 0, resized = false, told = false;
+    XEvent close_it = {0}, size = {0};
+    const long long began = now_ms();
+    while (!stop && got < ntodo) {
+        struct pollfd q[2] = {{p[0], POLLIN, 0}, {ConnectionNumber(dpy), POLLIN, 0}};
+        XFlush(dpy);
+        if (!XPending(dpy)) poll(q, 2, told ? -1 : 300);
+        if (q[0].revents) {
+            const ssize_t n = read(p[0], &todo[got].seen, sizeof todo[got].seen);
+            if (n == sizeof todo[got].seen) got++;
+            else if (n >= 0 || errno != EINTR) stop = true;
+        }
+        if (!told && now_ms() - began >= 300) {
+            app_title(win, "ごみ箱 (調べている。Esc でやめる)");
+            told = true;
+        }
+        while (!stop && XPending(dpy)) {
+            XEvent e;
+            if (!app_event(&e, 0) || app_clipboard(&e)) continue;
+            if (e.type == Expose && !e.xexpose.count) redraw();
+            if (e.type == ConfigureNotify) size = e, resized = true;
+            if (e.type == KeyPress && XLookupKeysym(&e.xkey, 0) == XK_Escape) stop = true;
+            if (app_closed(&e)) close_it = e, stop = true;
+        }
+    }
+    close(p[0]);
+    if (stop && child > 0) kill(child, SIGKILL);
+    while (child > 0 && waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+    if (told) app_title(win, "ごみ箱");
+    if (close_it.type) XPutBackEvent(dpy, &close_it);  /* 後で、いつもの処理に渡す */
+    if (resized) XPutBackEvent(dpy, &size);
+    return !stop;
+}
+
 /* ごみ箱の中のものを消す。all なら全部 */
 static void erase(bool all)
 {
@@ -1377,9 +1470,13 @@ static void erase(bool all)
         if ((!all && !item[i].sel) || !join(p, sizeof p, here, item[i].name)) continue;
         origin(item[i].name, path, sizeof path, info, sizeof info);
         Move *m = plan(p, NULL, *info ? info : NULL);
-        if (m) m->was = item[i].id, measure(p, &m->seen), n++;
+        if (m) m->was = item[i].id, n++;
     }
     if (!n) return;
+    if (!survey()) {
+        forget();
+        return;
+    }
     snprintf(s, sizeof s, "%d 個を消す。消したものは元に戻せない。", n);
     if (app_ask(win, "ごみ箱", s, NULL, (const char *const[]){"消す", "取消", NULL}, redraw)) {
         forget();

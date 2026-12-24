@@ -5047,6 +5047,7 @@ time.sleep(100)
         os.symlink(shared + "/app.py", tmp + "/-app.py")
         os.mkfifo(shared + "/fifo")
         os.symlink(shared + "/run", tmp + "/linked.sh")
+        os.symlink(shared + "/run", tmp + "/linked file")
         shutil.copy(tmp + "/run", tmp + "/own.sh")
         os.mkdir(tmp + "/my share")
         shutil.copy(tmp + "/run", tmp + "/my share")
@@ -5087,6 +5088,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "y9", "cd deep && sh run.sh"), tmp), (("--", "-own.py", "ok9"), tmp),
                           ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
                           ((tmp + "/app.py", "yg", "sh linked.sh"), tmp), ((tmp + "/app.py", "ok93", "sh own.sh"), tmp),
+                          ((tmp + "/app.py", "yh", 'sh "linked file"'), tmp), ((tmp + "/app.py", "yi", "sh linked\\ file"), tmp),
                           ((tmp + "/app.py", "yd", "-Iopen"), tmp), ((tmp + "/app.py", "ye", "-Iopen/none"), tmp),
                           ((tmp + "/app.py", "yf", "--lib:open"), tmp), ((tmp + "/app.py", "ok92", "-Ideep"), tmp),
                           ((tmp + "/app.py", "yc", "~/run"), tmp), ((tmp + "/app.py", "ok91", "https://example.com/?a=1&b=~2*"), tmp),
@@ -5102,7 +5104,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 51, "開かない")
+        wait(lambda: len(client_list(t)) == 53, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
@@ -5906,6 +5908,37 @@ def files_damaged_copy(t):
                     f"[ -e '{tmp}/lose' ] && /usr/bin/rm \"$x/b\"\nexit 0\n")
         trash = tmp + "/data/Trash/files"
         os.chmod(tmp + "/cp", 0o755)
+        os.mkdir(far + "/from")                         # 写している間に、同じ名前のフォルダができる
+        os.mkdir(far + "/to")
+        os.mkdir(far + "/from/d")
+        os.mkdir(far + "/from/d/in")
+        os.chmod(far + "/from/d", 0o555)                # 書き込めないフォルダも写せる
+        with open(tmp + "/cp") as f:
+            script = f.read()
+        with open(tmp + "/cp", "w") as f:
+            f.write(script.replace("exit 0\n", f"[ -e '{tmp}/race' ] && /usr/bin/mkdir '{far}/to/d'\nexit 0\n"))
+        open(tmp + "/race", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far + "/to")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        own_clipboard(t, f"x-special/nautilus-clipboard\ncopy\nfile://{far}/from/d\n".encode())
+        t.key("Control_L", "v")
+        dialog_button(t, 1)
+        dialog_button(t, 0)                             # 「できないものがあった」
+        eq((os.listdir(far + "/to"), os.listdir(far + "/to/d")), (["d"], []))
+        os.remove(tmp + "/race")
+        os.rmdir(far + "/to/d")
+        time.sleep(1.3)
+        t.key("Control_L", "v")
+        dialog_button(t, 1)
+        wait(lambda: os.listdir(far + "/to") == ["d"], "写さない")
+        t.settle(0.4)
+        eq((os.listdir(far + "/to/d"), os.stat(far + "/to/d").st_mode & 0o777), (["in"], 0o555))
+        app_window(t, "files").kill_client()
+        wait(lambda: not app_window(t, "files"), "閉じない")
+        for d in ("from", "to"):
+            os.chmod(f"{far}/{d}/d", 0o755)
+            shutil.rmtree(f"{far}/{d}")
         os.mkdir(far + "/d")
         for n in ("a", "b"):
             open(f"{far}/d/{n}", "w").close()
