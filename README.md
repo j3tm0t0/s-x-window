@@ -20,7 +20,13 @@ Homebrew on Linux を使っていれば、main の最新版をビルドしてイ
 brew install --HEAD j3tm0t0/tap/s-x-window
 ```
 
-このとき、ログイン画面のセッションの一覧にはまだ出ない。一覧に出すには、インストールの最後に表示される `sudo install` のコマンドを実行する。新しい版にするには、`brew upgrade --fetch-HEAD s-x-window` を実行する。X サーバーは Homebrew では入らないので、`sudo apt install xserver-xorg` などで入れておく。
+Homebrew で入れるときは、次のことに注意する。
+
+- ログイン画面のセッションの一覧には、入れただけでは出ない。出すには、インストールの最後に表示される `sudo install` のコマンドを実行する。`brew info s-x-window` でもう一度表示できる
+- 複数の人が使うパソコンでは、一覧に出さず、deb パッケージを使う。Homebrew で入れた実行ファイルは、Homebrew を管理しているユーザーが書き換えられるため、ほかの人がログインすると、書き換えられたものがその人の権限で動くおそれがある
+- 新しい版にするには、`brew upgrade --fetch-HEAD s-x-window` を実行し、ログインし直す
+- X サーバーは入らないので、`sudo apt install xserver-xorg` などで入れておく。音量の変更には `wireplumber`、ファイルを開くには `xdg-utils`、ドライブの取り出しには `udisks2` も要る
+- アンインストールするときは、`/usr/share/xsessions/s-x-window.desktop` も `sudo rm` で消す
 
 deb パッケージを自分でビルドするときは、次のコマンドを実行する。パッケージは親ディレクトリにできる。
 
