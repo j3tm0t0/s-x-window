@@ -887,7 +887,7 @@ static bool dispose(const char *path, const char *info, const Look *was, const c
         if (to)
             ok = measure(from, &copy) && copy.shape == was->shape && list_all(in) && !being_written(in) && measure(in, &now) &&
                  now.sum == was->sum && !rename_new(from, to) && remove_listed();
-        else ok = measure(in, &now) && now.sum == was->sum && perform('r', in, NULL);
+        else ok = list_all(in) && measure(in, &now) && now.sum == was->sum && remove_listed();
         /* 権限がなくて消せなかったものも、見えるところに戻す。その間に同じ名前のものができていれば、番号を付ける */
         const char *name = strrchr(path, '/');
         snprintf(folder, sizeof folder, "%.*s", name == path ? 1 : (int)(name - path), path);
@@ -1141,6 +1141,7 @@ static void paste(Time t)
         Id id = {0};
         if (known && (k + 1) * sizeof id <= nids) memcpy(&id, ids + k * sizeof id, sizeof id);
         if (!id.ino) known = false;  /* ファイル窓が書いたものではない */
+        if (m && cut && !id.ino) identify(AT_FDCWD, from, &id);  /* 確かめる間に替えられたものは動かさない */
         if (m && cut) m->was = id;  /* コピーでは、保存し直して別のファイルになっていても、新しいほうを写せばよい */
     }
     /* ファイル窓でコピーしたり切り取ったりしたものではない。文章に同じ書き方があっただけかもしれないので、確かめる */

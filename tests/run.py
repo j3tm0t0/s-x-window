@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import traceback
 
@@ -5632,15 +5633,6 @@ def files_operations(t):
         dialog_button(t, 1)
         dialog_button(t, 0)
         eq((os.listdir(tmp + "/data/Trash/files/z"), len(os.listdir(tmp + "/data/Trash"))), (["more"], 2))
-        time.sleep(1.3)
-        with open(tmp + "/rm", "w") as f:               # 権限がなくて消せなかった
-            f.write("#!/bin/sh\nexit 1\n")
-        os.chmod(tmp + "/rm", 0o755)
-        file_menu(t, item_at(t, trash, 0), 3)
-        dialog_button(t, 1)
-        dialog_button(t, 0)
-        eq((os.listdir(tmp + "/data/Trash/files/z"), len(os.listdir(tmp + "/data/Trash"))), (["more"], 2))
-        os.remove(tmp + "/rm")
         files = tmp + "/data/Trash/files"
         os.link(files + "/z/more", files + "/z2")       # ハードリンクも一緒に消える
         os.mkfifo(tmp + "/data/Trash/info/z.trashinfo")     # 記録が正しくなくても止まらない
@@ -5819,6 +5811,13 @@ def files_replaced_folder(t):
         dialog_button(t, 0)                             # 「できないものがあった」
         eq((os.listdir(src), os.listdir(to), os.listdir(tmp + "/gone")), (["a.txt"], [], []))
         time.sleep(1.3)
+        t.key("Control_L", "v")                         # 確かめる間に、切り取ったものが替わる
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        open(src + "/new", "w").close()
+        os.rename(src + "/new", src + "/a.txt")
+        dialog_button(t, 1)
+        dialog_button(t, 0)
+        eq((os.listdir(src), os.listdir(to)), (["a.txt"], []))
         t.key("Control_L", "v")                         # 読み直した後は、いまのフォルダに入れる
         dialog_button(t, 1)
         wait(lambda: os.listdir(to) == ["a.txt"], "動かさない")
@@ -5898,10 +5897,7 @@ def files_damaged_copy(t):
             f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nfor x; do :; done\n"
                     f"[ -e '{tmp}/lose' ] && /usr/bin/rm \"$x/b\"\nexit 0\n")
         trash = tmp + "/data/Trash/files"
-        with open(tmp + "/rm", "w") as f:               # ごみ箱から消せず、その間に同じ名前のものができる
-            f.write(f"#!/bin/sh\n[ -e '{tmp}/keep' ] || exec /usr/bin/rm \"$@\"\necho new > '{trash}/{name}'\nexit 1\n")
-        for n in ("cp", "rm"):
-            os.chmod(tmp + "/" + n, 0o755)
+        os.chmod(tmp + "/cp", 0o755)
         os.mkdir(far + "/d")
         for n in ("a", "b"):
             open(f"{far}/d/{n}", "w").close()
@@ -5925,14 +5921,28 @@ def files_damaged_copy(t):
             record = f.read()
         with open(info, "w") as f:                      # ドライブが外れていても、消すことはできる
             f.write(record.replace("Drive=/dev/shm", "Drive=" + far))
-        open(tmp + "/keep", "w").close()
+        for i in range(5000):
+            open(f"{trash}/{name}/{i}", "w").close()
+        fd = os.open(f"{trash}/{name}", os.O_RDONLY)
+        count = len(os.listdir(fd))
+
+        def intrude():                                  # 消し始めた後で、中に足し、同じ名前のものも作る
+            while len(os.listdir(fd)) == count:
+                pass
+            os.close(os.open("late", os.O_CREAT | os.O_WRONLY, dir_fd=fd))
+            open(f"{trash}/{name}", "w").close()
         win = open_app(t, "trash")
         file_menu(t, item_at(t, win, 0), 3)
+        wait(lambda: app_window(t, "dialog"), "確かめない")
+        thread = threading.Thread(target=intrude, daemon=True)
+        thread.start()
         dialog_button(t, 1)
         dialog_button(t, 0)
-        eq((sorted(os.listdir(trash))), sorted([name, name[:235 - 4] + " (2)" if len(name) + 4 > 255 else name + " (2)"]))
+        thread.join(5)
+        os.close(fd)
+        eq(sorted(os.listdir(trash)), [name, name + " (2)"])
+        eq(os.listdir(f"{trash}/{name} (2)"), ["late"])
         eq(os.listdir(tmp + "/data/Trash/info"), [name + " (2).trashinfo"])     # 記録は、元のもののほうに付く
-        os.remove(tmp + "/keep")
         time.sleep(1.3)
         file_menu(t, item_at(t, win, 0), 3)
         dialog_button(t, 1)
