@@ -1419,6 +1419,8 @@ static void already_open(Window w)
         /* 1 つのプロセスのウィンドウは、もう全部開いている */
         for (int j = nwaiting - 1; j >= 0; j--)
             if (j == i || (g && waiting[j].group == g)) forget(j);
+        for (int j = 0; !g && j < nwaiting; j++)  /* 残りも、このプロセスが開くことがある */
+            if (!waiting[j].group && !strcmp(waiting[j].opener, cmd)) waiting[j].server = pid;
         pid_t *q = g ? realloc(owner, (nowner + 1) * sizeof *q) : NULL;
         if (q) owner = q, owner[nowner++] = pid;  /* 2 つ目のウィンドウで、同じコマンドのほかの登録まで消さないように */
         break;
