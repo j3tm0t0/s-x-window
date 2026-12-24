@@ -5759,6 +5759,8 @@ def files_replaced_folder(t):
         t.settle(0.4)
         win = app_window(t, "files")
 
+        x0, y0, _, _ = t.frame(win)
+
         def swap():
             os.rename(to, tmp + "/gone")
             os.mkdir(to)
@@ -5775,6 +5777,27 @@ def files_replaced_folder(t):
         dialog_button(t, 1)
         wait(lambda: os.listdir(to) == ["a.txt"], "動かさない")
         t.settle(0.5)
+        os.remove(to + "/a.txt")
+        os.rmdir(to)
+        for n in ("one", "two"):
+            os.mkdir(tmp + "/" + n)
+        os.symlink(tmp + "/one", to)
+        time.sleep(1.3)
+        t.key("Control_L", "a")
+        file_menu(t, (x0 + 40, y0 + 100), 8)            # フォルダを作る
+        wait(lambda: app_window(t, "dialog"), "名前を尋ねない")
+        os.remove(to)
+        os.symlink(tmp + "/two", to)
+        t.key("Return")
+        t.settle(0.4)
+        eq((os.listdir(tmp + "/one"), os.listdir(tmp + "/two")), ([], []))
+        t.key("Return")                                 # 「別のものに替わった」
+        t.settle(0.3)
+        t.key("Escape")
+        wait(lambda: not app_window(t, "dialog"), "閉じない")
+        os.remove(to)
+        os.mkdir(to)
+        time.sleep(1.3)
         t.key("BackSpace")
         t.settle(0.4)
         t.move(0, 0)
@@ -5785,6 +5808,37 @@ def files_replaced_folder(t):
         def label(a, b):                                # 選んだ名前の左端。13 画素の黒い縦の線
             return [t.px(x + a, y + b + k) == K for k in range(-1, 14)] == [False] + [True] * 13 + [False]
         assert any(label(a, b) for a in range(8, w - 40) for b in range(56, h - 20)), "選んだものが見えない"
+
+
+@test()
+def trash_of_unplugged_drive(t):
+    """別のドライブから入れたものは、そのドライブがつながっていなければ、元に戻さない"""
+    if os.stat("/dev/shm").st_dev == os.stat(tempfile.gettempdir()).st_dev:
+        return
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
+        file_home(t, tmp)
+        open(far + "/a.txt", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        info = tmp + "/data/Trash/info/a.txt.trashinfo"
+        wait(lambda: not os.listdir(far) and os.path.exists(info), "移さない")
+        t.settle(0.5)
+        with open(info) as f:
+            record = f.read()
+        eq(record.splitlines()[3:], ["X-SXW-Drive=/dev/shm"])
+        win = open_app(t, "trash")
+        with open(info, "w") as f:                      # 何もつながっていないフォルダ
+            f.write(record.replace("=/dev/shm\n", f"={far}\n"))
+        file_menu(t, item_at(t, win, 0), 0)
+        dialog_button(t, 0)
+        eq((os.listdir(far), os.path.exists(info)), ([], True))
+        with open(info, "w") as f:
+            f.write(record)
+        file_menu(t, item_at(t, win, 0), 0)
+        wait(lambda: os.listdir(far) == ["a.txt"], "元に戻さない")
 
 
 @test()
