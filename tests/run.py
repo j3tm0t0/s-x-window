@@ -5882,11 +5882,13 @@ def files_damaged_copy(t):
         return
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as far:
         file_home(t, tmp)
+        name = "n" * 235
         with open(tmp + "/cp", "w") as f:               # 写した後で、1 つがなくなる
             f.write(f"#!/bin/sh\n/usr/bin/cp \"$@\" || exit 1\nfor x; do :; done\n"
                     f"[ -e '{tmp}/lose' ] && /usr/bin/rm \"$x/b\"\nexit 0\n")
-        with open(tmp + "/rm", "w") as f:               # 消せず、その間に同じ名前のものができる
-            f.write(f"#!/bin/sh\n[ -e '{tmp}/keep' ] || exec /usr/bin/rm \"$@\"\necho new > '{far}/d'\nexit 1\n")
+        trash = tmp + "/data/Trash/files"
+        with open(tmp + "/rm", "w") as f:               # ごみ箱から消せず、その間に同じ名前のものができる
+            f.write(f"#!/bin/sh\n[ -e '{tmp}/keep' ] || exec /usr/bin/rm \"$@\"\necho new > '{trash}/{name}'\nexit 1\n")
         for n in ("cp", "rm"):
             os.chmod(tmp + "/" + n, 0o755)
         os.mkdir(far + "/d")
@@ -5901,12 +5903,28 @@ def files_damaged_copy(t):
         dialog_button(t, 0)
         eq((os.listdir(far), sorted(os.listdir(far + "/d")), os.listdir(tmp + "/data/Trash/files")), (["d"], ["a", "b"], []))
         os.remove(tmp + "/lose")
-        open(tmp + "/keep", "w").close()
+        os.rename(far + "/d", far + "/" + name)
         time.sleep(1.3)
         t.key("Control_L", "a")
         t.key("Delete")
+        wait(lambda: os.listdir(trash) == [name] and not os.listdir(far), "移さない")
+        t.settle(0.5)
+        info = f"{tmp}/data/Trash/info/{name}.trashinfo"
+        with open(info) as f:
+            record = f.read()
+        with open(info, "w") as f:                      # ドライブが外れていても、消すことはできる
+            f.write(record.replace("Drive=/dev/shm", "Drive=" + far))
+        open(tmp + "/keep", "w").close()
+        win = open_app(t, "trash")
+        file_menu(t, item_at(t, win, 0), 3)
+        dialog_button(t, 1)
         dialog_button(t, 0)
-        eq((sorted(os.listdir(far)), sorted(os.listdir(far + "/d (2)"))), (["d", "d (2)"], ["a", "b"]))
+        eq((sorted(os.listdir(trash))), sorted([name, name[:235 - 4] + " (2)" if len(name) + 4 > 255 else name + " (2)"]))
+        os.remove(tmp + "/keep")
+        time.sleep(1.3)
+        file_menu(t, item_at(t, win, 0), 3)
+        dialog_button(t, 1)
+        wait(lambda: not os.listdir(trash), "消さない")
 
 
 @test()

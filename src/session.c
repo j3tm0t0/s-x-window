@@ -668,6 +668,15 @@ static bool bundled(long pid)
     return !strcmp(exe[0], exe[1]);
 }
 
+/* w を開いたのが付属アプリか */
+bool session_bundled(Window w)
+{
+    trap_errors();
+    const long pid = pid_of(w);
+    untrap_errors();
+    return pid && bundled(pid);
+}
+
 /* ウィンドウを開いたコマンド。同じプロセスの 2 つ目からのウィンドウには書かない。分からなければ false。
    group には、同じプロセスのウィンドウに共通の番号を入れる */
 static bool write_command(FILE *f, Window w, const XClassHint *ch, long *pids, int *npids, int *group)

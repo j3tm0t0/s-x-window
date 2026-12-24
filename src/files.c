@@ -678,6 +678,36 @@ static int visit(const char *path, const struct stat *st, int type, struct FTW *
     return 0;
 }
 
+/* 最後に list_all で調べたものの一覧。上のフォルダから順に並ぶ */
+static struct { char *path; bool dir; } *listed;
+static int nlisted;
+
+static int visit_list(const char *path, const struct stat *st, int type, struct FTW *at)
+{
+    (void)type, (void)at;
+    void *p = nlisted % 256 ? listed : realloc(listed, (nlisted + 256) * sizeof *listed);
+    if (!p) return 1;
+    listed = p;
+    listed[nlisted].dir = S_ISDIR(st->st_mode);
+    return !(listed[nlisted].path = strdup(path)) || !++nlisted;
+}
+
+/* path とその下の一覧を作る */
+static bool list_all(const char *path)
+{
+    while (nlisted) free(listed[--nlisted].path);
+    return !nftw(path, visit_list, 32, FTW_PHYS | FTW_MOUNT);
+}
+
+/* 一覧にあるものだけを消す。その後でできたものは消さないので、そのフォルダも残る */
+static bool remove_listed(void)
+{
+    bool ok = true;
+    for (int i = nlisted - 1; i >= 0; i--)
+        if (unlinkat(AT_FDCWD, listed[i].path, listed[i].dir ? AT_REMOVEDIR : 0)) ok = false;
+    return ok;
+}
+
 static bool measure(const char *path, Look *out)
 {
     look = (Look){.sum = 14695981039346656037ull, .strict = 14695981039346656037ull};
@@ -782,20 +812,57 @@ static bool being_written(const char *path)
     return nftw(path, visit_lease, 32, FTW_PHYS | FTW_MOUNT) || (unsure && written_by_mine(path));
 }
 
+/* 一緒に貼り付けるものの行き先になっているか */
+static bool planned(const char *p)
+{
+    for (int i = 0; i < ntodo; i++)
+        if (todo[i].to && !strcmp(todo[i].to, p)) return true;
+    return false;
+}
+
+/* dir の中で、まだない名前にした道筋を作る */
+static bool fresh(char *out, size_t n, const char *dir, const char *name)
+{
+    if (!join(out, n, dir, name)) return false;
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) dot = name + strlen(name);
+    for (int i = 2; exists(out) || planned(out); i++) {
+        char s[600];
+        const int more = snprintf(NULL, 0, " (%d)%s", i, dot);
+        int l = dot - name;
+        if (i > 9999 || more >= 255) return false;
+        /* 番号の分だけ短くして、名前の長さの上限に収める */
+        if (l + more > 255) for (l = 255 - more; l > 0 && ((unsigned char)name[l] & 0xc0) == 0x80; l--) {}
+        snprintf(s, sizeof s, "%.*s (%d)%s", l, name, i, dot);
+        if (!join(out, n, dir, s)) return false;
+    }
+    return true;
+}
+
+static bool stranded;  /* 元の場所に戻せず、隠したフォルダに残したものがある */
+
 /* was を調べたときから中身が変わっていなければ、消す。先に unchanged で確かめておく。調べている間に保存されたものを消さないように、先に隠して、
    ほかのアプリから見えなくしてから調べる。変わっていれば元に戻す。to があれば、消す前に、from をそこへ移す */
 static bool dispose(const char *path, int up, const Look *was, const char *from, const char *to)
 {
-    char dir[8192], in[8192], again[8192];
+    char dir[8192], in[8192], back[8192], folder[8192];
     Look now, copy;
     if (mounted_below(path) || !hide_place(path, up, dir, in, sizeof dir)) return false;
     bool ok = !rename_new(path, in);
     if (ok) {
-        ok = !(to && being_written(in)) && measure(in, &now) && now.sum == was->sum &&
-             (!to || (measure(from, &copy) && copy.shape == was->shape && !rename_new(from, to))) && perform('r', in, NULL);
+        /* 元のものを調べてから消すまでを短くするために、写したものを先に調べる */
+        if (to)
+            ok = measure(from, &copy) && copy.shape == was->shape && list_all(in) && !being_written(in) && measure(in, &now) &&
+                 now.sum == was->sum && !rename_new(from, to) && remove_listed();
+        else ok = measure(in, &now) && now.sum == was->sum && perform('r', in, NULL);
         /* 権限がなくて消せなかったものも、見えるところに戻す。その間に同じ名前のものができていれば、番号を付ける */
-        for (int i = 1; !ok && rename_new(in, path) && errno == EEXIST && i < 100; i++)
-            if (snprintf(again, sizeof again, "%s (%d)", path, i + 1) < (int)sizeof again && !rename_new(in, again)) break;
+        const char *name = strrchr(path, '/');
+        snprintf(folder, sizeof folder, "%.*s", name == path ? 1 : (int)(name - path), path);
+        struct stat st;
+        if (!ok && !lstat(in, &st) && rename_new(in, path)) {
+            stranded = true;
+            for (int i = 0; i < 3 && stranded && fresh(back, sizeof back, folder, name + 1); i++) stranded = rename_new(in, back);
+        }
     }
     rmdir(dir);  /* 戻せなかったときは、中に残っている */
     return ok;
@@ -898,7 +965,7 @@ static void start(const char *op, const char *name)
                 continue;
             }
             struct stat sb;
-            if (todo[i].info && !drive_there(todo[i].info)) {  /* 前のものを写している間に外れた */
+            if (*op == 'm' && todo[i].info && !drive_there(todo[i].info)) {  /* 前のものを写している間に外れた */
                 bad = 1;
                 continue;
             }
@@ -909,7 +976,7 @@ static void start(const char *op, const char *name)
             if (!ok && todo[i].undo && lstat(todo[i].to, &sb) && errno == ENOENT) drop_record(todo[i].undo, &todo[i].record);
             bad |= !ok;
         }
-        _exit(bad);
+        _exit(bad | stranded << 1);
     }
     const bool failed = job < 0;
     if (failed) {
@@ -921,14 +988,6 @@ static void start(const char *op, const char *name)
     if (failed) tell("ファイル窓", "%sできない。プログラムを実行できない", name);
 }
 
-/* 一緒に貼り付けるものの行き先になっているか */
-static bool planned(const char *p)
-{
-    for (int i = 0; i < ntodo; i++)
-        if (todo[i].to && !strcmp(todo[i].to, p)) return true;
-    return false;
-}
-
 /* 仕事が終わっていれば後始末をする */
 static void reap(void)
 {
@@ -937,26 +996,9 @@ static void reap(void)
     job = 0;
     load();
     redraw();
-    if (st) tell("ファイル窓", "%sできないものがあった", job_name);
-}
-
-/* dir の中で、まだない名前にした道筋を作る */
-static bool fresh(char *out, size_t n, const char *dir, const char *name)
-{
-    if (!join(out, n, dir, name)) return false;
-    const char *dot = strrchr(name, '.');
-    if (!dot || dot == name) dot = name + strlen(name);
-    for (int i = 2; exists(out) || planned(out); i++) {
-        char s[600];
-        const int more = snprintf(NULL, 0, " (%d)%s", i, dot);
-        int l = dot - name;
-        if (i > 9999 || more >= 255) return false;
-        /* 番号の分だけ短くして、名前の長さの上限に収める */
-        if (l + more > 255) for (l = 255 - more; l > 0 && ((unsigned char)name[l] & 0xc0) == 0x80; l--) {}
-        snprintf(s, sizeof s, "%.*s (%d)%s", l, name, i, dot);
-        if (!join(out, n, dir, s)) return false;
-    }
-    return true;
+    if (WIFEXITED(st) && WEXITSTATUS(st) & 2)
+        tell("ファイル窓", "%sできないものがあった。元の場所に戻せず、同じ場所の「.sxw-」で始まるフォルダに残した", job_name);
+    else if (st) tell("ファイル窓", "%sできないものがあった", job_name);
 }
 
 /* ---- クリップボード。ほかのファイルマネージャと同じ書き方をする ---- */
@@ -1016,7 +1058,8 @@ static void paste(Time t)
     if (from_win) XGetWindowProperty(dpy, from_win, XInternAtom(dpy, IDS, False), 0, 1 << 22, False, XA_CARDINAL, &type, &fmt,
                                      &nids, &left, &ids);
     untrap_errors();
-    bool known = ids && fmt == 8;
+    /* ほかのアプリも同じプロパティを付けられるので、付属アプリのウィンドウかどうかも調べる */
+    bool known = ids && fmt == 8 && session_bundled(from_win);
     unsigned long at = 0;
     if (!cut && (!what || strcmp(what, "copy"))) rest = NULL;
     while ((line = strsep(&rest, "\r\n"))) {
