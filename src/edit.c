@@ -455,15 +455,13 @@ static const char *write_to(const char *name)
         return "ふつうのファイルではないので、保存できない";
     }
     snprintf(tmp, sizeof tmp, "%s.XXXXXX", to);
-    int fd = !had || (st.st_nlink == 1 && st.st_uid == getuid()) ? mkostemp(tmp, O_CLOEXEC) : -1;
+    int fd = had && st.st_nlink == 1 && st.st_uid == getuid() ? mkostemp(tmp, O_CLOEXEC) : -1;
     if (fd >= 0) {
-        mode_t mask = umask(0);
-        umask(mask);
         ok = put(fd, data, n);
         struct stat made_as;  /* フォルダに setgid があると、フォルダのグループになっている */
-        if (ok && had && (fstat(fd, &made_as) || (made_as.st_gid != st.st_gid && fchown(fd, -1, st.st_gid)))) ok = false;
-        if (ok && had && !copy_acl(to, fd)) ok = false, errno = EPERM;  /* 直接書けば、元のまま残る */
-        if (ok && fchmod(fd, had ? st.st_mode & 07777 : 0666 & ~mask)) ok = false;
+        if (ok && (fstat(fd, &made_as) || (made_as.st_gid != st.st_gid && fchown(fd, -1, st.st_gid)))) ok = false;
+        if (ok && !copy_acl(to, fd)) ok = false, errno = EPERM;  /* 直接書けば、元のまま残る */
+        if (ok && fchmod(fd, st.st_mode & 07777)) ok = false;
         int e = errno;
         if (close(fd)) ok = false;
         if (ok && rename(tmp, to)) ok = false, e = errno;
@@ -471,11 +469,21 @@ static const char *write_to(const char *name)
         errno = e;
     }
     if (!ok && (fd < 0 || errno == EPERM)) {
-        fd = open(to, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        /* 新しい文書は、ふつうに作る。読める人は、umask かフォルダの既定の ACL で決まる。その間にほかのアプリが作ったものには
+           上書きしない。まだない場所を指しているリンクなら、その場所に作る */
+        struct stat link;
+        const bool dangling = !had && !lstat(to, &link) && S_ISLNK(link.st_mode);
+        fd = open(to, O_WRONLY | O_CREAT | O_CLOEXEC | (had || dangling ? 0 : O_EXCL), 0666);
+        const bool made_new = fd >= 0 && !had && !dangling;
         ok = fd >= 0 && put(fd, data, n) && !ftruncate(fd, n);
         int e = errno;
         if (fd >= 0 && close(fd)) ok = false;
         else errno = e;
+        if (!ok && made_new) {  /* 途中までのものを残さない */
+            e = errno;
+            unlink(to);
+            errno = e;
+        }
     }
     if (!ok) snprintf(why, sizeof why, "保存できない: %s", strerror(errno));
     if (ok && !stat(to, &st)) stamp = st.st_mtim;

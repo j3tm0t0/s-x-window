@@ -6245,6 +6245,22 @@ def edit_files(t):
             eq((st.st_gid, st.st_mode & 0o7777), (0, 0o640))
             t.key("Alt_L", "F4")
             wait(lambda: len(app_windows(t, "edit")) == 1, "閉じない")
+        os.mkdir(home + "/kept")                                    # まだない場所を指すリンクは、リンクのまま残す
+        os.symlink("kept/new", home + "/pointer")
+        os.setxattr(home + "/kept", "system.posix_acl_default",     # 新しい文書も、フォルダの既定の許可に従う
+                    struct.pack("<I" + "HHI" * 3, 2, 1, 7, 0xffffffff, 4, 0, 0xffffffff, 32, 0, 0xffffffff))
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/pointer")
+        wait(lambda: len(app_windows(t, "edit")) == 2, "開かない")
+        t.settle(0.4)
+        t.key("x")
+        t.key("Control_L", "s")
+        wait(lambda: os.path.exists(home + "/kept/new"), "保存しない")
+        t.settle(0.3)
+        with open(home + "/kept/new") as f:
+            eq((os.readlink(home + "/pointer"), f.read()), ("kept/new", "x"))
+        eq(os.stat(home + "/kept/new").st_mode & 0o777, 0o600)
+        t.key("Alt_L", "F4")
+        wait(lambda: len(app_windows(t, "edit")) == 1, "閉じない")
         os.mkfifo("fifo")                                           # 名前つきパイプを、ファイルに置き換えない
         t.key("Control_L", "Shift_L", "s")
         wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
