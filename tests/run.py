@@ -5929,6 +5929,7 @@ def files_damaged_copy(t):
         dialog_button(t, 1)
         dialog_button(t, 0)
         eq((sorted(os.listdir(trash))), sorted([name, name[:235 - 4] + " (2)" if len(name) + 4 > 255 else name + " (2)"]))
+        eq(os.listdir(tmp + "/data/Trash/info"), [name + " (2).trashinfo"])     # 記録は、元のもののほうに付く
         os.remove(tmp + "/keep")
         time.sleep(1.3)
         file_menu(t, item_at(t, win, 0), 3)
