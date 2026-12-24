@@ -5043,6 +5043,8 @@ time.sleep(100)
         os.symlink(shared + "/app.py", tmp + "/bytes.pyc")
         os.symlink(shared + "/app.py", tmp + "/-app.py")
         os.mkfifo(shared + "/fifo")
+        os.symlink(shared + "/run", tmp + "/linked.sh")
+        shutil.copy(tmp + "/run", tmp + "/own.sh")
         os.mkdir(tmp + "/my share")
         shutil.copy(tmp + "/run", tmp + "/my share")
         os.chmod(tmp + "/my share", 0o777)
@@ -5081,6 +5083,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "y8", f"sh -c \"sh '{tmp}/my share/run'\""), tmp),
                           ((tmp + "/app.py", "y9", "cd deep && sh run.sh"), tmp), (("--", "-own.py", "ok9"), tmp),
                           ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
+                          ((tmp + "/app.py", "yg", "sh linked.sh"), tmp), ((tmp + "/app.py", "ok93", "sh own.sh"), tmp),
                           ((tmp + "/app.py", "yd", "-Iopen"), tmp), ((tmp + "/app.py", "ye", "-Iopen/none"), tmp),
                           ((tmp + "/app.py", "yf", "--lib:open"), tmp), ((tmp + "/app.py", "ok92", "-Ideep"), tmp),
                           ((tmp + "/app.py", "yc", "~/run"), tmp), ((tmp + "/app.py", "ok91", "https://example.com/?a=1&b=~2*"), tmp),
@@ -5096,11 +5099,11 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 49, "開かない")
+        wait(lambda: len(client_list(t)) == 51, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92", "ok93"])
 
 
 @test()
@@ -5168,6 +5171,7 @@ time.sleep(0.5)
 d = display.Display()
 w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
 w.set_wm_class("a", "A")
+w.set_wm_normal_hints(flags=16, min_width=90, min_height=60)
 w.map()
 d.sync()
 time.sleep(100)
@@ -5194,6 +5198,8 @@ time.sleep(100)
                 eq([bool(r[3]) for r in saved_screen(tmp)], [True, False])
                 break
             wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
+            g = client_windows(t)[0].get_geometry()     # 登録したときより最小の大きさが増えていれば、それに従う
+            eq((g.width, g.height), (90, 60))
             client_windows(t)[0].kill_client()
             t.d.sync()
             wait(lambda: not client_list(t), "閉じない")
