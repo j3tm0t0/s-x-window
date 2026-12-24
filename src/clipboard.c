@@ -146,7 +146,6 @@ static bool check(Window w, bool force)
         why = "返事がない";
         rest[k] = late ? 0 : now_ms() + 5000;
     }
-    if (r == FETCH_BIG && now_ms() >= big[mode == LIST]) big[mode == LIST] = now_ms() + 5000;
     if (f.data && mode != LIST && f.type == UTF8_STRING) {
         d = f.data;
         n = f.len;
@@ -174,6 +173,7 @@ static bool check(Window w, bool force)
             n = 0;
         }
     }
+    if (r == FETCH_BIG && now_ms() >= big[mode == LIST]) big[mode == LIST] = now_ms() + 5000;
     if (r == FETCH_BIG) why = "大きすぎて表示できない";
     free(f.data);
     if (!force && !d == !data && n == len && (d ? !memcmp(d, data, n) : why == note)) {

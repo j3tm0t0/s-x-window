@@ -210,14 +210,16 @@ static void add(const char *name, const char *path, const char *device, int type
     item[nitem++] = (Item){strdup(name), path ? strdup(path) : NULL, device ? strdup(device) : NULL, type, false, {0}};
 }
 
-static bool identify(int dir, const char *path, Id *id)
+static bool identify_as(int dir, const char *path, int flags, Id *id)
 {
     struct statx x;
-    if (statx(dir, path, AT_SYMLINK_NOFOLLOW, STATX_INO | STATX_BTIME, &x)) return false;
+    if (statx(dir, path, flags, STATX_INO | STATX_BTIME, &x)) return false;
     *id = (Id){(unsigned long long)x.stx_dev_major << 32 | x.stx_dev_minor, x.stx_ino, 0, 0};
     if (x.stx_mask & STATX_BTIME) id->sec = x.stx_btime.tv_sec, id->nsec = x.stx_btime.tv_nsec;
     return true;
 }
+
+static bool identify(int dir, const char *path, Id *id) { return identify_as(dir, path, AT_SYMLINK_NOFOLLOW, id); }
 
 static bool same_id(const Id *a, const Id *b)
 {
@@ -237,6 +239,14 @@ static int by_name(const void *a, const void *b)
     if ((p->type == FOLDER) != (q->type == FOLDER)) return p->type == FOLDER ? -1 : 1;
     int c = strcoll(p->name, q->name);
     return c ? c : strcmp(p->name, q->name);
+}
+
+/* 表示しているフォルダが、読んだときのものか。シンボリックリンクに替わっていれば、指す先で比べる */
+static bool still_here(void)
+{
+    Id now = {0};
+    identify_as(AT_FDCWD, here, 0, &now);
+    return same_id(&now, &place);
 }
 
 /* dir と name をつなぐ。長すぎれば false */
@@ -401,7 +411,7 @@ static void load(void)
     stat(here, &st);
     stamp = st.st_mtim;
     place = (Id){0};
-    if (kind != DRIVE_WINDOW) identify(AT_FDCWD, here, &place);
+    if (kind != DRIVE_WINDOW) identify_as(AT_FDCWD, here, 0, &place);
     if (kind == DRIVE_WINDOW) list_drives();
     else list_dir();
     for (int i = 0, from = 0; i < nitem; i++) {
@@ -444,9 +454,7 @@ static bool changed(void)
     }
     struct stat st = {0};
     stat(here, &st);
-    Id now = {0};
-    identify(AT_FDCWD, here, &now);
-    return !same_id(&now, &place) || st.st_mtim.tv_sec != stamp.tv_sec || st.st_mtim.tv_nsec != stamp.tv_nsec;
+    return !still_here() || st.st_mtim.tv_sec != stamp.tv_sec || st.st_mtim.tv_nsec != stamp.tv_nsec;
 }
 
 /* ---- 表示 ---- */
@@ -759,8 +767,16 @@ static bool unchanged(const char *path, const Look *was)
 /* path の、up だけ上のフォルダに、隠したフォルダを作る。in は、その中に置くものの名前 */
 static bool hide_place(const char *path, int up, char *dir, char *in, size_t n)
 {
+    struct stat near, far;
     snprintf(dir, n, "%s", path);
-    for (int i = 0; i < up; i++) *strrchr(dir, '/') = 0;
+    *strrchr(dir, '/') = 0;
+    const bool known = !stat(*dir ? dir : "/", &near);
+    for (char *p; up > 1 && (p = strrchr(dir, '/')); up--) {  /* files だけが別のドライブにあれば、その中に作る */
+        *p = 0;
+        if (known && !stat(*dir ? dir : "/", &far) && far.st_dev == near.st_dev) continue;
+        *p = '/';
+        break;
+    }
     if (strlen(dir) + 20 > n) return false;
     strcat(dir, "/.sxw-XXXXXX");
     if (!mkdtemp(dir)) return false;
@@ -890,7 +906,7 @@ static void start(const char *op, const char *name)
         for (int i = 0; *op == 'r' && i < ntodo; i++) todo[i].same = unchanged(todo[i].from, &todo[i].seen);
         for (int i = 0; i < ntodo; i++) {
             /* 名前を決めた後でできたものには、上書きしない。貼り付ける先のドライブが外れていれば、その下の別のフォルダには入れない */
-            if (todo[i].to && (exists(todo[i].to) || (under(todo[i].to, here) && !still(here, &place)))) {
+            if (todo[i].to && (exists(todo[i].to) || (under(todo[i].to, here) && !still_here()))) {
                 if (todo[i].undo) drop_record(todo[i].undo, &todo[i].record);
                 bad = 1;
                 continue;
@@ -1075,6 +1091,29 @@ static void paste(Time t)
 
 /* ---- ごみ箱 ---- */
 
+#define DRIVE_KEY "X-SXW-Drive="
+
+/* path のあるドライブが、ごみ箱と違えば、つないである場所を at に入れる */
+static bool other_drive(const char *path, char at[PATH_MAX])
+{
+    char dir[8192], files[4096];
+    struct stat st, up;
+    const char *name = strrchr(path, '/');
+    if (!name || snprintf(dir, sizeof dir, "%.*s", name == path ? 1 : (int)(name - path), path) >= (int)sizeof dir ||
+        !realpath(dir, at) || stat(at, &st) || !trash_dir(files, sizeof files, "files", false) || stat(files, &up) || st.st_dev == up.st_dev)
+        return false;
+    while (at[1]) {
+        char *p = strrchr(at, '/');
+        const char c = p[1];
+        p[p == at] = 0;
+        if (!stat(at, &up) && up.st_dev == st.st_dev) continue;
+        if (p == at) p[1] = c;
+        else *p = '/';
+        break;
+    }
+    return true;
+}
+
 /* 記録を先に作って名前を確保し、それから移す */
 static bool reserve(const char *path, const char *name, char *to, char *info, size_t n)
 {
@@ -1102,6 +1141,12 @@ static bool reserve(const char *path, const char *name, char *to, char *info, si
         fputs("[Trash Info]\nPath=", f);
         put_uri(f, path);
         fprintf(f, "\nDeletionDate=%s\n", when);
+        char at[PATH_MAX];
+        if (other_drive(path, at)) {  /* 元に戻すときに、ドライブがつながっているかを確かめる */
+            fputs(DRIVE_KEY, f);
+            put_uri(f, at);
+            fputc('\n', f);
+        }
         if (!fclose(f)) return true;
         unlink(info);
         return false;
@@ -1150,14 +1195,20 @@ static bool origin(const char *name, char *path, size_t n, char *info, size_t ni
     const int fd = open(info, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);  /* 名前つきパイプなどで止まらないように */
     FILE *f = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
     if (fd >= 0 && !f) close(fd);
-    bool ok = false;
-    while (f && !ok && fgets(line, sizeof line, f))
-        if (!strncmp(line, "Path=/", 6)) {
-            line[strcspn(line, "\n")] = 0;
-            ok = decode(line + 5) && snprintf(path, n, "%s", line + 5) < (int)n;
+    bool ok = false, there = true;
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        if (!ok && !strncmp(line, "Path=/", 6)) ok = decode(line + 5) && snprintf(path, n, "%s", line + 5) < (int)n;
+        if (!strncmp(line, DRIVE_KEY "/", sizeof DRIVE_KEY)) {
+            char *at = line + sizeof DRIVE_KEY - 1, up[sizeof line + 4];
+            struct stat a, b;
+            there = decode(at);
+            snprintf(up, sizeof up, "%s/..", at);
+            if (at[1]) there = there && !stat(at, &a) && !stat(up, &b) && a.st_dev != b.st_dev;
         }
+    }
     if (f) fclose(f);
-    return ok;
+    return ok && there;
 }
 
 static void restore(void)
@@ -1173,7 +1224,7 @@ static void restore(void)
         }
     }
     if (ntodo) start("mv", "移動");
-    if (bad) tell("ごみ箱", "元に戻せないものがあった。元の場所が分からないか、同じ名前のものがある%s", "");
+    if (bad) tell("ごみ箱", "元に戻せないものがあった。元の場所が分からないか、ドライブがつながっていないか、同じ名前のものがある%s", "");
 }
 
 /* ごみ箱の中のものを消す。all なら全部 */
@@ -1204,6 +1255,7 @@ static const char *bad_name(const char *s)
     if (!*s) return "名前がない";
     if (strchr(s, '/')) return "名前に / は使えない";
     if (!strcmp(s, ".") || !strcmp(s, "..")) return "この名前は使えない";
+    if (*s == '.') return "「.」で始まる名前のものは、一覧に出せない";
     return strlen(s) > 255 ? "名前が長すぎる" : NULL;
 }
 
@@ -1229,7 +1281,7 @@ static void name_it(bool make)
         /* FAT では、大文字と小文字だけを変えると、自分が見つかる */
         Id a, b;
         const bool self = !make && !strcasecmp(old, f.s) && identify(AT_FDCWD, from, &a) && identify(AT_FDCWD, to, &b) && same_id(&a, &b);
-        if (!why && !still(here, &place)) why = "フォルダがなくなったか、別のものに替わった";
+        if (!why && !still_here()) why = "フォルダがなくなったか、別のものに替わった";
         if (!why && !make && !still(from, &id)) why = "選んだものがなくなった";
         if (!why && !self && exists(to)) why = "同じ名前のものがある";
         if (!why && (make ? mkdir(to, 0777) : self ? rename(from, to) : rename_new(from, to))) why = strerror(errno);
