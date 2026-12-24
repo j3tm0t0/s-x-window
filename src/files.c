@@ -1025,7 +1025,8 @@ static bool drive_there(const char *info)
         snprintf(up, sizeof up, "%s/..", at);
         if (at[1]) there = there && !stat(at, &st) && !same_mount(at, up);
     }
-    if (f) fclose(f);
+    if (!f) return false;  /* 確かめられない */
+    fclose(f);
     return there;
 }
 
@@ -1263,7 +1264,8 @@ static bool reserve(const char *path, const char *name, char *to, char *info, si
             put_uri(f, at);
             fputc('\n', f);
         }
-        if (!fclose(f)) return true;
+        const bool bad = ferror(f);  /* 途中の書き込みだけが失敗することもある */
+        if (!fclose(f) && !bad) return true;
         unlink(info);
         return false;
     }
@@ -1623,7 +1625,8 @@ static int run(const char *name, const char *caption)
     Time pressed = 0;
     int last = -1;
     long long next = now_ms() + 1000;
-    for (;;) {
+    bool leaving = false;  /* 仕事が終わるまで、隠れて待つ。失敗していれば知らせる */
+    while (!leaving || job) {
         XEvent e;
         int wait = scroll_wait(&bar);
         long long rest = next - now_ms();
@@ -1633,13 +1636,20 @@ static int run(const char *name, const char *caption)
         if (now_ms() >= next) {  /* ほかで変わっていないかを調べる */
             next = now_ms() + (job ? 200 : 1000);
             reap();
+            if (leaving && !job) break;
             if (!job && changed()) {
                 load();
                 redraw();
             }
         }
         if (!got || app_clipboard(&e)) continue;
-        if (app_closed(&e)) break;
+        if (leaving) continue;
+        if (app_closed(&e) || (e.type == KeyPress && XLookupKeysym(&e.xkey, 0) == XK_Escape)) {
+            if (!job) break;
+            leaving = true;
+            XWithdrawWindow(dpy, win, DefaultScreen(dpy));
+            continue;
+        }
         if (scroll_event(&bar, &e)) {
             redraw();
             continue;
@@ -1656,7 +1666,6 @@ static int run(const char *name, const char *caption)
             }
         }
         if (e.type == KeyPress) {
-            if (XLookupKeysym(&e.xkey, 0) == XK_Escape) break;
             key(&e);
             next = now_ms() + 100;
         }

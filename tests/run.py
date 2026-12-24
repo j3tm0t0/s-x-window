@@ -5969,6 +5969,22 @@ def files_damaged_copy(t):
         for n in ("a", "b"):
             open(f"{far}/d/{n}", "w").close()
         open(tmp + "/lose", "w").close()
+        with open(tmp + "/cp") as f:
+            script = f.read()
+        with open(tmp + "/cp", "w") as f:
+            f.write(script.replace("/usr/bin/cp", f"[ -e '{tmp}/slow' ] && sleep 1\n/usr/bin/cp", 1))
+        open(tmp + "/slow", "w").close()
+        t.run(t.wm_path, "-scale", "1", "-app", "files", far)
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "a")
+        t.key("Delete")
+        t.key("Escape")                                 # 途中で閉じても、できなかったことを知らせる
+        wait(lambda: not app_windows(t, "files"), "閉じない")
+        dialog_button(t, 0)
+        eq((os.listdir(far), sorted(os.listdir(far + "/d"))), (["d"], ["a", "b"]))
+        os.remove(tmp + "/slow")
+        wait(lambda: not app_window(t, "files"), "終わらない")
         t.run(t.wm_path, "-scale", "1", "-app", "files", far)
         wait(lambda: app_window(t, "files"), "開かない")
         t.settle(0.4)
