@@ -794,23 +794,6 @@ static bool list_all(const char *path)
     return !nftw(path, visit_list, 32, FTW_PHYS | FTW_MOUNT);
 }
 
-/* 一覧にあるものだけを消す。その後でできたものは消さないので、そのフォルダも残る。替えられたものも消さないように、
-   1 つずつ、消す直前に見直す。ハードリンクの片方を消すと、もう片方の ctime も変わるので、ctime は比べない */
-static bool remove_listed(void)
-{
-    bool ok = true;
-    for (int i = nlisted - 1; i >= 0; i--) {
-        const struct stat *was = &listed[i].st;
-        const bool dir = S_ISDIR(was->st_mode);
-        struct stat st;
-        if (lstat(listed[i].path, &st) || st.st_dev != was->st_dev || st.st_ino != was->st_ino ||
-            (!dir && (st.st_size != was->st_size || memcmp(&st.st_mtim, &was->st_mtim, sizeof st.st_mtim))) ||
-            unlinkat(AT_FDCWD, listed[i].path, dir ? AT_REMOVEDIR : 0))
-            ok = false;
-    }
-    return ok;
-}
-
 static bool measure(const char *path, Look *out)
 {
     look = (Look){.sum = 14695981039346656037ull, .strict = 14695981039346656037ull};
@@ -925,24 +908,34 @@ static bool written_by_mine(const char *path)
     return found;
 }
 
+/* 読み取りのリースを取る。取れれば、開いた番号を返す。ほかのプロセスが書き込むために開こうとすると、閉じるまで待たせる。
+   取れなければ -1 で、書き込まれているか分からなければ why を 0 以外にする。リースでは調べられないファイルなら 0 */
+static int lease(const char *path, const struct stat *st, int *why)
+{
+    *why = 1;
+    if (geteuid() && st->st_uid != geteuid()) return -1;  /* リースのないファイルシステムで、/proc を見ても分からない */
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (!fcntl(fd, F_SETLEASE, F_RDLCK)) return *why = 0, fd;
+    const bool usable = errno == EAGAIN || errno == EACCES;  /* リースのないファイルシステムでは EINVAL など */
+    struct statfs fs;
+    const unsigned long kind = fstatfs(fd, &fs) ? 0 : (unsigned long)fs.f_type & 0xffffffff;
+    close(fd);
+    /* ネットワークの向こうにあるファイル (NFS、SMB) では、書き込まれていなくても取れない */
+    *why = usable && kind != 0x6969 && kind != 0x517b && kind != 0xff534d42 && kind != 0xfe534d42;
+    return -1;
+}
+
 /* 読み取りのリースは、どのプロセスも書き込むために開いていないファイルにだけ取れる。ほかの利用者のプロセスが
    開いていても分かる。取れるのは、自分のファイルだけ */
 static int visit_lease(const char *path, const struct stat *st, int type, struct FTW *ftw)
 {
     (void)ftw;
     if (type != FTW_F || !S_ISREG(st->st_mode)) return 0;
-    if (geteuid() && st->st_uid != geteuid()) return 1;  /* リースのないファイルシステムで、/proc を見ても分からない */
-    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return 1;
-    const bool free = !fcntl(fd, F_SETLEASE, F_RDLCK);
-    const bool usable = free || errno == EAGAIN || errno == EACCES;  /* リースのないファイルシステムでは EINVAL など */
-    if (free) fcntl(fd, F_SETLEASE, F_UNLCK);
-    struct statfs fs;
-    const unsigned long kind = free || fstatfs(fd, &fs) ? 0 : (unsigned long)fs.f_type & 0xffffffff;
-    close(fd);
-    if (free) return 0;
-    /* ネットワークの向こうにあるファイル (NFS、SMB) では、書き込まれていなくても取れない */
-    if (usable && kind != 0x6969 && kind != 0x517b && kind != 0xff534d42 && kind != 0xfe534d42) return 1;
+    int why;
+    const int fd = lease(path, st, &why);
+    if (fd >= 0) close(fd);  /* リースも放す */
+    if (fd >= 0 || why) return fd < 0;
     void *p = ndoubt % 256 ? doubt : realloc(doubt, (ndoubt + 256) * sizeof *doubt);
     if (!p) return 1;
     doubt = p;
@@ -961,6 +954,29 @@ static bool being_written(const char *path)
     signal(SIGIO, SIG_IGN);  /* 取ってから放すまでの間に開かれると届く */
     ndoubt = 0;
     return nftw(path, visit_lease, 32, FTW_PHYS | FTW_MOUNT) || (ndoubt && written_by_mine(path));
+}
+
+/* 一覧にあるものだけを消す。その後でできたものは消さないので、そのフォルダも残る。替えられたものも消さないように、
+   1 つずつ、消す直前に見直す。moving なら、消すまでの間に書き込むために開かれないように、リースを取ってから見直す。
+   ハードリンクの片方を消すと、もう片方の ctime も変わるので、ctime は比べない */
+static bool remove_listed(bool moving)
+{
+    bool ok = true;
+    for (int i = nlisted - 1; i >= 0; i--) {
+        const struct stat *was = &listed[i].st;
+        const bool dir = S_ISDIR(was->st_mode);
+        struct stat st;
+        int why = 0;
+        const int fd = moving && S_ISREG(was->st_mode) ? lease(listed[i].path, was, &why) : -1;
+        /* 開こうとして待っているプロセスがあれば、リースは F_RDLCK ではなくなっている */
+        if (why || lstat(listed[i].path, &st) || st.st_dev != was->st_dev || st.st_ino != was->st_ino ||
+            (!dir && (st.st_size != was->st_size || memcmp(&st.st_mtim, &was->st_mtim, sizeof st.st_mtim))) ||
+            (fd >= 0 && fcntl(fd, F_GETLEASE) != F_RDLCK) ||
+            unlinkat(AT_FDCWD, listed[i].path, dir ? AT_REMOVEDIR : 0))
+            ok = false;
+        if (fd >= 0) close(fd);
+    }
+    return ok;
 }
 
 /* 一緒に貼り付けるものの行き先になっているか */
@@ -1006,8 +1022,8 @@ static bool dispose(const char *path, const char *info, const Look *was, const c
         /* 元のものを調べてから消すまでを短くするために、写したものを先に調べる */
         if (to)
             ok = measure(from, &copy) && copy.shape == was->shape && list_all(in) && !being_written(in) && measure(in, &now) &&
-                 now.sum == was->sum && !rename_new(from, to) && remove_listed();
-        else ok = list_all(in) && measure(in, &now) && now.sum == was->sum && remove_listed();
+                 now.sum == was->sum && !rename_new(from, to) && remove_listed(true);
+        else ok = list_all(in) && measure(in, &now) && now.sum == was->sum && remove_listed(false);
         /* 権限がなくて消せなかったものも、見えるところに戻す。その間に同じ名前のものができていれば、番号を付ける */
         const char *name = strrchr(path, '/');
         snprintf(folder, sizeof folder, "%.*s", name == path ? 1 : (int)(name - path), path);
@@ -1182,7 +1198,7 @@ static void put_uri(FILE *f, const char *p)
 }
 
 /* 切り取ったときのファイルの番号。貼り付けるまでに同じ名前の別のものに替わっていれば、動かさない。
-   クリップボードを持つウィンドウに、中身と同じ順で付けておく */
+   クリップボードを持つウィンドウに、中身と同じ順で付けておく。最後に、それが入っているフォルダの番号も付ける */
 #define IDS "_SXW_FILE_IDS"
 
 static void copy(bool cut, Time t)
@@ -1191,7 +1207,7 @@ static void copy(bool cut, Time t)
     size_t n = 0;
     FILE *f = open_memstream(&s, &n);
     if (!f) return;
-    Id *ids = malloc((nitem + 1) * sizeof *ids);
+    Id *ids = malloc((nitem + 2) * sizeof *ids);
     int nids = 0;
     fprintf(f, "x-special/nautilus-clipboard\n%s\n", cut ? "cut" : "copy");
     for (int i = 0; i < nitem; i++)
@@ -1203,6 +1219,7 @@ static void copy(bool cut, Time t)
             put_uri(f, p);
             fputc('\n', f);
         }
+    if (ids) ids[nids++] = place;
     fclose(f);
     const size_t most = (XExtendedMaxRequestSize(dpy) ? XExtendedMaxRequestSize(dpy) : XMaxRequestSize(dpy)) * 4 - 64;
     if (n > most || nids * sizeof *ids > most) {  /* X サーバーに 1 回で送れる大きさ */
@@ -1237,6 +1254,8 @@ static void paste(Time t)
     untrap_errors();
     /* ほかのアプリも同じプロパティを付けられるので、付属アプリのウィンドウかどうかも調べる */
     bool known = ids && fmt == 8 && session_bundled(from_win);
+    Id source = {0};
+    if (known && nids >= sizeof source && nids % sizeof source == 0) memcpy(&source, ids + (nids -= sizeof source), sizeof source);
     unsigned long at = 0;
     if (!cut && (!what || strcmp(what, "copy"))) rest = NULL;
     while ((line = strsep(&rest, "\r\n"))) {
@@ -1258,8 +1277,11 @@ static void paste(Time t)
         char parent[8192];
         snprintf(parent, sizeof parent, "%.*s", name == from ? 1 : (int)(name - from), from);
         if (cut && !strcmp(parent, here)) continue;  /* 同じ場所へは動かさない */
-        Id now;
-        if (cut && !identify(AT_FDCWD, from, &now)) {  /* いまないものは、確かめる間に別のものができても動かさない */
+        Id now, folder;
+        /* いまないものは、確かめる間に別のものができても動かさない。フォルダが替わっていれば、ドライブが外れるなどして、
+           同じ名前の別のものが見えている */
+        if ((cut && !identify(AT_FDCWD, from, &now)) ||
+            (known && source.ino && (!identify_as(AT_FDCWD, parent, 0, &folder) || !same_id(&folder, &source)))) {
             bad = true;
             continue;
         }
@@ -1284,7 +1306,7 @@ static void paste(Time t)
     if (ids) XFree(ids);
     free(s);
     if (ntodo) start(cut ? "mv" : "cp", cut ? "移動" : "コピー");
-    if (bad) tell("ファイル窓", "%sできないものがあった。名前が正しくないか、自分の中へ入れようとした", cut ? "移動" : "コピー");
+    if (bad) tell("ファイル窓", "%sできないものがあった。なくなったか、名前が正しくないか、自分の中へ入れようとした", cut ? "移動" : "コピー");
 }
 
 /* ---- ごみ箱 ---- */

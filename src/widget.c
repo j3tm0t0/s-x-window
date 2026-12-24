@@ -303,6 +303,10 @@ void field_insert(Field *f, const char *s)
     size_t n = 0;
     for (; *s && n + 1 < sizeof clean; s++)
         if ((unsigned char)*s >= 0x20 && *s != 0x7f) clean[n++] = *s;
+    if ((*s & 0xc0) == 0x80) {  /* 入りきらずに、文字の途中で切れた */
+        while (n && (clean[n - 1] & 0xc0) == 0x80) n--;
+        if (n) n--;
+    }
     if (f->all) *f->s = 0, f->at = 0;
     f->all = false;
     size_t len = strlen(f->s);
