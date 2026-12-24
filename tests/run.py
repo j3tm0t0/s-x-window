@@ -6294,8 +6294,30 @@ def edit_files(t):
         kanji = ("あ" * 40 + "\n").encode("euc-jp") * 36000          # 3 M バイト弱。UTF-8 では 4 M バイトを超える
         with open(home + "/kanji", "wb") as f:
             f.write(kanji)
+        with open(home + "/kana", "wb") as f:                       # EUC-JP なら「鏡」
+            f.write("ｶﾀ".encode("cp932"))
+        t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/kana")
+        dialog_button(t, 1)                                         # シフト JIS
+        t.key("End")
+        t.key("x")
+        t.key("Control_L", "s")
+        t.settle(0.4)
+        with open(home + "/kana", "rb") as f:
+            eq(f.read(), "ｶﾀx".encode("cp932"))
+        st = os.stat(home + "/kana")
+        with open(home + "/kana2", "wb") as f:                      # 更新日時が同じものに替わっても気付く
+            f.write(b"abc")
+        os.utime(home + "/kana2", ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.rename(home + "/kana2", home + "/kana")
+        t.key("y")
+        t.key("Control_L", "s")
+        dialog_button(t, 0)                                         # 取消
+        with open(home + "/kana", "rb") as f:
+            eq(f.read(), b"abc")
+        app_window(t, "edit").kill_client()
+        t.settle(0.3)
         t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/kanji")
-        wait(lambda: app_window(t, "edit"), "開かない")
+        dialog_button(t, 3)                                         # EUC-JP
         t.settle(1)
         t.key("x")
         t.key("Control_L", "s")
@@ -6448,6 +6470,17 @@ def console_history(t):
         t.key("x")
         c.show("".join(f"{i}\r\n" for i in range(2100, 2500)))
         eq(c.text()[0], "2477")
+        c.show("\033[?1000h")                                       # マウスを使うアプリでも、Shift とホイールでさかのぼれる
+        shift = t.d.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(t.d, X.KeyPress, shift)
+        t.click(c.x + 9 * t.s, c.y + 20 * t.s, 4)
+        xtest.fake_input(t.d, X.KeyRelease, shift)
+        t.settle(0.2)
+        eq(c.typed(), b"x")                                         # アプリには届かない
+        c.show("\033[?1000l")
+        eq(c.text()[0], "2474")
+        t.key("x")
+        eq(c.typed(), b"x")
         t.key("Shift_L", "Prior")
         t.settle(0.2)
         eq(c.text()[0], "2454")

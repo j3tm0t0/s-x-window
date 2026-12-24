@@ -26,7 +26,7 @@ static size_t cur, mark;       /* カーソルと、選択範囲のもう一方�
 static int want_x = -1;        /* 上下に動くときに保つ位置 */
 static bool dirty, crlf;
 static const char *code = "UTF-8";
-static struct timespec stamp;
+static struct stat stamp;      /* 開いたときか、保存した後の様子 */
 static bool on_disk;
 
 static size_t *line;           /* 折り返した各行の先頭 */
@@ -313,6 +313,19 @@ static void set_title(void)
     app_title(win, s);
 }
 
+static void redraw(void);
+
+/* s の from からの 8 文字までを out に入れる。改行で終わる */
+static void sample(char *out, const char *s, size_t from)
+{
+    int n = 0;
+    for (const char *p = s + from; (unsigned char)*p >= 0x20; p++) {
+        if (((unsigned char)*p & 0xc0) != 0x80 && n++ == 8) break;
+        *out++ = *p;
+    }
+    *out = 0;
+}
+
 /* name を読む。ないファイルなら、空の文書にする。読めなければ理由を返す */
 static const char *load(const char *name)
 {
@@ -357,6 +370,30 @@ static const char *load(const char *name)
     size_t m = 0;
     for (int i = 0; i < 3 && !text; i++)
         if ((text = recode("UTF-8", found = codes[i], data, n, &m))) break;
+    size_t also = 0, same = 0;
+    char *other = text && !strcmp(found, "EUC-JP") ? recode("UTF-8", "CP932", data, n, &also) : NULL;
+    if (other && strcmp(text, other)) {  /* どちらでも読める。読んだ結果を見せて、選んでもらう */
+        char q[300], a[40], b[40];
+        while (text[same] == other[same]) same++;
+        while (same && ((unsigned char)text[same] & 0xc0) == 0x80) same--;
+        sample(a, text, same);
+        sample(b, other, same);
+        snprintf(q, sizeof q, "文字コードが 2 通りに読める。EUC-JP なら「%s」、シフト JIS なら「%s」。どちらで開くか。", a, b);
+        const int r = app_ask(win, "文書編集", q, NULL, (const char *const[]){"EUC-JP", "シフト JIS", "取消", NULL}, redraw);
+        if (r == 1) {
+            char *t = text;
+            text = other;
+            other = t;
+            m = also;
+            found = "CP932";
+        } else if (r) {
+            free(text);
+            free(other);
+            free(data);
+            return NULL;
+        }
+    }
+    free(other);
     free(data);
     if (!text) return "文字コードが UTF-8、EUC-JP、シフト JIS のどれでもない";
     size_t lf = 0, both = 0;  /* 混ざっていれば、\r を文字として残し、触っていない行を変えない */
@@ -380,7 +417,7 @@ static const char *load(const char *name)
     want_x = -1;
     dirty = false;
     on_disk = there;
-    stamp = st.st_mtim;
+    stamp = st;
     snprintf(path, sizeof path, "%s", name);
     bar.pos = 0;
     layout();
@@ -486,7 +523,7 @@ static const char *write_to(const char *name)
         }
     }
     if (!ok) snprintf(why, sizeof why, "保存できない: %s", strerror(errno));
-    if (ok && !stat(to, &st)) stamp = st.st_mtim;
+    if (ok && !stat(to, &st)) stamp = st;
     free(real);
     free(made);
     free(coded);
@@ -506,6 +543,13 @@ static bool absolute(char *out, size_t n, const char *s)
     }
     free(cwd);
     return r >= 0 && (size_t)r < n;
+}
+
+/* 開いた後で、ほかのアプリが書き換えたか。更新日時を元に合わせて置き換えたものは、番号と ctime で分かる */
+static bool replaced(const struct stat *st)
+{
+    return st->st_dev != stamp.st_dev || st->st_ino != stamp.st_ino || st->st_size != stamp.st_size ||
+           memcmp(&st->st_mtim, &stamp.st_mtim, sizeof st->st_mtim) || memcmp(&st->st_ctim, &stamp.st_ctim, sizeof st->st_ctim);
 }
 
 /* 保存できたら true */
@@ -530,7 +574,7 @@ static bool save(bool as)
     struct stat st;
     const bool there = !stat(to, &st);
     if (there && !strcmp(to, path) &&
-        (!on_disk || st.st_mtim.tv_sec != stamp.tv_sec || st.st_mtim.tv_nsec != stamp.tv_nsec) &&
+        (!on_disk || replaced(&st)) &&
         app_ask(win, "保存", "開いた後で、ほかのアプリがこのファイルを書き換えている。上書きするか。", NULL, over, redraw))
         return false;
     if (there && access(to, W_OK) && errno == EACCES &&  /* フォルダに書ければ、置き換えられてしまう */
@@ -757,9 +801,9 @@ int edit_main(const char *name)
     layout();
     set_title();
     const char *why = NULL;
-    if (name) why = absolute(first, sizeof first, name) ? load(first) : "名前が長すぎる";
     XMapWindow(dpy, win);
     app_input(win);
+    if (name) why = absolute(first, sizeof first, name) ? load(first) : "名前が長すぎる";
     if (why) app_tell(win, "文書編集", why, redraw);
     bool dragging = false;
     Time pressed = 0;

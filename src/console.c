@@ -1115,7 +1115,8 @@ int console_main(const char *command)
                 break;
             }
             bool wheel = e.type == ButtonPress && (e.xbutton.button == Button4 || e.xbutton.button == Button5);
-            if (!(wheel && (alt || mouse)) && scroll_event(&bar, &e)) {
+            const bool shift = wheel && e.xbutton.state & ShiftMask;  /* マウスを使うアプリでも、Shift を押せばさかのぼれる */
+            if (!(wheel && (alt || (mouse && !shift))) && scroll_event(&bar, &e)) {
                 follow = bar.pos >= bar.total - bar.page;
                 dirty = true;
                 continue;
