@@ -6214,6 +6214,26 @@ def edit_files(t):
         t.settle(0.3)
         with open(home + "/mixed", "rb") as f:
             eq(f.read(), b"xa\r\nb\nc\n")
+        if not os.getuid():                                         # setgid の付いたフォルダでも、グループを変えない
+            os.mkdir(home + "/team")
+            os.chown(home + "/team", 0, 100)
+            os.chmod(home + "/team", 0o2775)
+            with open(home + "/team/mine", "w") as f:
+                f.write("m")
+            os.chown(home + "/team/mine", 0, 0)
+            os.chmod(home + "/team/mine", 0o640)
+            t.run(t.wm_path, "-scale", "1", "-app", "edit", home + "/team/mine")
+            wait(lambda: len(app_windows(t, "edit")) == 2, "開かない")
+            t.settle(0.4)
+            t.key("x")
+            t.key("Control_L", "s")
+            t.settle(0.4)
+            with open(home + "/team/mine") as f:
+                eq(f.read(), "xm")
+            st = os.stat(home + "/team/mine")
+            eq((st.st_gid, st.st_mode & 0o7777), (0, 0o640))
+            t.key("Alt_L", "F4")
+            wait(lambda: len(app_windows(t, "edit")) == 1, "閉じない")
         os.mkfifo("fifo")                                           # 名前つきパイプを、ファイルに置き換えない
         t.key("Control_L", "Shift_L", "s")
         wait(lambda: app_window(t, "dialog"), "ダイアログが開かない")
@@ -6378,7 +6398,14 @@ def console_history(t):
     """コンソール: さかのぼる、大きさの変更、終わり方"""
     with tempfile.TemporaryDirectory() as tmp:
         c = Console(t, tmp)
-        c.show("".join(f"{i}\r\n" for i in range(2500)))
+        c.show("".join(f"{i}\r\n" for i in range(2000)))
+        t.key("Shift_L", "Prior")
+        t.settle(0.2)
+        top = c.text()[0]
+        c.show("".join(f"{i}\r\n" for i in range(2000, 2100)))      # 初めてあふれたときも、見ている行は動かない
+        eq(c.text()[0], top)
+        t.key("x")
+        c.show("".join(f"{i}\r\n" for i in range(2100, 2500)))
         eq(c.text()[0], "2477")
         t.key("Shift_L", "Prior")
         t.settle(0.2)

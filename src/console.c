@@ -859,9 +859,8 @@ static void paste(Time t)
     if (!s) return;
     size_t n = 0;
     for (char *p = s; *p; p++) {  /* 改行は Return に直す。ほかの制御文字は、コマンドを実行させないように捨てる */
-        if (*p == '\r' && p[1] == '\n') continue;
         if (*p == '\n') s[n++] = '\r';
-        else if ((unsigned char)*p >= 32 ? *p != 0x7f : *p == '\t' || *p == '\r') s[n++] = *p;
+        else if ((unsigned char)*p >= 32 ? *p != 0x7f : *p == '\t') s[n++] = *p;
     }
     if (bracketed) send("\033[200~", 6);
     send(s, n);
@@ -1039,7 +1038,8 @@ static bool receive(bool *any)
     long was = base;
     int kept = npast;
     for (ssize_t i = 0; i < n; i++) feed(buf[i]);
-    if (!follow && !alt && kept == HISTORY) scroll_to(&bar, bar.pos - (int)(base - was));  /* 見ている行を動かさない */
+    const long lost = base - was - (npast - kept);  /* あふれて捨てた行の数。見ている行を動かさない */
+    if (!follow && !alt && npast == HISTORY && lost > 0) scroll_to(&bar, bar.pos - (int)lost);
     return true;
 }
 

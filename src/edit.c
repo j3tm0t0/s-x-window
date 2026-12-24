@@ -328,8 +328,11 @@ static const char *load(const char *name)
             close(fd);
             return S_ISREG(st.st_mode) ? "4 M バイトを超えるファイルは開けない" : "ふつうのファイルではない";
         }
-        data = malloc(st.st_size + 1);
-        while (data && n < (size_t)st.st_size) {
+        if (!(data = malloc(st.st_size + 1))) {
+            close(fd);
+            return "メモリが足りない";
+        }
+        while (n < (size_t)st.st_size) {
             ssize_t r = read(fd, data + n, st.st_size - n);
             if (r < 0 && errno == EINTR) continue;
             if (r < 0) {
@@ -442,8 +445,10 @@ static const char *write_to(const char *name)
     if (fd >= 0) {
         mode_t mask = umask(0);
         umask(mask);
-        ok = put(fd, data, n) && !fchmod(fd, had ? st.st_mode & 07777 : 0666 & ~mask);
-        if (ok && had && st.st_gid != getgid() && fchown(fd, -1, st.st_gid)) ok = false;
+        ok = put(fd, data, n);
+        struct stat made_as;  /* フォルダに setgid があると、フォルダのグループになっている */
+        if (ok && had && (fstat(fd, &made_as) || (made_as.st_gid != st.st_gid && fchown(fd, -1, st.st_gid)))) ok = false;
+        if (ok && fchmod(fd, had ? st.st_mode & 07777 : 0666 & ~mask)) ok = false;
         int e = errno;
         if (close(fd)) ok = false;
         if (ok && rename(tmp, to)) ok = false, e = errno;
