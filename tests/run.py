@@ -5310,6 +5310,31 @@ def session_checked_again(t):
 
 
 @test()
+def session_own_apps(t):
+    """付属アプリも、引数を付けて開いたものも、次に始めたときに開き直す"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        os.mkdir(tmp + "/it's")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        t.run(t.wm_path, "-scale", "1", "-app", "calc")
+        t.run(t.wm_path, "-scale", "1", "-app", "files", tmp + "/it's")
+        t.procs.append(subprocess.Popen([t.wm_path, "-scale", "1", "-app", "files", "it's"], cwd=tmp, env=t.env()))
+        wait(lambda: len(client_list(t)) == 3, "開かない")
+        t.settle(0.5)
+        stop_wm(t)
+        eq(len(saved_screen(tmp)), 3)
+        for w in t.root.query_tree().children:
+            if w.get_wm_class() and w.get_wm_class()[1] == "S-x-window":
+                w.kill_client()
+        t.settle(0.5)
+        t.start_wm()
+        wait(lambda: sorted(w.get_wm_class()[0] for w in client_windows(t)) == ["calc", "files", "files"], "開き直さない")
+        t.settle(0.3)
+
+
+@test()
 def session_forwarded(t):
     """ssh -X で開いたアプリは、WM_CLIENT_MACHINE がなくても登録しない"""
     code = """import time

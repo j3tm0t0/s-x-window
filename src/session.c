@@ -561,7 +561,20 @@ static bool after(const char **p, const char *word)
     return true;
 }
 
-/* 登録したコマンドを、いま実行してよいか。command_of と write_command が書くとおりのもので、登録した後でほかの利用者が
+/* own_command が書いたものか。付属アプリは、引数のファイルを実行しない */
+static bool own_form(const char *p, char *out)
+{
+    const char *const cwd = out;
+    if (after(&p, "cd ") && !(unquote(&p, &out) && *cwd == '/' && after(&p, " 2>/dev/null && "))) return false;
+    if (!after(&p, "exec \"$SXW_SELF\"")) return false;
+    const char *const app = out;
+    int n = 0;
+    for (; *p; n++)
+        if (!after(&p, " ") || !unquote(&p, &out)) return false;
+    return n >= 2 && (!strcmp(app, "-app") || !strcmp(app, "--app"));
+}
+
+/* 登録したコマンドを、いま実行してよいか。command_of と own_command が書くとおりのもので、登録した後でほかの利用者が
    書き換えられるようになっていないこと。壊れた行の、ほかのシェルの文は実行しない */
 static bool may_run(const char *cmd)
 {
@@ -571,6 +584,7 @@ static bool may_run(const char *cmd)
     if (after(&p, "exec snap run ") || after(&p, "exec flatpak run ")) return *p && *p != '-' && !p[strspn(p, name)];
     if (!strcmp(cmd, "exec gnome-terminal")) return true;
     char *words = malloc(strlen(cmd) + 1), *out = words, real[PATH_MAX];
+    if (words && own_form(cmd, words)) return free(words), true;
     bool ok = words && after(&p, "cd ") && unquote(&p, &out) && *words == '/' && after(&p, " 2>/dev/null && ");
     if (ok) {
         const char *const cwd = words, *const arg = out;
