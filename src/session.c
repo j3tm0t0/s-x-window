@@ -5,6 +5,7 @@
 #include <X11/Xutil.h>
 #include <X11/extensions/XRes.h>
 #include <dirent.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -435,7 +436,9 @@ static bool shell_code(const char *v)
 {
     const bool spaced = v[strcspn(v, " \t")], path = strchr(v, '/');
     if (strpbrk(v, "$`\n\r") || (spaced && strpbrk(v, ";|&<>()"))) return true;
-    if (path && (strpbrk(v, "'\"") || (spaced && strchr(v, '\\')))) return true;  /* 引用符を外すと別のパスになる */
+    /* 引用符を外すと、分けた語とは別の名前になる。C:\\ で始まるものは、Wine で動くアプリのパス */
+    const bool wine = isalpha((unsigned char)*v) && v[1] == ':' && v[2] == '\\';
+    if ((path || spaced) && (strpbrk(v, "'\"") || (strchr(v, '\\') && !wine))) return true;
     if (!spaced && strstr(v, "://")) return false;
     if (path && strpbrk(v, "*?[")) return true;
     for (const char *p = v; (p = strchr(p, '~')); p++)
