@@ -6195,33 +6195,40 @@ def files_damaged_copy(t):
         dialog_button(t, 0)
         eq((os.listdir(far), sorted(os.listdir(far + "/d")), os.listdir(tmp + "/data/Trash/files")), (["d"], ["a", "b"], []))
         os.remove(tmp + "/lose")
-        os.mkdir(far + "/many")                         # 消し始めた後で、書き込むために開いたものは残す
-        for i in range(5000):
-            open(f"{far}/many/{i}", "w").close()
-        many = os.open(far + "/many", os.O_RDONLY)
-        last = os.listdir(many)[0]                      # 一覧の後ろのものから消える
-        wrote = []
+        for leases in (True, False):                    # 消し始めた後で、書き込むために開いたものは残す
+            if not leases:                              # リースを使えないファイルシステムと同じにする
+                app_window(t, "files").kill_client()
+                wait(lambda: not app_window(t, "files"), "閉じない")
+                t.procs.append(subprocess.Popen([t.wm_path, "-scale", "1", "-app", "files", far], env=dict(t.env(), SXW_NO_LEASE="1")))
+                wait(lambda: app_window(t, "files"), "開かない")
+                t.settle(0.4)
+            os.mkdir(far + "/many")
+            for i in range(5000):
+                open(f"{far}/many/{i}", "w").close()
+            many = os.open(far + "/many", os.O_RDONLY)
+            last = os.listdir(many)[0]                      # 一覧の後ろのものから消える
+            wrote = []
 
-        def write():
-            while len(os.listdir(many)) == 5000:
-                pass
-            out = os.open(last, os.O_WRONLY, dir_fd=many)
-            time.sleep(1)
-            wrote.append(os.write(out, b"late"))
-            os.close(out)
-        time.sleep(1.3)
-        t.click(*item_at(t, app_window(t, "files"), 1))
-        thread = threading.Thread(target=write, daemon=True)
-        thread.start()
-        t.key("Delete")
-        dialog_button(t, 0)
-        thread.join(5)
-        os.close(many)
-        with open(f"{far}/many/{last}") as f:
-            eq((f.read(), wrote), ("late", [4]))
-        shutil.rmtree(far + "/many")
-        shutil.rmtree(trash)
-        shutil.rmtree(tmp + "/data/Trash/info")
+            def write():
+                while len(os.listdir(many)) == 5000:
+                    pass
+                out = os.open(last, os.O_WRONLY, dir_fd=many)
+                time.sleep(1)
+                wrote.append(os.write(out, b"late"))
+                os.close(out)
+            time.sleep(1.3)
+            t.click(*item_at(t, app_window(t, "files"), 1))
+            thread = threading.Thread(target=write, daemon=True)
+            thread.start()
+            t.key("Delete")
+            dialog_button(t, 0)
+            thread.join(5)
+            os.close(many)
+            with open(f"{far}/many/{last}") as f:
+                eq((f.read(), wrote), ("late", [4]))
+            shutil.rmtree(far + "/many")
+            shutil.rmtree(trash)
+            shutil.rmtree(tmp + "/data/Trash/info")
         os.rename(far + "/d", far + "/" + name)
         time.sleep(1.3)
         t.key("Control_L", "a")
