@@ -5941,6 +5941,38 @@ def trash_of_unplugged_drive(t):
 
 
 @test()
+def files_copy_source_changed(t):
+    """コピーした後で、入っていたフォルダが別のものに替わっていれば、同じ名前のファイルがあっても写さない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        file_home(t, tmp)
+        for d in ("from", "to"):
+            os.mkdir(f"{tmp}/{d}")
+        shell = lambda: open(tmp + "/from/a", "w").close()
+        shell()
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/from")
+        wait(lambda: app_window(t, "files"), "開かない")
+        t.settle(0.4)
+        first = app_window(t, "files")
+        t.key("Control_L", "a")
+        t.key("Control_L", "c")
+        t.settle(0.3)
+        t.run(t.wm_path, "-scale", str(t.s), "-app", "files", tmp + "/to")
+        wait(lambda: len(app_windows(t, "files")) == 2, "開かない")
+        t.settle(0.4)
+        t.key("Control_L", "v")                         # 替わっていなければ、確かめずに写す
+        wait(lambda: os.listdir(tmp + "/to") == ["a"], "写さない")
+        time.sleep(1.3)
+        os.rename(tmp + "/from", tmp + "/away")
+        os.mkdir(tmp + "/from")
+        shell()
+        t.key("Control_L", "v")
+        dialog_button(t, 0)
+        t.settle(0.5)
+        eq(os.listdir(tmp + "/to"), ["a"])
+        first.kill_client()
+
+
+@test()
 def files_rename_link(t):
     """大文字と小文字だけが違う名前のハードリンクがあれば、その名前には変えられない"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -6039,6 +6071,33 @@ def files_damaged_copy(t):
         dialog_button(t, 0)
         eq((os.listdir(far), sorted(os.listdir(far + "/d")), os.listdir(tmp + "/data/Trash/files")), (["d"], ["a", "b"], []))
         os.remove(tmp + "/lose")
+        os.mkdir(far + "/many")                         # 消し始めた後で、書き込むために開いたものは残す
+        for i in range(5000):
+            open(f"{far}/many/{i}", "w").close()
+        many = os.open(far + "/many", os.O_RDONLY)
+        last = os.listdir(many)[0]                      # 一覧の後ろのものから消える
+        wrote = []
+
+        def write():
+            while len(os.listdir(many)) == 5000:
+                pass
+            out = os.open(last, os.O_WRONLY, dir_fd=many)
+            time.sleep(1)
+            wrote.append(os.write(out, b"late"))
+            os.close(out)
+        time.sleep(1.3)
+        t.click(*item_at(t, app_window(t, "files"), 1))
+        thread = threading.Thread(target=write, daemon=True)
+        thread.start()
+        t.key("Delete")
+        dialog_button(t, 0)
+        thread.join(5)
+        os.close(many)
+        with open(f"{far}/many/{last}") as f:
+            eq((f.read(), wrote), ("late", [4]))
+        shutil.rmtree(far + "/many")
+        shutil.rmtree(trash)
+        shutil.rmtree(tmp + "/data/Trash/info")
         os.rename(far + "/d", far + "/" + name)
         time.sleep(1.3)
         t.key("Control_L", "a")
