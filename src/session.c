@@ -45,7 +45,7 @@ static int nplaced;
 
 /* 登録と合いそうだが、実行したコマンドがまだ残っているので、どれが開いたのか決められないウィンドウ。コマンドが終わったら
    照らし合わせ直す。それまでに動かされていれば、触らない */
-typedef struct { Window win; bool seen; Rect at; } Held;
+typedef struct { Window win; int group; bool seen; Rect at; } Held;  /* group は、合いそうな登録のもの */
 static Held held[16];
 static int nheld;
 static long long next_try;
@@ -429,11 +429,45 @@ static bool safe_module(const char *cwd, const char *word, int n)
     return true;
 }
 
+static bool safe_argument(const char *cwd, const char *v);
+
+/* シェルの文 v を、引用符と \\ を外しながら語に分けて調べる。空白のある名前も 1 つの語になる。変数やコマンドの結果で決まる
+   パスは、どこを指すか分からないので偽 */
+static bool safe_words(const char *cwd, const char *v)
+{
+    char *word = malloc(strlen(v) + 1), quote = 0;
+    size_t n = 0;
+    bool ok = word, unknown = false, any = false;
+    for (const char *p = v; ok; p++) {
+        if (!*p || (!quote && strchr(" \t;|&<>()", *p))) {
+            word[n] = 0;
+            /* 外した後がまたシェルの文かもしれない (sh -c "sh 'a b'" など) */
+            if (any && strchr(word, '/')) ok = !unknown && strcmp(word, v) && safe_argument(cwd, word);
+            else if (any && strcmp(word, v)) ok = safe_argument(cwd, word);
+            n = 0;
+            unknown = any = false;
+            if (!*p) break;
+            continue;
+        }
+        if (!any && *p == '~' && p[1] != '/') unknown = true;  /* ほかの利用者のホーム */
+        any = true;
+        if (quote && *p == quote) quote = 0;
+        else if (!quote && (*p == '"' || *p == '\'')) quote = *p;
+        else {
+            if (*p == '\\' && quote != '\'' && p[1]) p++;
+            else if (quote != '\'' && (*p == '$' || *p == '`')) unknown = true;
+            word[n++] = *p;
+        }
+    }
+    free(word);
+    return ok;
+}
+
 /* 引数 v を渡して開き直しても、ほかの利用者が用意したものを実行しないか。どのプログラムが何を実行するかは決めきれない
    (java -jar app.jar など) ので、文書かもしれないものも含めて、引数にあるパスをすべて調べる */
 static bool safe_argument(const char *cwd, const char *v)
 {
-    static const char gap[] = " \t'\"`;|&<>()=,:";
+    static const char gap[] = " \t'\"`;|&<>(){}=,:";
     char at[PATH_MAX], full[PATH_MAX];
     struct stat st;
     if (*v && *v != '/' && !safe_if_there(cwd, v)) return false;  /* -- の後ろの -app.py のような名前も調べる */
@@ -441,6 +475,7 @@ static bool safe_argument(const char *cwd, const char *v)
     if (eq) v = eq + 1;
     /* 端末の -e の後ろの「sh /tmp/x」や、sh -c の文、java -cp の「a.jar:/tmp/b.jar」など。名前に空白などのあるファイルとは
        区別する */
+    if (v[strcspn(v, " \t'\"\\$`;|&<>()")] && !found_at(cwd, v) && !safe_words(cwd, v)) return false;
     if (v[strcspn(v, gap)] && !found_at(cwd, v)) {
         for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
             const int n = strcspn(p, gap);
@@ -951,6 +986,11 @@ bool session_save(void)
             /* 更新などで WM_CLASS が変わったアプリは、開いていても、登録と照らし合わせられない */
             for (int j = 0; !own && s->group && j < npids; j++)
                 if (came_from(pids[j], s->pid)) own = pids[j];
+            for (int h = 0; !own && s->group && h < nheld; h++) {  /* 頼まれたプロセスがもう開いていて、位置を戻していないだけ */
+                const long pid = held[h].group == s->group ? pid_of(held[h].win) : 0;
+                for (int j = 0; pid && j < npids; j++)
+                    if (pids[j] == pid) own = pid;
+            }
             for (int j = 0; own && j < npids; j++)
                 if (pids[j] == own) cmd = "";
             if (own && *cmd) pids[npids++] = own;
@@ -1175,7 +1215,7 @@ static bool take(Window w, Place *p)
     char *cmd = NULL;
     size_t len = 0;
     int found = -1, best = 0, npids = 0, group;
-    bool left = false;
+    int left = 0;
     long pids[1], pid = pid_of(w);
     if (!pid || !XGetClassHint(dpy, w, &ch)) return false;
     pid_t leader = getsid(pid);  /* spawn は、コマンドごとにセッションを分ける */
@@ -1195,7 +1235,7 @@ static bool take(Window w, Place *p)
         /* 登録した画面のために実行したものが残っていれば、それが開くのを待つ。何も残っていなければ、前から動いている
            プロセスに頼んで終わったのかもしれない。D-Bus から起動されるものは、ほかのプロセスが開くので待たない */
         if (fit == 1 && s->group && s->pid > 0 && any_left(s->pid)) {
-            left = true;
+            left = s->group;
             continue;
         }
         if (fit > best) best = fit, found = i;
@@ -1205,8 +1245,11 @@ static bool take(Window w, Place *p)
             found = i;
     }
     for (int i = 0; i < nheld; i++)
-        if (held[i].win == w) left = false;
-    if (found < 0 && left && nheld < (int)(sizeof held / sizeof *held)) held[nheld++] = (Held){.win = w};
+        if (held[i].win == w) left = 0;
+    if (found < 0 && left && nheld < (int)(sizeof held / sizeof *held)) {
+        held[nheld++] = (Held){.win = w, .group = left};
+        next_try = now_ms();
+    }
     if (found >= 0) {
         Window *more = realloc(placed, (nplaced + 1) * sizeof *more);
         if (more) placed = more, placed[nplaced++] = w;
