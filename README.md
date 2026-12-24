@@ -4,6 +4,8 @@
 
 SHARP X68000 の GUI「SX-Window」の見た目と操作を再現する、X Window System 用のウィンドウマネージャ。Ubuntu 26.04 LTS で動かす。開発中。
 
+![s-x-window の画面。付属のコンソール、ファイルの一覧、文書編集、時計、電卓を開いている](docs/screenshot.png)
+
 外観と操作の仕様は [docs/spec.md](docs/spec.md) にまとめてある。
 
 ## インストール
