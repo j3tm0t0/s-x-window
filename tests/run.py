@@ -4027,7 +4027,8 @@ while True:
     e = d.next_event()
     if e.type == X.SelectionRequest:
         if e.target == text:
-            parts = [(text, b"12"), (raw, b"34"), (text, b"")] if sys.argv[1] == "mixed" else [(text, b"12"), (raw, b"")]
+            parts = ([(text, b"12"), (raw, b"34"), (text, b"")] if sys.argv[1] == "mixed" else [(text, b"12"), (raw, b"")]
+                     if sys.argv[1] == "plain" else [(text, b"12")])
             to = e.requestor.id, e.property
             e.requestor.change_attributes(event_mask=X.PropertyChangeMask)
             e.requestor.change_property(e.property, a("INCR"), 32, [4])
@@ -4051,6 +4052,16 @@ while True:
         t.settle(0.3)
         eq((how, clipboard(t).encode()), (how, want))
         p.kill()
+    p = subprocess.Popen([sys.executable, "-c", code, "stalled"], env=t.env(), stdout=subprocess.PIPE)   # 途中で止まる
+    t.procs.append(p)
+    eq(p.stdout.readline(), b"ok\n")
+    t.run(t.wm_path, "-scale", "1", "-app", "clipboard")
+    wait(lambda: app_window(t, "clipboard"), "開かない")
+    t.settle(0.5)
+    began = time.time()
+    t.key("Escape")                                     # 5 秒待つ間も閉じられる
+    wait(lambda: not app_window(t, "clipboard"), "閉じない")
+    assert time.time() - began < 2, "すぐに閉じない"
 
 
 @test()
@@ -5086,6 +5097,7 @@ time.sleep(100)
                           ((tmp + "/app.py", "ya", "sh", shared + "/fifo"), tmp), ((tmp + "/app.py", "yb", "sh " + shared + "/fifo"), tmp),
                           ((tmp + "/app.py", "yg", "sh linked.sh"), tmp), ((tmp + "/app.py", "ok93", "sh own.sh"), tmp),
                           ((tmp + "/app.py", "yj", "./run;true"), tmp),
+                          ((tmp + "/app.py", "ok94", "mailto:a@example.com?subject=x&body=y"), tmp),
                           ((tmp + "/app.py", "yh", 'sh "linked file"'), tmp), ((tmp + "/app.py", "yi", "sh linked\\ file"), tmp),
                           ((tmp + "/app.py", "yd", "-Iopen"), tmp), ((tmp + "/app.py", "ye", "-Iopen/none"), tmp),
                           ((tmp + "/app.py", "yf", "--lib:open"), tmp), ((tmp + "/app.py", "ok92", "-Ideep"), tmp),
@@ -5102,11 +5114,11 @@ time.sleep(100)
                           ((tmp + "/app.py", "ok8", "-cp", tmp + "/run:" + tmp + "/app.py", "-I" + tmp, "https://example.com/tmp/x"), tmp),
                           ((tmp + "/app.py", "y2", "-javaagent:" + shared + "/run"), tmp), ((tmp + "/app.py", "y3", "file://" + shared + "/run"), tmp)):
             t.procs.append(subprocess.Popen([python, *args], cwd=cwd, env=dict(t.env(), PWD=cwd)))
-        wait(lambda: len(client_list(t)) == 54, "開かない")
+        wait(lambda: len(client_list(t)) == 55, "開かない")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
         stop_wm(t)
-        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92", "ok93"])
+        eq(sorted(row[1] for row in saved_screen(tmp)), ["ok", "ok2", "ok3", "ok4", "ok5"] + ["ok6"] * bool(os.getuid()) + ["ok7", "ok8", "ok9", "ok91", "ok92", "ok93", "ok94"])
 
 
 @test()
@@ -5203,6 +5215,40 @@ time.sleep(100)
             wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
             g = client_windows(t)[0].get_geometry()     # 登録したときより最小の大きさが増えていれば、それに従う
             eq((g.width, g.height), (90, 60))
+            client_windows(t)[0].kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
+
+
+@test()
+def session_unsafe_later(t):
+    """開き直した後で、ほかの利用者が書き換えられるようになったアプリのコマンドは、まだ開いていない分にも残さない"""
+    code = """import time
+from Xlib import X, display
+d = display.Display()
+w = d.screen().root.create_window(0, 0, 80, 50, 0, X.CopyFromParent)
+w.set_wm_class("a", "A")
+w.map()
+d.sync()
+time.sleep(100)
+"""
+    for mode, count in ((0o644, 2), (0o666, 0)):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' '{tmp}/app.py'\n"
+                        "200 300 80 50 0 7\tb\tA\t\n")
+            state_home(t, tmp)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            t.settle(0.3)
+            os.chmod(tmp + "/app.py", mode)
+            with open(tmp + "/s-x-window/settings", "w") as f:
+                f.write("at-exit 1\n")
+            stop_wm(t)
+            eq(len(saved_screen(tmp)), count)
+            t.start_wm()
             client_windows(t)[0].kill_client()
             t.d.sync()
             wait(lambda: not client_list(t), "閉じない")

@@ -430,12 +430,20 @@ static bool safe_module(const char *cwd, const char *word, int n)
     return true;
 }
 
+/* v が URL か。mailto: と magnet: も含める */
+static bool is_url(const char *v)
+{
+    size_t n = 0;
+    while (isalnum((unsigned char)v[n]) || (n && v[n] && strchr("+-.", v[n]))) n++;
+    return n && !v[strcspn(v, " \t")] && (!strncmp(v + n, "://", 3) || !strncmp(v, "mailto:", 7) || !strncmp(v, "magnet:", 7));
+}
+
 /* v が、実行してみないと何を指すか分からないシェルの文か (cd で場所を変える、変数を使うなど)。1 つのコマンドと引数を空白で
    区切っただけのものは、語に分ければ調べられるので偽 */
 static bool shell_code(const char *v)
 {
     const bool spaced = v[strcspn(v, " \t")], path = strchr(v, '/');
-    const bool url = !spaced && strstr(v, "://");
+    const bool url = is_url(v);
     if (strpbrk(v, "$`\n\r") || (!url && strpbrk(v, ";|&<>()"))) return true;
     /* 引用符を外すと、分けた語とは別の名前になる。C:\\ で始まるものは、Wine で動くアプリのパス */
     const bool wine = isalpha((unsigned char)*v) && v[1] == ':' && v[2] == '\\';
@@ -483,7 +491,7 @@ static bool safe_argument(const char *cwd, const char *v)
     if (v[strcspn(v, gap)] || v[strcspn(v, "$\\\n\r*?[~")]) {
         if (found_at(cwd, v)) return safe_to_run(cwd, v);
         if (shell_code(v)) return false;
-        const bool url = strstr(v, "://") && !v[strcspn(v, " \t")];
+        const bool url = is_url(v);
         for (const char *p = v; *(p += strspn(p, gap)); p += strcspn(p, gap)) {
             const int n = strcspn(p, gap);
             if (!safe_module(cwd, p, n)) return false;
@@ -496,7 +504,7 @@ static bool safe_argument(const char *cwd, const char *v)
         const char *p = strchr(v, '/');
         return !p || (safe_to_run(cwd, p) && (p == v + 2 || !v[1] || safe_to_run(cwd, v + 2)));  /* -Ilib/x は lib/x かもしれない */
     }
-    if (!*v || strstr(v, "://")) return true;
+    if (!*v || is_url(v)) return true;
     if (snprintf(at, sizeof at, "%s%s%s", *v == '/' ? "" : cwd, *v == '/' ? "" : "/", v) >= (int)sizeof at) return !strchr(v, '/');
     return device(at) || safe_to_run(cwd, v);
 }
@@ -940,6 +948,19 @@ static bool renamed(const Saved *s, const Client **list, int n, bool *used)
     return false;
 }
 
+/* pid のコマンドを、いまも登録してよいか */
+static bool still_safe(long pid)
+{
+    char *cmd = NULL;
+    size_t n = 0;
+    bool each;
+    FILE *f = open_memstream(&cmd, &n);
+    const bool ok = f && (bundled(pid) || command_of(f, pid, &each));
+    if (f) fclose(f);
+    free(cmd);
+    return ok;
+}
+
 bool session_save(void)
 {
     if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
@@ -980,6 +1001,8 @@ bool session_save(void)
             }
             for (int j = 0; own && j < npids; j++)
                 if (pids[j] == own) cmd = "";
+            /* 開いているウィンドウを登録できなかったアプリ (書き換えられるようになったなど) のコマンドを、前の登録から残さない */
+            if (own && *cmd && !still_safe(own)) continue;
             if (own && *cmd) pids[npids++] = own;
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
                     s->place.maximized, own ? (int)own : s->group, s->name, s->class, cmd);
