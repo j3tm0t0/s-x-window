@@ -5112,9 +5112,20 @@ def session_renamed_class(t):
         os.mkdir(tmp + "/s-x-window")
         with open(tmp + "/s-x-window/settings", "w") as f:
             f.write("at-exit 1\n")
+        with open(tmp + "/s-x-window/screen", "w") as f:    # D-Bus から起動されるものは、ウィンドウごとに書いてある
+            f.write("100 100 100 100 0 0\told\tXClock\texport SXW_EACH=$$ && exec xclock -name new\n" * 2)
+        state_home(t, tmp)
+        wait(lambda: len(client_list(t)) == 2, "開かない")
+        t.settle(0.3)
+        stop_wm(t)
+        eq([row[1] for row in saved_screen(tmp)], ["new", "new"])
+        for w in t.root.query_tree().children:
+            if w.get_wm_class() == ("new", "XClock"):
+                w.kill_client()
+        t.settle(0.5)
         with open(tmp + "/s-x-window/screen", "w") as f:
             f.write("100 100 100 100 0 7\told\tXClock\texec xclock -name new\n")
-        state_home(t, tmp)
+        t.start_wm()
         wait(lambda: len(client_list(t)) == 1, "開かない")
         t.settle(0.3)
         stop_wm(t)
@@ -5125,11 +5136,12 @@ def session_renamed_class(t):
 
 @test()
 def session_handed_over(t):
-    """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す"""
+    """開き直したプロセスが、前から動いているプロセスに頼んで終わるアプリも、元の位置に戻す。終わるのが後でもよい"""
     code = """import os, sys, time
 from Xlib import X, display
 if os.path.exists("resident"):                          # 頼んで終わる
     open("asked", "w").close()
+    time.sleep(0 if sys.argv[1:] == [] else float(sys.argv[1]))
     sys.exit()
 open("resident", "w").close()
 while not os.path.exists("asked"):
@@ -5142,18 +5154,22 @@ w.map()
 d.sync()
 time.sleep(100)
 """
-    with tempfile.TemporaryDirectory() as tmp:
-        os.mkdir(tmp + "/s-x-window")
-        with open(tmp + "/app.py", "w") as f:
-            f.write(code)
-        with open(tmp + "/s-x-window/screen", "w") as f:
-            f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && exec '{shutil.which('python3')}' 'app.py'\n")
-        t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py"], cwd=tmp, env=dict(t.env(), PWD=tmp)))
-        wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
-        state_home(t, tmp)
-        wait(lambda: len(client_list(t)) == 1, "開かない")
-        t.settle(0.3)
-        eq(t.frame(client_windows(t)[0])[:2], (400, 300))
+    for late in ("0", "2"):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(tmp + "/s-x-window")
+            with open(tmp + "/app.py", "w") as f:
+                f.write(code)
+            with open(tmp + "/s-x-window/screen", "w") as f:
+                f.write(f"400 300 80 50 0 7\ta\tA\tcd '{tmp}' 2>/dev/null && "
+                        f"exec '{shutil.which('python3')}' 'app.py' '{late}'\n")
+            t.procs.append(subprocess.Popen([shutil.which("python3"), "app.py", late], cwd=tmp, env=dict(t.env(), PWD=tmp)))
+            wait(lambda: os.path.exists(tmp + "/resident"), "動かない")
+            state_home(t, tmp)
+            wait(lambda: len(client_list(t)) == 1, "開かない")
+            wait(lambda: t.frame(client_windows(t)[0])[:2] == (400, 300), "元の位置に戻さない")
+            client_windows(t)[0].kill_client()
+            t.d.sync()
+            wait(lambda: not client_list(t), "閉じない")
 
 
 @test()

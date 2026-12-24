@@ -39,6 +39,24 @@ static int nwaiting;
 static long long give_up, save_at;
 static bool ending;  /* 電源を切るなどの途中。アプリが先に終わっていくので、登録しない */
 
+/* 登録した位置に戻したウィンドウ */
+static Window *placed;
+static int nplaced;
+
+/* 登録と合いそうだが、実行したコマンドがまだ残っているので、どれが開いたのか決められないウィンドウ。コマンドが終わったら
+   照らし合わせ直す。それまでに動かされていれば、触らない */
+typedef struct { Window win; bool seen; Rect at; } Held;
+static Held held[16];
+static int nheld;
+static long long next_try;
+
+static bool was_placed(Window w)
+{
+    for (int i = 0; i < nplaced; i++)
+        if (placed[i] == w) return true;
+    return false;
+}
+
 static void forget(int i)
 {
     free(waiting[i].name);
@@ -860,6 +878,22 @@ static void order_by_opening(const Client **list, int n)
     free(pid);
 }
 
+/* ウィンドウごとにコマンドを書くアプリ (group がない) で、s のために開いたのに、WM_CLASS が変わっていて照らし合わせられなかった
+   ウィンドウがあるか。1 つのウィンドウは、1 つの登録にだけ数える */
+static bool renamed(const Saved *s, const Client **list, int n, bool *used)
+{
+    for (int i = 0; i < n; i++) {
+        const Client *c = list[i];
+        if (used[i] || c->unmanaged_type || c->dialog || c->transient_for || was_placed(c->win)) continue;
+        const long pid = pid_of(c->win);
+        bool ours = pid && s->server == pid;
+        for (int k = 0; pid && !ours && k < nwaiting; k++)
+            ours = !waiting[k].group && !strcmp(waiting[k].opener, s->opener) && came_from(pid, waiting[k].pid);
+        if (ours) return used[i] = true;
+    }
+    return false;
+}
+
 bool session_save(void)
 {
     if (!knows_pids()) {  /* 何も登録できない。前に登録したものを残す */
@@ -881,8 +915,10 @@ bool session_save(void)
         order_by_opening(list, n);
         while (i-- > 0) write_client(f, list[i], pids, &npids);  /* 後ろのものから開き直す */
         /* 開き直している途中なら、まだ開いていないものも残す。同じ種類のものは前から順に開いているので、後ろに書けば順番が変わらない */
+        bool *used = calloc(n + 1, 1);
         for (int k = 0; still_opening() && k < nwaiting; k++) {
             const Saved *s = &waiting[k];
+            if (used && !s->group && renamed(s, list, n, used)) continue;
             if (s->owner && !running(s->owner)) continue;  /* 残りを開く前に、アプリが終わった */
             /* 同じプロセスのほかのウィンドウを登録していれば、コマンドはそちらに書いてある。番号は、どのプロセスも
                まだ開いていなければ、読んだときに振った負の番号のまま */
@@ -897,6 +933,7 @@ bool session_save(void)
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
                     s->place.maximized, own ? (int)own : s->group, s->name, s->class, cmd);
         }
+        free(used);
     }
     bool ok = f && !fclose(f) && list && pids && write_file("screen", data, len);
     if (!ok) perror("s-x-window: 画面を登録できない");
@@ -961,9 +998,43 @@ void session_request(Window w)
 
 void session_changed(void) { save_at = now_ms() + SAVE_AFTER; }
 
+static bool take(Window w, Place *p);
+
+/* コマンドが終わるのを待っているウィンドウを、照らし合わせ直す */
+static void try_held(void)
+{
+    if (!nheld || now_ms() < next_try) return;
+    next_try = now_ms() + 300;
+    if (!still_opening()) nheld = 0;
+    for (int i = 0; i < nheld; i++) {
+        Held *h = &held[i];
+        Client *c = client_by_window(h->win);
+        Place p;
+        bool done = !c;
+        if (c) {
+            const Rect r = {c->x, c->y, c->w, c->h};
+            if (!h->seen) h->at = r, h->seen = true;
+            if (r.x != h->at.x || r.y != h->at.y || c->fullscreen) done = true;
+            else {
+                trap_errors();
+                done = take(h->win, &p);
+                untrap_errors();
+                if (done) {
+                    if (c->maximized) client_set_maximized(c, false);
+                    client_place(c, p.r.x, p.r.y, c->fixed ? c->w : p.r.w, c->fixed ? c->h : p.r.h);
+                    client_keep_reachable(c);
+                    client_set_maximized(c, p.maximized);
+                }
+            }
+        }
+        if (done) held[i--] = held[--nheld];
+    }
+}
+
 int session_timeout(void)
 {
     long long at = save_at;
+    if (nheld && (!at || next_try < at)) at = next_try;
     if (nwaiting && (!at || give_up < at)) at = give_up;
     if (!at) return -1;
     long long t = at - now_ms();
@@ -972,6 +1043,7 @@ int session_timeout(void)
 
 void session_tick(void)
 {
+    try_held();
     if (nwaiting && !still_opening()) session_changed();  /* 開かなかったものを、登録からも除く */
     if (!save_at || now_ms() < save_at) return;
     save_at = 0;
@@ -1079,6 +1151,7 @@ static bool take(Window w, Place *p)
     char *cmd = NULL;
     size_t len = 0;
     int found = -1, best = 0, npids = 0, group;
+    bool left = false;
     long pids[1], pid = pid_of(w);
     if (!pid || !XGetClassHint(dpy, w, &ch)) return false;
     pid_t leader = getsid(pid);  /* spawn は、コマンドごとにセッションを分ける */
@@ -1097,14 +1170,22 @@ static bool take(Window w, Place *p)
                   : cmd && !strcmp(s->opener, cmd) && (known || s->server == pid);
         /* 登録した画面のために実行したものが残っていれば、それが開くのを待つ。何も残っていなければ、前から動いている
            プロセスに頼んで終わったのかもしれない。D-Bus から起動されるものは、ほかのプロセスが開くので待たない */
-        if (fit == 1 && s->group && s->pid > 0 && any_left(s->pid)) continue;
+        if (fit == 1 && s->group && s->pid > 0 && any_left(s->pid)) {
+            left = true;
+            continue;
+        }
         if (fit > best) best = fit, found = i;
         /* 同じコマンドのプロセスがいくつもあれば、開いているウィンドウがいちばん合うものにする */
         else if (fit == 1 && best == 1 && s->group && s->group != waiting[found].group &&
                  likeness(s->group, pid) > likeness(waiting[found].group, pid))
             found = i;
     }
+    for (int i = 0; i < nheld; i++)
+        if (held[i].win == w) left = false;
+    if (found < 0 && left && nheld < (int)(sizeof held / sizeof *held)) held[nheld++] = (Held){.win = w};
     if (found >= 0) {
+        Window *more = realloc(placed, (nplaced + 1) * sizeof *more);
+        if (more) placed = more, placed[nplaced++] = w;
         *p = waiting[found].place;
         if (waiting[found].group && !owns(pid)) {
             pid_t *q = realloc(owner, (nowner + 1) * sizeof *q);
