@@ -31,25 +31,31 @@ void ewmh_init(Window w)
         _NET_WM_ACTION_FULLSCREEN, _NET_WM_ACTION_CLOSE,
         _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ, _NET_WM_STATE_FOCUSED, _NET_WM_STATE_HIDDEN, _NET_WM_ACTION_MINIMIZE,
+        _NET_WM_DESKTOP, _NET_WM_ACTION_CHANGE_DESKTOP,
         _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_UTILITY, _NET_WM_WINDOW_TYPE_TOOLBAR,
         _NET_WM_WINDOW_TYPE_MENU, _NET_WM_WINDOW_TYPE_DIALOG, _NET_WM_WINDOW_TYPE_DOCK, _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_SPLASH, _NET_WM_WINDOW_TYPE_NOTIFICATION,
     };
     set_root(_NET_SUPPORTED, XA_ATOM, atoms, sizeof atoms / sizeof *atoms);
-    const long one = 1, zero[2] = {0, 0};
-    set_root(_NET_NUMBER_OF_DESKTOPS, XA_CARDINAL, &one, 1);
-    set_root(_NET_CURRENT_DESKTOP, XA_CARDINAL, zero, 1);
-    set_root(_NET_DESKTOP_VIEWPORT, XA_CARDINAL, zero, 2);
+    const long desks = DESKS, zero[2 * DESKS] = {0};
+    unsigned long n;
+    long *now = get_prop(root, _NET_CURRENT_DESKTOP, XA_CARDINAL, &n);  /* 前のウィンドウマネージャが残した番号 */
+    if (now && now[0] >= 0 && now[0] < DESKS) desk_now = now[0];
+    if (now) XFree(now);
+    set_root(_NET_NUMBER_OF_DESKTOPS, XA_CARDINAL, &desks, 1);
+    ewmh_desk();
+    set_root(_NET_DESKTOP_VIEWPORT, XA_CARDINAL, zero, 2 * DESKS);
     ewmh_geometry();
     ewmh_lists();
     ewmh_active();
 }
 
-/* 再起動するときは、開いた順を引き継ぐために、一覧を残す */
+/* 再起動するときは、開いた順を引き継ぐために、一覧を残す。いまの画面の番号は、次のウィンドウマネージャのために
+   いつも残す (ウィンドウに付けた番号も残るので、ずれないようにする) */
 void ewmh_tini(bool restarting)
 {
     const Atom props[] = {_NET_SUPPORTING_WM_CHECK, _NET_SUPPORTED, _NET_CLIENT_LIST, _NET_CLIENT_LIST_STACKING,
-                          _NET_ACTIVE_WINDOW, _NET_NUMBER_OF_DESKTOPS, _NET_CURRENT_DESKTOP, _NET_DESKTOP_GEOMETRY,
+                          _NET_ACTIVE_WINDOW, _NET_NUMBER_OF_DESKTOPS, _NET_DESKTOP_GEOMETRY,
                           _NET_DESKTOP_VIEWPORT, _NET_WORKAREA};
     for (size_t i = 0; i < sizeof props / sizeof *props; i++)
         if (!restarting || props[i] != _NET_CLIENT_LIST) XDeleteProperty(dpy, root, props[i]);
@@ -59,9 +65,41 @@ void ewmh_tini(bool restarting)
 void ewmh_geometry(void)
 {
     Rect all = {0, 0, screen_w, screen_h}, w = work_area(all);
-    const long size[2] = {all.w, all.h}, area[4] = {w.x, w.y, w.w, w.h};
+    const long size[2] = {all.w, all.h};
+    long area[4 * DESKS];
+    for (int i = 0; i < DESKS; i++) area[4 * i] = w.x, area[4 * i + 1] = w.y, area[4 * i + 2] = w.w, area[4 * i + 3] = w.h;
     set_root(_NET_DESKTOP_GEOMETRY, XA_CARDINAL, size, 2);
-    set_root(_NET_WORKAREA, XA_CARDINAL, area, 4);
+    set_root(_NET_WORKAREA, XA_CARDINAL, area, 4 * DESKS);
+}
+
+void ewmh_desk(void)
+{
+    const long now = desk_now;
+    set_root(_NET_CURRENT_DESKTOP, XA_CARDINAL, &now, 1);
+}
+
+#define ALL_DESKS 0xffffffffL
+
+void ewmh_client_desk(const Client *c)
+{
+    const long v = c->desk < 0 ? ALL_DESKS : c->desk;
+    XChangeProperty(dpy, c->win, _NET_WM_DESKTOP, XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)&v, 1);
+}
+
+/* 0xffffffff はどの画面にも出す。ない番号なら otherwise */
+static int desk_of(long v, int otherwise)
+{
+    if ((v & ALL_DESKS) == ALL_DESKS) return -1;
+    return v >= 0 && v < DESKS ? (int)v : otherwise;
+}
+
+int ewmh_wanted_desk(Window w, int otherwise)
+{
+    unsigned long n;
+    long *p = get_prop(w, _NET_WM_DESKTOP, XA_CARDINAL, &n);
+    const int desk = p ? desk_of(p[0], otherwise) : otherwise;
+    if (p) XFree(p);
+    return desk;
 }
 
 static int by_serial(const void *a, const void *b)
@@ -189,13 +227,14 @@ void ewmh_state(Client *c)
 
 void ewmh_actions(const Client *c)
 {
-    long v[8];
+    long v[9];
     int k = 0;
     if (!c->unmanaged_type) {
         v[k++] = _NET_WM_ACTION_MOVE;
         v[k++] = _NET_WM_ACTION_CLOSE;
         v[k++] = _NET_WM_ACTION_FULLSCREEN;
         v[k++] = _NET_WM_ACTION_MINIMIZE;
+        v[k++] = _NET_WM_ACTION_CHANGE_DESKTOP;
         if (!c->fixed) {
             v[k++] = _NET_WM_ACTION_RESIZE;
             v[k++] = _NET_WM_ACTION_MAXIMIZE_HORZ;
@@ -219,10 +258,17 @@ void ewmh_message(const XClientMessageEvent *e)
         client_guess_extents(e->window);
         return;
     }
+    if (e->message_type == _NET_CURRENT_DESKTOP && e->window == root) {  /* パネルなどから */
+        if (l[0] >= 0 && l[0] < DESKS) client_go_desk(l[0], false);
+        return;
+    }
     Client *c = client_by_window(e->window);
     if (!c || c->win != e->window) return;
     if (e->message_type == _NET_ACTIVE_WINDOW) {
         if (!c->unmanaged_type) client_raise(c);
+    } else if (e->message_type == _NET_WM_DESKTOP) {
+        const int desk = desk_of(l[0], DESKS);
+        if (desk < DESKS) client_send_desk(c, desk);
     } else if (e->message_type == WM_CHANGE_STATE) {  /* アプリの最小化ボタンなど */
         if (l[0] == IconicState) client_hide(c);
     } else if (e->message_type == _NET_CLOSE_WINDOW) {

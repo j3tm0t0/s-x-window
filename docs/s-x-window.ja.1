@@ -106,6 +106,9 @@ startx /etc/X11/Xsession s\-x\-window
 .BR Super+H 、 Super+Shift+H
 ウィンドウを隠す、最後に隠したものを出す。隠したウィンドウは、左端のアイコンの下に並ぶ。クリックすると元に戻る。
 .TP
+.BR Ctrl+Alt+Left 、 Ctrl+Alt+Right
+4 枚の画面を切り替える。Shift を足すと、アクティブなウィンドウも一緒に移す。左端の 4 つ目のアイコンをクリックしても切り替わる。
+.TP
 .B Alt+Space
 枠のメニューを開く。
 .TP
@@ -150,7 +153,8 @@ startx /etc/X11/Xsession s\-x\-window
 .BR apps\-menu 、 desktop\-menu 、 volume\-up 、 volume\-down 、
 .BR volume\-mute 、 suspend 、 fill 、 left\-half 、 right\-half 、
 .BR restore 、 arrange 、 tile 、 hide 、
-.BR show\-last 、 none 、
+.BR show\-last 、 prev\-screen 、 next\-screen 、 move\-to\-prev\-screen 、
+.BR move\-to\-next\-screen 、 none 、
 と、後ろにコマンドを書く
 .BR exec 。
 .TP

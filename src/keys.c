@@ -14,6 +14,7 @@ typedef enum {
     KEY_SYSTEM_MENU, KEY_APPS_MENU, KEY_DESKTOP_MENU, KEY_RAISE_LAST, KEY_LOWER_FIRST, KEY_EXEC,
     KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_VOLUME_MUTE, KEY_SUSPEND,
     KEY_FILL, KEY_LEFT_HALF, KEY_RIGHT_HALF, KEY_RESTORE, KEY_ARRANGE, KEY_TILE, KEY_HIDE, KEY_SHOW_LAST,
+    KEY_PREV_DESK, KEY_NEXT_DESK, KEY_MOVE_PREV_DESK, KEY_MOVE_NEXT_DESK,
 } KeyAction;
 
 static const char *const names[] = {
@@ -21,6 +22,7 @@ static const char *const names[] = {
     "system-menu", "apps-menu", "desktop-menu", "raise-last", "lower-first", "exec",
     "volume-up", "volume-down", "volume-mute", "suspend",
     "fill", "left-half", "right-half", "restore", "arrange", "tile", "hide", "show-last",
+    "prev-screen", "next-screen", "move-to-prev-screen", "move-to-next-screen",
 };
 
 typedef struct {
@@ -87,6 +89,8 @@ void keys_defaults(void)
         {"XF86PowerOff", "suspend"},
         {"Super+Up", "fill"}, {"Super+Left", "left-half"}, {"Super+Right", "right-half"}, {"Super+Down", "restore"},
         {"Super+h", "hide"}, {"Super+Shift+h", "show-last"},
+        {"Ctrl+Alt+Left", "prev-screen"}, {"Ctrl+Alt+Right", "next-screen"},
+        {"Ctrl+Alt+Shift+Left", "move-to-prev-screen"}, {"Ctrl+Alt+Shift+Right", "move-to-next-screen"},
     };
     for (size_t i = 0; i < sizeof def / sizeof *def; i++) keys_bind(def[i][0], def[i][1], "");
 }
@@ -210,7 +214,7 @@ static void start_switch(const Bind *b)
     client_rank_all();
     for (int l = LAYER_NOTIFY; l >= LAYER_DESKTOP; l--)  /* 見えている重なり順に並べる */
         for (Client *c = clients; c; c = c->next) {
-            if (c->unmanaged_type || c->hidden || c->rank != l || client_blocked(c)) continue;  /* 遮られたものを選んでも切り替わらない */
+            if (c->unmanaged_type || !client_shown(c) || c->rank != l || client_blocked(c)) continue;  /* 遮られたものを選んでも切り替わらない */
             if (c == active) at = n;
             n++;
             menu_add(&windows, c->title && *c->title ? c->title : "(名前なし)", ACT_WINDOW, NULL);
@@ -313,6 +317,10 @@ const MenuItem *keys_press(XKeyEvent *e)
     case KEY_ARRANGE: client_arrange(); return NULL;
     case KEY_TILE: client_tile(); return NULL;
     case KEY_SHOW_LAST: client_show_last(); return NULL;
+    case KEY_PREV_DESK: client_go_desk((desk_now + DESKS - 1) % DESKS, false); return NULL;
+    case KEY_NEXT_DESK: client_go_desk((desk_now + 1) % DESKS, false); return NULL;
+    case KEY_MOVE_PREV_DESK: client_go_desk((desk_now + DESKS - 1) % DESKS, true); return NULL;
+    case KEY_MOVE_NEXT_DESK: client_go_desk((desk_now + 1) % DESKS, true); return NULL;
     case KEY_EXEC:
         session_goes_on();
         spawn(b->cmd);

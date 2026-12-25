@@ -53,14 +53,16 @@ struct Client {
     bool unmoved;          /* 起動する前から開いていて、まだ動かしていない */
     XSizeHints hints;
     bool input_hint, take_focus, delete_window, dialog, modal, undecorated;
+    bool was_unmanaged;    /* 前に種類を調べたときの unmanaged_type */
     bool unmanaged_type;   /* DOCK、DESKTOP、SPLASH、NOTIFICATION。アクティブにしない */
     enum { LAYER_DESKTOP, LAYER_NORMAL, LAYER_DOCK, LAYER_FULL, LAYER_NOTIFY } layer;
     Window group;
     unsigned long serial;  /* 開いた順番 */
     char *title;
     int ignore_unmap;
-    bool mapped;
+    bool mapped;           /* 枠を画面に出してある */
     unsigned long hidden;  /* 隠した順番。0 なら隠していない */
+    int desk;              /* 置いてある画面 (0 から)。負なら、どの画面にも出す */
     int circle;            /* 遮り合っている組の番号 */
     int order, low;        /* 組を求めるときの作業用 */
     bool on_chain;
@@ -108,7 +110,7 @@ Time server_time(void);
     X(_NET_WM_ACTION_MAXIMIZE_HORZ) X(_NET_WM_ACTION_MAXIMIZE_VERT) X(_NET_WM_ACTION_FULLSCREEN) \
     X(_NET_WM_ACTION_CLOSE) X(_NET_WM_STATE_FULLSCREEN) X(_NET_WM_STATE_MAXIMIZED_VERT) \
     X(_NET_WM_STATE_MAXIMIZED_HORZ) X(_NET_WM_STATE_FOCUSED) \
-    X(_NET_WM_STATE_HIDDEN) X(_NET_WM_ACTION_MINIMIZE) X(WM_CHANGE_STATE)
+    X(_NET_WM_STATE_HIDDEN) X(_NET_WM_DESKTOP) X(_NET_WM_ACTION_CHANGE_DESKTOP) X(_NET_WM_ACTION_MINIMIZE) X(WM_CHANGE_STATE)
 #define X(n) extern Atom n;
 ATOMS(X)
 #undef X
@@ -157,6 +159,9 @@ void ewmh_geometry(void);
 void ewmh_lists(void);
 void ewmh_active(void);
 void ewmh_state(Client *c);
+void ewmh_desk(void);                     /* いまの画面の番号 */
+void ewmh_client_desk(const Client *c);
+int ewmh_wanted_desk(Window w, int otherwise);  /* アプリか前のウィンドウマネージャが指定した画面 */
 void ewmh_actions(const Client *c);
 void ewmh_message(const XClientMessageEvent *e);
 
@@ -199,6 +204,11 @@ void client_raise_last(void);             /* 一番後ろのウィンドウを�
 void client_lower_first(void);            /* 最前面のウィンドウを、親子をまとめて一番後ろに下げる */
 void client_close_all(void);
 void client_hide(Client *c);              /* 親子などと一緒に、画面から隠す */
+#define DESKS 4
+extern int desk_now;                      /* いまの画面 */
+bool client_shown(const Client *c);       /* いまの画面に出すものか */
+void client_go_desk(int desk, bool bring);  /* 画面を切り替える。bring なら、アクティブなウィンドウも一緒に移す */
+void client_send_desk(Client *c, int desk);  /* c を、親子などと一緒に、別の画面へ移す。負なら、どの画面にも出す */
 void client_show_last(void);              /* 最後に隠したものを出す */
 Client *client_hidden_after(unsigned long at);  /* at より後に隠したもののうち、最初のもの。ほかのものと一緒に出る子は除く */
 void client_arrange(void);                /* 重なりをずらして並べ直す */
@@ -320,7 +330,7 @@ void session_exit(void);
 bool session_bundled(Window w);           /* 付属アプリのウィンドウか */
 int session_timeout(void);
 void session_tick(void);
-typedef struct { Rect r; Fill maximized; } Place;
+typedef struct { Rect r; Fill maximized; int desk; } Place;
 bool session_claim(Window w, Place *p);  /* 開いたウィンドウの、登録してある位置 */
 
 /* app.c */

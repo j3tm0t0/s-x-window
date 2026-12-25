@@ -10,6 +10,7 @@
 
 #define CELL_W 45
 #define CELL_H 31
+#define ICONS 4  /* 左端の上に並べるアイコンの数 */
 
 Window launcher, shortcut[SHORTCUTS], tray;
 static int tray_n;       /* 並べているアイコンの数 */
@@ -79,14 +80,29 @@ void desktop_clear_launcher(int w, int *x, int y)
 {
     Rect m = monitor_at(0, 0);
     int keep = 16 * scale, right = m.x + CELL_W * scale;
-    if (y >= m.y + (3 + tray_n) * CELL_H * scale || y + keep <= m.y) return;
+    if (y >= m.y + (ICONS + tray_n) * CELL_H * scale || y + keep <= m.y) return;
     if (*x + w < right + keep) *x = right + keep - w;
+}
+
+static unsigned int used_desks;  /* ウィンドウのある画面。1 << 番号 の和 */
+
+/* 4 枚の画面を 2×2 に並べ、いまの画面を W、ほかを L で塗る。ウィンドウのある画面には、小さな枠を描く */
+static void draw_desks(Canvas *v, int y)
+{
+    for (int i = 0; i < DESKS; i++) {
+        const int x = 3 + 20 * (i % 2), t = y + 3 + 13 * (i / 2);
+        fill(v, x, t, x + 17, t + 10, K);
+        fill(v, x + 1, t + 1, x + 16, t + 9, i == desk_now ? W : D);
+        if (!(used_desks >> i & 1)) continue;
+        fill(v, x + 4, t + 3, x + 12, t + 7, K);
+        fill(v, x + 5, t + 5, x + 11, t + 6, L);
+    }
 }
 
 static void launcher_draw(void)
 {
-    Canvas v = canvas_new(CELL_W, 3 * CELL_H, K);
-    for (int i = 0; i < 3; i++) {
+    Canvas v = canvas_new(CELL_W, ICONS * CELL_H, K);
+    for (int i = 0; i < ICONS; i++) {
         int y = i * CELL_H;
         fill(&v, 0, y, 43, y, W);
         fill(&v, 0, y, 0, y + 28, W);
@@ -100,6 +116,7 @@ static void launcher_draw(void)
     fill(&v, 22, y, 22, y + 28, W);
     draw_order(&v, 1, y, true);
     draw_order(&v, 23, y, false);
+    draw_desks(&v, 3 * CELL_H);
     blit(&v, launcher, 0, 0, 0);
     canvas_free(&v);
 }
@@ -149,10 +166,19 @@ static void tray_draw(void)
 void desktop_tray(void)
 {
     if (!tray) return;
+    static int drawn = -1;
+    unsigned int used = 0;
+    for (const Client *c = clients; c; c = c->next)
+        if (!c->hidden && c->desk >= 0) used |= 1u << c->desk;
+    if (used != used_desks || drawn != desk_now) {
+        used_desks = used;
+        drawn = desk_now;
+        launcher_draw();
+    }
     const Rect m = monitor_at(0, 0);
     int n = 0;
     for (const Client *c = NULL; (c = client_hidden_after(c ? c->hidden : 0));) n++;
-    int room = (m.h / scale - 3 * CELL_H - SHORTCUTS * (CELL_H + 14)) / CELL_H;  /* 下のアイコンには重ねない */
+    int room = (m.h / scale - ICONS * CELL_H - SHORTCUTS * (CELL_H + 14)) / CELL_H;  /* 下のアイコンには重ねない */
     if (room < 1) room = 1;
     tray_more = n > room;
     if (tray_more) n = room;
@@ -161,7 +187,7 @@ void desktop_tray(void)
         XUnmapWindow(dpy, tray);
         return;
     }
-    XMoveResizeWindow(dpy, tray, m.x, m.y + 3 * CELL_H * scale, CELL_W * scale, n * CELL_H * scale);
+    XMoveResizeWindow(dpy, tray, m.x, m.y + ICONS * CELL_H * scale, CELL_W * scale, n * CELL_H * scale);
     XMapWindow(dpy, tray);
     tray_draw();
 }
@@ -310,7 +336,7 @@ void desktop_init(void)
     XSetWindowAttributes a = {.override_redirect = True, .background_pixmap = None, .cursor = cursor_arrow,
                               .event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask};
     Rect m = monitor_at(0, 0);
-    launcher = XCreateWindow(dpy, root, m.x, m.y, CELL_W * scale, 3 * CELL_H * scale, 0, CopyFromParent, InputOutput,
+    launcher = XCreateWindow(dpy, root, m.x, m.y, CELL_W * scale, ICONS * CELL_H * scale, 0, CopyFromParent, InputOutput,
                              CopyFromParent, CWOverrideRedirect | CWBackPixmap | CWEventMask | CWCursor, &a);
     XMapRaised(dpy, launcher);
     for (int i = 0; i < SHORTCUTS; i++)
@@ -330,7 +356,7 @@ void desktop_place(void)
     for (int i = 0; i < SHORTCUTS; i++) {
         int y = m.h - (SHORTCUTS - i) * (CELL_H + 14) * scale;
         XMoveWindow(dpy, shortcut[i], m.x, m.y + y);
-        if (y < 3 * CELL_H * scale) XUnmapWindow(dpy, shortcut[i]);  /* 上のアイコンと重なる */
+        if (y < ICONS * CELL_H * scale) XUnmapWindow(dpy, shortcut[i]);  /* 上のアイコンと重なる */
         else {
             XLowerWindow(dpy, shortcut[i]);
             XMapWindow(dpy, shortcut[i]);
@@ -418,6 +444,8 @@ void desktop_press(const XButtonEvent *e)
     } else if (e->button == Button1 && cell == 2) {
         if (e->x / scale <= 21) client_raise_last();
         else client_lower_first();
+    } else if (e->button == Button1 && cell == 3) {
+        client_go_desk((e->x / scale > 21) + 2 * (e->y / scale - 3 * CELL_H > 14), false);
     }
 }
 
