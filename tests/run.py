@@ -9395,6 +9395,13 @@ def tile(t):
     assert t.frame(child)[:2] != (x, y)
     go()
     eq(t.frame(child)[:2], (x, y))                      # 親が動かなくても、子は中央に戻る
+    t.click(x + 40, y + 10)
+    t.drag(x + 40, y + 10, x + 90, y + 60)
+    t.key("Alt_L", "F11")
+    eq(t.frame(child), (0, 0, 768, 512))
+    go()                                                # 全画面表示の子も、やめると中央にある
+    t.key("Alt_L", "F11")
+    eq(t.frame(child), (x, y, w, h))
     child.destroy()
     fixed.destroy()
     t.settle()

@@ -1730,6 +1730,8 @@ static void move_family(const Client *c, int dx, int dy, bool center)
             normal.y = r.y;
             normal.w = r.w;
             normal.h = r.h;
+            normal.fullscreen = false;  /* 全画面表示の間は、枠がない */
+            normal.type = choose_type(&normal);
         }
         int x, y;
         initial_place(&normal, true, &x, &y);
