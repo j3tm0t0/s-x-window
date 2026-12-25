@@ -524,7 +524,7 @@ static void handle(XEvent *e)
     switch (e->type) {
     case MapRequest:
         c = client_by_window(e->xmaprequest.window);
-        if (c && c->hidden) client_raise(c);  /* アプリが、しまったウィンドウを出そうとした */
+        if (c && !client_shown(c)) client_raise(c);  /* アプリが、隠したウィンドウや、別の画面のウィンドウを出そうとした */
         else if (c) XMapWindow(dpy, c->win);
         else client_manage(e->xmaprequest.window, false);
         break;

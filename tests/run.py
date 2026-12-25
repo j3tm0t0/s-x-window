@@ -2177,12 +2177,12 @@ def slow_take_focus(t):
 
 @test()
 def shrink_off_screen(t):
-    win = t.window(500, 100, "w", pos=(100, 100))
-    t.drag(405, 110, 5, 110)                            # 端までは動かさない。広がってしまう
+    win = t.window(500, 100, "w", pos=(100, 150))
+    t.drag(405, 160, 5, 160)                            # 端までは動かさない。広がってしまう
     eq(t.frame(win)[0], -300)
     win.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=200, max_height=100)
     t.settle()
-    eq(t.frame(win)[:3], (16 - 202, 100, 202))
+    eq(t.frame(win)[:3], (16 - 202, 150, 202))
 
 
 @test()
@@ -3856,7 +3856,7 @@ def layers(t):
         wins.append(t.frame_window(win).id)
     kids = [c.id for c in t.root.query_tree().children]
     icons = [c.id for c in t.root.query_tree().children
-             if (lambda g: (g.x, g.y, g.width, g.height))(c.get_geometry()) == (0, 0, 45, 93)]
+             if (lambda g: (g.x, g.y, g.width, g.height))(c.get_geometry()) == (0, 0, 45, 124)]
     eq(len(icons), 1)
     eq(sorted(wins + icons, key=kids.index), [wins[2], wins[1], icons[0], wins[0]])
 
@@ -8823,12 +8823,12 @@ def struts(t):
     dock.change_property(t.d.intern_atom("_NET_WM_STRUT_PARTIAL"), Xatom.CARDINAL, 32, [0, 0, 0, 30] + [0] * 6 + [0, 767])
     dock.map()
     t.settle()
-    eq(root_prop(t, "_NET_WORKAREA"), [0, 0, 768, 482])
+    eq(root_prop(t, "_NET_WORKAREA"), [0, 0, 768, 482] * 4)
     change_state(t, win, 1, *MAX)
     eq(t.frame(win), (0, 0, 768, 482))
     dock.destroy()
     t.settle()
-    eq((root_prop(t, "_NET_WORKAREA"), t.frame(win)), ([0, 0, 768, 512], (0, 0, 768, 512)))
+    eq((root_prop(t, "_NET_WORKAREA"), t.frame(win)), ([0, 0, 768, 512] * 4, (0, 0, 768, 512)))
 
 
 @test()
@@ -8843,7 +8843,7 @@ def excessive_strut(t):
         t.settle()
     dock(0, 0, 768, 40, [0, 0, 40, 0])
     dock(0, 40, 20, 100, [700, 0, 0, 0])
-    eq(root_prop(t, "_NET_WORKAREA"), [0, 40, 768, 472])
+    eq(root_prop(t, "_NET_WORKAREA"), [0, 40, 768, 472] * 4)
 
 
 @test()
@@ -9052,14 +9052,14 @@ def iconic(t, w):
 
 
 def tray_at(i):
-    return 20, 93 + 31 * i + 10
+    return 20, 124 + 31 * i + 10
 
 
 def tray_count(t):
     """左端のアイコンの下に並んでいる、隠したウィンドウのアイコンの数"""
     for c in t.root.query_tree().children:
         g = c.get_geometry()
-        if (g.x, g.y, g.width) == (0, 93 * t.s, 45 * t.s) and c.get_attributes().map_state == X.IsViewable:
+        if (g.x, g.y, g.width) == (0, 124 * t.s, 45 * t.s) and c.get_attributes().map_state == X.IsViewable:
             return g.height // (31 * t.s)
     return 0
 
@@ -9195,7 +9195,7 @@ def hide_changed(t):
 @test()
 def hide_near_icons(t):
     """左端のアイコンのすぐ下にあったウィンドウも、同じ位置に戻る。遮られている親は、メニューから閉じられない"""
-    a = t.window(100, 60, "a", pos=(-60, 95), delete=True)
+    a = t.window(100, 60, "a", pos=(-60, 126), delete=True)
     at = t.frame(a)
     t.key("Super_L", "h")
     t.click(*tray_at(0))
@@ -9295,6 +9295,185 @@ def hide_restart(t):
     t.wm = None
     eq(a.query_tree().parent, t.root)
     assert not iconic(t, a)
+
+
+def desk_of(t, w):
+    """w のある画面。画面に出ているかどうかと、いまの画面の番号が合うかも確かめる"""
+    d = w.get_full_property(t.d.intern_atom("_NET_WM_DESKTOP"), Xatom.CARDINAL).value[0]
+    shown = w.get_attributes().map_state == X.IsViewable
+    eq(shown, d in (root_prop(t, "_NET_CURRENT_DESKTOP")[0], 0xFFFFFFFF))
+    return d
+
+
+def go_desk(t, key, *mods):
+    t.key("Control_L", "Alt_L", *mods, key)
+
+
+@test(1, 2)
+def desks(t):
+    """画面を切り替えると、その画面のウィンドウだけが出る。フォーカスも移る"""
+    s = t.s
+    eq((root_prop(t, "_NET_NUMBER_OF_DESKTOPS"), root_prop(t, "_NET_CURRENT_DESKTOP")), ([4], [0]))
+    a = t.window(200, 100, "a", pos=(100 * s, 200 * s))
+    at = t.frame(a)
+    go_desk(t, "Right")
+    eq((desk_of(t, a), root_prop(t, "_NET_CURRENT_DESKTOP")), (0, [1]))
+    assert t.focus() != a.id
+    b = t.window(200, 100, "b", pos=(300 * s, 200 * s))
+    eq((desk_of(t, b), t.focus()), (1, b.id))
+    go_desk(t, "Left")
+    eq((desk_of(t, a), desk_of(t, b), t.focus(), t.frame(a)), (0, 1, a.id, at))
+    go_desk(t, "Left")                                  # 端からは、反対の端へ
+    eq(root_prop(t, "_NET_CURRENT_DESKTOP"), [3])
+    for i, (x, y) in enumerate(((10, 100), (30, 100), (10, 113), (30, 113))):
+        t.click(x * s, y * s)                           # 左端のアイコン
+        eq(root_prop(t, "_NET_CURRENT_DESKTOP"), [i])
+    t.click(30 * s, 100 * s)
+    t.grab()
+    eq([t.px(x * s, y * s) for x, y in ((5, 98), (25, 98), (5, 111), (25, 111))], [D, W, D, D])
+    eq(t.focus(), b.id)
+    go_desk(t, "Right", "Shift_L")                      # b と一緒に移る
+    eq((desk_of(t, b), root_prop(t, "_NET_CURRENT_DESKTOP"), t.focus()), (2, [2], b.id))
+
+
+@test()
+def desks_family(t):
+    """親子は一緒に移る。別の画面にある親の子は、親のところに開く"""
+    a = t.window(200, 100, "a", pos=(100, 200))
+    child = t.window(80, 40, "child", dialog=a, pos=(150, 220))
+    go_desk(t, "Right", "Shift_L")
+    eq((desk_of(t, a), desk_of(t, child), t.focus()), (1, 1, child.id))
+    go_desk(t, "Left")
+    b = t.window(100, 60, "b", pos=(400, 300))
+    late = t.window(80, 40, "late", dialog=a, pos=(160, 230))
+    eq((desk_of(t, late), root_prop(t, "_NET_CURRENT_DESKTOP"), t.focus()), (1, [0], b.id))
+    b.set_wm_transient_for(a)                           # 関係ができたら、出ているほうにそろえる
+    t.settle()
+    eq([desk_of(t, w) for w in (a, child, late, b)], [0] * 4)
+
+
+@test()
+def desks_requests(t):
+    """アプリやパネルからの要求"""
+    a = t.window(200, 100, "a", pos=(100, 200))
+    b = t.window(200, 100, "b", pos=(400, 200))
+    message(t, b, "_NET_WM_DESKTOP", 2)
+    eq((desk_of(t, a), desk_of(t, b), t.focus()), (0, 2, a.id))
+    b.configure(stack_mode=X.Above)                     # 前に出す要求だけでは、切り替わらない
+    t.settle()
+    eq((desk_of(t, b), t.focus()), (2, a.id))
+    message(t, b, "_NET_ACTIVE_WINDOW", 1)
+    eq((root_prop(t, "_NET_CURRENT_DESKTOP"), desk_of(t, a), t.focus()), ([2], 0, b.id))
+    message(t, t.root, "_NET_CURRENT_DESKTOP", 0)
+    eq((root_prop(t, "_NET_CURRENT_DESKTOP"), t.focus()), ([0], a.id))
+    message(t, t.root, "_NET_CURRENT_DESKTOP", 9)
+    message(t, a, "_NET_WM_DESKTOP", 9)
+    eq((root_prop(t, "_NET_CURRENT_DESKTOP"), desk_of(t, a)), ([0], 0))
+    message(t, a, "_NET_WM_DESKTOP", 0xFFFFFFFF)        # どの画面にも出す
+    go_desk(t, "Right")
+    eq((desk_of(t, a), t.focus()), (0xFFFFFFFF, a.id))
+    c = t.root.create_window(10, 10, 100, 60, 0, X.CopyFromParent)
+    c.change_property(t.d.intern_atom("_NET_WM_DESKTOP"), Xatom.CARDINAL, 32, [3])
+    c.map()                                             # 開く画面の指定
+    t.settle()
+    eq((desk_of(t, c), t.focus()), (3, a.id))
+    b.destroy()
+    t.settle()
+    eq(t.focus(), a.id)
+
+
+@test()
+def desks_saved(t):
+    """登録した画面を開き直すと、元の画面に、広げ方も同じで開く"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        go_desk(t, "Left")
+        open_app(t, "clipboard")
+        t.key("Super_L", "Right")
+        eq(desk_of(t, app_window(t, "clipboard")), 3)
+        go_desk(t, "Right")
+        stop_wm(t)
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "clipboard"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: app_window(t, "clipboard"), "開き直さない")
+        t.settle(0.8)
+        clip = app_window(t, "clipboard")
+        eq((desk_of(t, clip), root_prop(t, "_NET_CURRENT_DESKTOP"), t.frame(clip)), (3, [0], (384, 0, 384, 512)))
+
+
+@test()
+def desks_hidden(t):
+    """隠したもののアイコンはどの画面にも出て、クリックすると、いまの画面に出る。Alt+Tab は、いまの画面のものだけ"""
+    a = t.window(200, 100, "a", pos=(100, 200))
+    t.key("Super_L", "h")
+    go_desk(t, "Right")
+    eq(tray_count(t), 1)
+    t.click(*tray_at(0))
+    eq((desk_of(t, a), t.focus()), (1, a.id))
+    message(t, a, "_NET_WM_DESKTOP", 0)
+    b = t.window(200, 100, "b", pos=(300, 200))
+    t.key("Alt_L", "Tab")
+    eq((t.focus(), root_prop(t, "_NET_CURRENT_DESKTOP")), (b.id, [1]))
+    message(t, a, "WM_CHANGE_STATE", 3)                 # 別の画面にあるものが、隠れる
+    eq((iconic(t, a), tray_count(t), t.focus()), (True, 1, b.id))
+
+
+@test()
+def desks_restart(t):
+    """再起動しても、同じ画面に残る。終わるときは、すべて出す"""
+    a = t.window(200, 100, "a", pos=(100, 200))
+    go_desk(t, "Right")
+    b = t.window(200, 100, "b", pos=(300, 200))
+    old = t.frame_window(b).id
+    t.press_menu(22, 15, LOGO["再起動"])
+    wait(lambda: t.frame_window(b).id not in (old, b.id), "再起動しない")
+    t.settle(0.3)
+    eq((desk_of(t, a), desk_of(t, b), tray_count(t), t.focus()), (0, 1, 0, b.id))
+    t.wm.send_signal(signal.SIGTERM)
+    eq(t.wm.wait(10), 0)
+    t.wm = None
+    eq([w.get_attributes().map_state for w in (a, b)], [X.IsViewable] * 2)
+
+
+@test()
+def desks_quiet_modal(t):
+    """一部だけ隠したグループのモーダルが、アクティブにならずに開いたら、すべて出す"""
+    leader = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+    def make(title, modal=False):
+        w = t.root.create_window(0, 0, 100, 60, 0, X.CopyFromParent)
+        w.set_wm_name(title)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint, window_group=leader)
+        if modal:
+            w.change_property(t.d.intern_atom("_NET_WM_USER_TIME"), Xatom.CARDINAL, 32, [0])
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    a, b = make("a"), make("b")
+    t.key("Super_L", "h")
+    eq((iconic(t, a), iconic(t, b)), (False, True))
+    m = make("m", True)
+    eq([iconic(t, w) for w in (a, b, m)], [False] * 3)
+
+
+@test()
+def hidden_start_clears_icons(t):
+    """隠した状態で開いてアイコンが増えたときも、すぐ下のウィンドウのタイトルバーをつかめる"""
+    a = t.window(100, 60, "a", pos=(-60, 126))
+    eq(t.frame(a)[0], -60)
+    b = t.root.create_window(0, 0, 100, 60, 0, X.CopyFromParent)
+    b.set_wm_hints(flags=Xutil.StateHint, initial_state=3)
+    b.map()
+    t.settle()
+    assert iconic(t, b)
+    x, _, w, _ = t.frame(a)
+    assert x + w >= 45 + 16, (x, w)
 
 
 @test(1, 2)

@@ -1026,7 +1026,8 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     if (ok && !group && *cmd && named_in_startup()) ok = false;
     if (!ok) *npids = before;  /* 同じプロセスのほかのウィンドウに、コマンドを書けるように */
     const Rect r = client_saved_place(c);
-    if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
+    if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h,
+                    c->maximized + 4 * (c->desk > 0 ? c->desk : 0), group, ch.res_name,
                     ch.res_class, cmd);
     if (ch.res_name) XFree(ch.res_name);
     if (ch.res_class) XFree(ch.res_class);
@@ -1125,7 +1126,7 @@ bool session_save(void)
             if (own && *cmd && !still_safe(own)) continue;
             if (own && *cmd) pids[npids++] = own;
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized, own ? (int)own : s->group, s->name, s->class, cmd);
+                    s->place.maximized + 4 * s->place.desk, own ? (int)own : s->group, s->name, s->class, cmd);
         }
         free(used);
     }
@@ -1218,6 +1219,7 @@ static void try_held(void)
                 client_place(c, p.r.x, p.r.y, cw, ch);
                 client_keep_reachable(c);
                 client_set_maximized(c, p.maximized);
+                client_send_desk(c, p.desk);
             }
         }
         if (done) held[i--] = held[--nheld];
@@ -1449,7 +1451,9 @@ void session_restore(void)
                    &s.group, &at) != 6 ||
             line[at] != '\t')
             continue;
-        s.place.maximized = max >= FILL_NONE && max <= FILL_RIGHT ? (Fill)max : FILL_ALL;
+        const bool known = max >= 0 && max < 4 * DESKS;  /* 広げ方と、4 倍した画面の番号の和 */
+        s.place.maximized = known ? (Fill)(max % 4) : FILL_ALL;
+        s.place.desk = known ? max / 4 : 0;
         char *rest = line + at + 1, *name = strsep(&rest, "\t"), *class = strsep(&rest, "\t");
         if (!name || !class || !rest) continue;
         if (s.place.r.x < -32767 || s.place.r.x > 32767 || s.place.r.y < -32767 || s.place.r.y > 32767 ||
