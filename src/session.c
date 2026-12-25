@@ -1030,6 +1030,8 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
         /* 広げる前と違うモニターに広げてあれば、そちらの同じところに移して書く。開き直すとき、位置から広げる先を決める */
         const Rect from = monitor_at(r.x + r.w / 2, r.y + r.h / 2), to = c->home;
         if (memcmp(&from, &to, sizeof to)) {
+            if (r.w > to.w) r.w = to.w;  /* 大きすぎると、中央がほかのモニターに入る */
+            if (r.h > to.h) r.h = to.h;
             r.x += to.x - from.x;
             r.y += to.y - from.y;
             if (r.x > to.x + to.w - r.w) r.x = to.x + to.w - r.w;
