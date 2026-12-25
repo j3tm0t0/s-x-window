@@ -97,6 +97,12 @@ startx /etc/X11/Xsession s\-x\-window
 .BR Alt+F10 、 Alt+F11
 最大化と全画面表示の切り替え。
 .TP
+.BR Super+Left 、 Super+Right
+画面の左半分、右半分に寄せる。タイトルバーを画面の左右の端までドラッグしても同じ。上の端までドラッグすると最大化する。
+.TP
+.BR Super+Up 、 Super+Down
+最大化する、元の大きさに戻す。
+.TP
 .B Alt+Space
 枠のメニューを開く。
 .TP
@@ -139,7 +145,8 @@ startx /etc/X11/Xsession s\-x\-window
 .BR next 、 prev 、 raise\-last 、 lower\-first 、 close 、 maximize 、
 .BR fullscreen 、 move 、 resize 、 window\-menu 、 system\-menu 、
 .BR apps\-menu 、 desktop\-menu 、 volume\-up 、 volume\-down 、
-.BR volume\-mute 、 suspend 、 none 、
+.BR volume\-mute 、 suspend 、 fill 、 left\-half 、 right\-half 、
+.BR restore 、 arrange 、 tile 、 none 、
 と、後ろにコマンドを書く
 .BR exec 。
 .TP
@@ -148,6 +155,10 @@ startx /etc/X11/Xsession s\-x\-window
 .BR yes 。
 .B no
 にすると、オリジナルの SX-Window と同じく画面いっぱいに最大化し、左上がアイコンに隠れる。
+.TP
+.BI snap\-to\-edges " yes | no"
+画面の端までドラッグしたとき、左右の半分に寄せるか、最大化する。既定は
+.BR yes 。
 .TP
 .BI announce\-scale " yes | no"
 XSETTINGS と

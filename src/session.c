@@ -1025,7 +1025,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     if (n >= 127 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
     if (ok && !group && *cmd && named_in_startup()) ok = false;
     if (!ok) *npids = before;  /* 同じプロセスのほかのウィンドウに、コマンドを書けるように */
-    Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
+    const Rect r = client_saved_place(c);
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
     if (ch.res_name) XFree(ch.res_name);
@@ -1212,7 +1212,7 @@ static void try_held(void)
             done = take(h->win, &p);
             untrap_errors();
             if (done && r.x == h->at.x && r.y == h->at.y && !c->fullscreen) {
-                if (c->maximized) client_set_maximized(c, false);
+                if (c->maximized) client_set_maximized(c, FILL_NONE);
                 int cw = c->fixed ? c->w : p.r.w, ch = c->fixed ? c->h : p.r.h;
                 client_constrain(c, 0, &cw, &ch);
                 client_place(c, p.r.x, p.r.y, cw, ch);
@@ -1449,7 +1449,7 @@ void session_restore(void)
                    &s.group, &at) != 6 ||
             line[at] != '\t')
             continue;
-        s.place.maximized = max;
+        s.place.maximized = max >= FILL_NONE && max <= FILL_RIGHT ? (Fill)max : FILL_ALL;
         char *rest = line + at + 1, *name = strsep(&rest, "\t"), *class = strsep(&rest, "\t");
         if (!name || !class || !rest) continue;
         if (s.place.r.x < -32767 || s.place.r.x > 32767 || s.place.r.y < -32767 || s.place.r.y > 32767 ||

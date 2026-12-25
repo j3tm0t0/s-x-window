@@ -175,7 +175,7 @@ void ewmh_state(Client *c)
     if (c->fullscreen) v[k++] = _NET_WM_STATE_FULLSCREEN;
     if (c->maximized) {
         v[k++] = _NET_WM_STATE_MAXIMIZED_VERT;
-        v[k++] = _NET_WM_STATE_MAXIMIZED_HORZ;
+        if (c->maximized == FILL_ALL) v[k++] = _NET_WM_STATE_MAXIMIZED_HORZ;  /* 半分に広げたときは、縦だけ */
     }
     c->shown_active = c == active;
     if (c->shown_active) v[k++] = _NET_WM_STATE_FOCUSED;
@@ -228,9 +228,13 @@ void ewmh_message(const XClientMessageEvent *e)
         if (l[0] < 0 || l[0] > 2 || c->unmanaged_type) return;
         Atom a = l[1], b = l[2];
 #define HAS(s) (a == (s) || b == (s))
-        /* 縦と横は別々には扱わない。両方が指定されていても、反転は 1 回だけ */
-        if (HAS(_NET_WM_STATE_MAXIMIZED_VERT) || HAS(_NET_WM_STATE_MAXIMIZED_HORZ))
-            client_set_maximized(c, want(l[0], c->maximized));
+        const bool vert = HAS(_NET_WM_STATE_MAXIMIZED_VERT), horz = HAS(_NET_WM_STATE_MAXIMIZED_HORZ);
+        /* 縦と横は別々には扱わない。両方が指定されていても、反転は 1 回だけ。ただし、半分に寄せたものは縦だけが付いて
+           いるので、片方だけの要求では、変わらないことがある */
+        const bool half = c->maximized && c->maximized != FILL_ALL;
+        const bool same = half && vert != horz && (vert ? l[0] == 1 : l[0] == 0);
+        const bool now = half ? vert && !horz : c->maximized != FILL_NONE;
+        if ((vert || horz) && !same) client_set_maximized(c, want(l[0], now) ? FILL_ALL : FILL_NONE);
         if (HAS(_NET_WM_STATE_FULLSCREEN)) client_set_fullscreen(c, want(l[0], c->fullscreen));
         if (HAS(_NET_WM_STATE_MODAL)) client_set_modal(c, want(l[0], c->modal));
 #undef HAS

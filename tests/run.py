@@ -2178,7 +2178,7 @@ def slow_take_focus(t):
 @test()
 def shrink_off_screen(t):
     win = t.window(500, 100, "w", pos=(100, 100))
-    t.drag(400, 110, 0, 110)
+    t.drag(405, 110, 5, 110)                            # 端までは動かさない。広がってしまう
     eq(t.frame(win)[0], -300)
     win.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=200, max_height=100)
     t.settle()
@@ -2820,10 +2820,10 @@ def menu_click_stays(t):
     xtest.fake_input(t.d, X.ButtonRelease, 3)
     t.settle()
     mx, my, mw, mh = menu_rect(t)
-    eq((mx, mw, mh), (x + 96, 154, 36))
+    eq((mx, mw, mh), (x + 96, 154, 68))
     t.click(mx + 20, my + 10)                           # 画面全体に広げる
     eq(t.frame(win), (0, 0, 768, 512))
-    t.press_menu(100, 10, 30)
+    t.press_menu(100, 10, 16 * 3 + 10)
     msgs = [e for e in (t.d.next_event() for _ in range(t.d.pending_events())) if e.type == X.ClientMessage]
     eq(len(msgs), 1)                                    # 閉じる
 
@@ -2898,7 +2898,7 @@ def small_maximized(t):
 def title_beside_launcher(t):
     """タイトルバーが左端のアイコンの後ろにすべて隠れる位置には置けない"""
     win = t.window(200, 100, "w", pos=(100, 100))
-    t.drag(270, 110, 0, 12)
+    t.drag(275, 110, 5, 12)
     x, y, w, _ = t.frame(win)
     eq((x + w, y), (45 + 16, 2))
     small = t.window(40, 30, "s", pos=(0, 0))
@@ -2993,7 +2993,7 @@ def keys_window(t):
 def keys_menu(t):
     win = t.window(200, 100, "w", pos=(100, 100))
     at = t.frame(win)
-    t.key("Alt_L", "space")                             # 画面全体に広げる、閉じる
+    t.key("Alt_L", "space")                             # 画面全体、左半分、右半分に広げる、閉じる
     t.key("Return")
     eq(t.frame(win), (0, 0, 768, 512))
     t.key("Alt_L", "space")
@@ -3016,7 +3016,7 @@ def long_press(t):
     s = t.s
     win = t.window(200 * s, 100 * s, "w", pos=(200 * s, 100 * s), delete=True)
     n = len(t.root.query_tree().children)
-    for x, y, rows in ((300, 110, 2), (700, 400, 2), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
+    for x, y, rows in ((300, 110, 4), (700, 400, 3), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
         t.move(x * s, y * s)
         t.press()
         t.move((x + 1) * s, y * s)                      # 指は少し揺れる
@@ -3122,7 +3122,7 @@ BITMAP
         eq(win.get_attributes().map_state, X.IsViewable)
         u.press_menu(22, 45, 10)                        # X68000 本体のメニュー
         wait(lambda: os.path.exists(tmp + "/menu"), "menu のコマンドが動かない")
-        u.press_menu(700, 450, 16 * 2 + 10)             # 背景のメニュー。整頓の下に足す
+        u.press_menu(700, 450, 16 * 3 + 10)             # 背景のメニュー。整頓などの下に足す
         wait(lambda: os.path.exists(tmp + "/desk"), "背景のメニューのコマンドが動かない")
         os.remove(tmp + "/started")
         u.press_menu(22, 15, LOGO["再起動"])               # 再起動では startup を実行しない
@@ -3656,7 +3656,7 @@ def quick_menu_on_inactive(t):
     xtest.fake_input(t.d, X.ButtonRelease, 3)
     t.settle()
     mx, my, _, _ = menu_rect(t)
-    t.click(mx + 20, my + 16 + 10)                      # 閉じる
+    t.click(mx + 20, my + 16 * 3 + 10)                  # 閉じる
     assert any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
 
 
@@ -3800,7 +3800,7 @@ def menu_then_modal(t):
     t.settle()
     while t.d.pending_events():
         t.d.next_event()
-    t.click(mx + 20, my + 16 + 10)                      # 閉じる
+    t.click(mx + 20, my + 16 * 3 + 10)                  # 閉じる
     assert not any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
     eq(t.focus(), m.id)
 
@@ -3812,7 +3812,7 @@ def menu_from_border(t):
     t.move(x, y + 60)
     t.press(3)
     t.settle()
-    eq(menu_rect(t)[2:], (154, 36))
+    eq(menu_rect(t)[2:], (154, 68))
     t.move(5, 400)
     t.release(3)
 
@@ -4828,7 +4828,7 @@ def start_screen_dialog(t):
         def dialog():
             t.move(700 * s, 400 * s)
             t.press(3)
-            t.move(720 * s, (400 + 26) * s)
+            t.move(720 * s, (400 + 42) * s)
             t.settle(0.1)
             t.release(3)
             wait(lambda: app_window(t, "startscreen"), "スタート画面設定が開かない")
@@ -9032,6 +9032,404 @@ def resolution_change(t):
     eq(t.frame(m), (0, 0, 640, 400))
     eq(t.frame(far)[:2], (624, 384))
     eq(root_prop(t, "_NET_DESKTOP_GEOMETRY"), [640, 400])
+
+
+def filled(t, w):
+    """_NET_WM_STATE のうち、広げ方を表すもの"""
+    p = w.get_full_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM)
+    names = {t.d.get_atom_name(a) for a in (p.value if p else [])}
+    return "".join(k for k in "VH" if f"_NET_WM_STATE_MAXIMIZED_{'VERT' if k == 'V' else 'HORZ'}" in names)
+
+
+@test(1, 2)
+def snap_keys(t):
+    """Super と矢印で、左右の半分、全体、元の大きさにする"""
+    s = t.s
+    a = t.window(200, 100, "a", pos=(300, 200))
+    at = t.frame(a)
+    left, right, full = (0, 0, 384 * s, 512 * s), (384 * s, 0, 384 * s, 512 * s), (0, 0, 768 * s, 512 * s)
+    for key, want, st in (("Left", left, "V"), ("Left", left, "V"), ("Right", right, "V"), ("Up", full, "VH"), ("Up", full, "VH"),
+                          ("Left", left, "V"), ("Down", at, ""), ("Down", at, ""), ("Right", right, "V")):
+        t.key("Super_L", key)
+        eq((key, t.frame(a), filled(t, a)), (key, want, st))
+    t.key("Alt_L", "F10")                               # 半分からは全体に広げ、もう一度で元に戻す
+    eq(t.frame(a), full)
+    t.key("Alt_L", "F10")
+    eq(t.frame(a), at)
+    f = t.window(200, 100, "fixed", fixed=True, pos=(300, 200))
+    fat = t.frame(f)
+    t.key("Super_L", "Left")                            # 大きさを変えられないものは、そのまま
+    eq(t.frame(f), fat)
+
+
+@test()
+def snap_menu(t):
+    """枠のメニューには、いまの状態のほかの 3 つが出る"""
+    a = t.window(200, 100, "a", pos=(300, 200))
+    at = t.frame(a)
+    left, right, full = (0, 0, 384, 512), (384, 0, 384, 512), (0, 0, 768, 512)
+    for row, want in ((1, left), (2, right), (1, full), (1, left), (0, at)):
+        x, y, w, h = t.frame(a)
+        t.press_menu(x + 200, y + 10, 16 * row + 10)
+        eq(t.frame(a), want)
+
+
+@test()
+def snap_moved(t):
+    """寄せてから動かしたものは、もう一度寄せると端に戻る。元に戻すと、最初の大きさになる"""
+    a = t.window(200, 100, "a", pos=(300, 200))
+    at = t.frame(a)
+    t.key("Super_L", "Left")
+    t.drag(100, 10, 200, 60)
+    eq(t.frame(a), (100, 50, 384, 512))
+    t.key("Super_L", "Left")
+    eq(t.frame(a), (0, 0, 384, 512))
+    t.drag(100, 10, 200, 60)
+    t.key("Super_L", "Down")
+    eq(t.frame(a), at)
+
+
+@test()
+def snap_limits(t):
+    """最小や最大の大きさがあっても、右に寄せたものは右端にそろえる"""
+    a = t.window(500, 100, "a", pos=(100, 200))
+    a.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=450, min_height=50)
+    t.settle()
+    t.key("Super_L", "Right")
+    x, y, w, h = t.frame(a)
+    eq((x + w, y, w > 450, h), (768, 0, True, 512))
+    a.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=900, min_height=50)
+    t.settle()
+    eq(t.frame(a), (0, 0, 902, 512))                    # 画面より広ければ、最大化と同じく左上を合わせる
+    t.key("Super_L", "Down")
+    a.set_wm_normal_hints(flags=0)
+    b = t.window(200, 100, "b", pos=(100, 200))
+    b.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=250, max_height=300)
+    t.settle()
+    t.key("Super_L", "Right")
+    x, y, w, h = t.frame(b)
+    eq((x + w, y, w), (768, 0, 252))
+    m = t.d.intern_atom("_MOTIF_WM_HINTS")
+    b.change_property(m, m, 32, [2, 0, 0, 0, 0])        # 枠がなくなっても、右端にそろえる
+    t.settle()
+    x, y, w, h = t.frame(b)
+    eq((x + w, y, w), (768, 0, 250))
+
+
+@test(1, 2)
+def snap_drag(t):
+    """画面の端までドラッグすると、破線が寄せる範囲になり、離すと寄せる。端から戻せば、ふつうに動かす"""
+    s = t.s
+    a = t.window(200 * s, 100 * s, "a", pos=(300 * s, 200 * s))
+    x, y, w, h = at = t.frame(a)
+    for px, py, want in ((0, 300, (0, 0, 384 * s, 512 * s)), (768 * s - 1, 300, (384 * s, 0, 384 * s, 512 * s)),
+                         (400 * s, 0, (0, 0, 768 * s, 512 * s))):
+        t.move(x + 60 * s, y + 10 * s)
+        t.press()
+        t.move(400 * s, 300 * s)
+        t.move(px, py)
+        g = t.root.query_tree().children[-1].get_geometry()
+        eq((g.x, g.y, g.width, g.height), want)
+        t.release()
+        eq(t.frame(a), want)
+        t.key("Super_L", "Down")
+        eq(t.frame(a), at)
+    t.move(x + 60 * s, y + 10 * s)
+    t.press()
+    t.move(0, 300 * s)
+    t.move(x + 70 * s, y + 30 * s)
+    t.release()
+    eq((t.frame(a), filled(t, a)), ((x + 10 * s, y + 20 * s, w, h), ""))
+    t.move(x + 70 * s, y + 30 * s)                      # 取り消せば、動かさない
+    t.press()
+    t.move(0, 300 * s)
+    t.press(3)                                          # 右ボタンで取り消す
+    t.release(3)
+    t.release()
+    eq(t.frame(a), (x + 10 * s, y + 20 * s, w, h))
+
+
+@test()
+def snap_drag_off(t):
+    """snap-to-edges no なら、端までドラッグしても動かすだけ"""
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(tmp + "/config", "w") as f:
+            f.write("maximize-beside-icons no\nsnap-to-edges no\nbind Super+t tile\nbind Super+a arrange\n")
+        u = Session(wm_args=["-config", tmp + "/config"])
+        a = u.window(200, 100, "a", pos=(300, 200))
+        x, y, w, h = u.frame(a)
+        u.drag(x + 60, y + 10, 767, 300)
+        eq(u.frame(a), (767 - 60, 290, w, h))
+        u.key("Super_L", "t")                           # 並べる操作も、キーに割り当てられる
+        eq(u.frame(a), (0, 0, 768, 512))
+        a.configure(width=200, height=100)
+        u.settle()
+        u.key("Super_L", "a")
+        eq(u.frame(a)[:2], (47, 25))
+        u.close()
+
+
+@test()
+def snap_restart(t):
+    """半分に寄せたものは、再起動しても、全画面表示から戻しても、半分のまま"""
+    a = t.window(200, 100, "a", pos=(300, 200))
+    at = t.frame(a)
+    half = (384, 0, 384, 512)
+    t.key("Super_L", "Right")
+    t.key("Alt_L", "F11")
+    eq(t.frame(a), (0, 0, 768, 512))
+    t.key("Alt_L", "F11")
+    eq((t.frame(a), filled(t, a)), (half, "V"))
+    t.press_menu(22, 15, LOGO["再起動"])
+    wait(lambda: t.frame_window(a).id != a.id and t.frame(a) == half, "再起動の後、半分に戻らない")
+    t.settle(0.3)
+    eq(filled(t, a), "V")
+    t.key("Super_L", "Down")
+    eq(t.frame(a), at)
+
+
+@test()
+def snap_two_monitors(t):
+    """隣のモニターがある側の端では寄せない。寄せる先は、ポインターのあるモニター"""
+    for name, x, out in (("L", 0, "screen"), ("R", 384, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"384/100x512/130+{x}+0", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    t.settle()
+    a = t.window(150, 100, "a", pos=(100, 200))
+    x, y, w, h = at = t.frame(a)
+    for edge in (383, 384):                             # 境目では、ふつうに動く
+        t.drag(x + 60, y + 10, edge, 300)
+        eq(t.frame(a), (edge - 60, 290, w, h))
+        a.configure(x=100, y=200)
+        t.settle()
+        eq(t.frame(a), at)
+    t.drag(x + 60, y + 10, 767, 300)
+    eq(t.frame(a), (384 + 192, 0, 192, 512))
+    t.key("Super_L", "Left")
+    eq(t.frame(a), (384, 0, 192, 512))
+    b = t.window(150, 100, "b", pos=(100, 200))
+    c = t.window(150, 100, "c", pos=(120, 220))
+    t.key("Alt_L", "F3")
+    t.key("Down")
+    t.key("Return")                                     # モニターごとに並べる
+    eq([t.frame(w) for w in (a, b, c)], [(384, 0, 384, 512), (0, 256, 384, 256), (0, 0, 384, 256)])
+
+
+@test()
+def snap_saved(t):
+    """半分に寄せたものは、登録した画面を開き直しても半分になる"""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        open_app(t, "clipboard")
+        clip = app_window(t, "clipboard")
+        at = t.frame(clip)
+        t.key("Super_L", "Right")
+        half = t.frame(clip)
+        eq(half, (384, 0, 384, 512))
+        stop_wm(t)
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "clipboard"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: app_window(t, "clipboard"), "開き直さない")
+        t.settle(0.8)
+        eq(t.frame(app_window(t, "clipboard")), half)
+        t.key("Super_L", "Down")
+        eq(t.frame(app_window(t, "clipboard")), at)
+
+
+def saved_elsewhere(t, moved):
+    """別のモニターへドラッグして寄せたものは、登録した画面を開き直しても、そのモニターに広がる"""
+    for name, x, out in (("L", 0, "screen"), ("R", 384, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"384/100x512/130+{x}+0", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        open_app(t, "clipboard")
+        clip = app_window(t, "clipboard")
+        x, y, w, h = t.frame(clip)
+        t.drag(x + 60, y + 10, 767, 300)
+        half = t.frame(clip)
+        assert half[0] >= 384 and half[3] == 512, half
+        t.key("Super_L", "Down")
+        eq(t.frame(clip), (x, y, w, h))                 # 登録するまでは、元のモニターに戻る
+        t.drag(x + 60, y + 10, 767, 300)
+        eq(t.frame(clip), half)
+        if moved:                                       # 寄せた後で、そのモニターの中で動かしてある
+            t.drag(half[0] + 60, 10, half[0] + 40, 40)
+            eq(t.frame(clip)[:2], (half[0] - 20, 30))
+        stop_wm(t)
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "clipboard"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: app_window(t, "clipboard"), "開き直さない")
+        t.settle(0.8)
+        eq(t.frame(app_window(t, "clipboard")), half)
+        t.key("Super_L", "Down")
+        nx, _, nw, nh = t.frame(app_window(t, "clipboard"))
+        eq((nx >= 384, nw, nh), (True, w, h))
+
+
+@test()
+def snap_saved_elsewhere(t):
+    saved_elsewhere(t, False)
+
+
+@test()
+def snap_saved_moved(t):
+    saved_elsewhere(t, True)
+
+
+@test()
+def snap_saved_smaller(t):
+    """寄せた先のモニターの 2 倍より大きいウィンドウも、登録した画面を開き直すと、そのモニターに広がる"""
+    for name, x, mw, out in (("L", 0, 168, "screen"), ("R", 168, 600, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"{mw}/100x512/130+{x}+0", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        open_app(t, "clipboard")
+        clip = app_window(t, "clipboard")
+        clip.configure(x=200, y=100, width=500, height=200)
+        t.settle()
+        x, y, w, h = t.frame(clip)
+        assert x >= 168 and w >= 500, (x, w)
+        t.drag(x + 100, y + 10, 0, 300)
+        half = t.frame(clip)
+        eq((half[0], half[3]), (0, 512))
+        stop_wm(t)
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "clipboard"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: app_window(t, "clipboard"), "開き直さない")
+        t.settle(0.8)
+        eq(t.frame(app_window(t, "clipboard")), half)
+
+
+@test()
+def snap_saved_stacked(t):
+    """上下のモニターの境目をまたぐウィンドウを、上のモニターに寄せて登録すると、上に開き直す"""
+    for name, y, out in (("T", 0, "screen"), ("B", 256, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"768/200x256/65+0+{y}", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        open_app(t, "clipboard")
+        clip = app_window(t, "clipboard")
+        _, _, _, h = t.frame(clip)
+        inner = clip.get_geometry().height
+        y = 256 - inner // 2 - (h - inner) // 4         # 中身の中央は上、枠の中央は下のモニターにある
+        clip.configure(x=300, y=y)
+        t.settle()
+        eq(t.frame(clip)[1], y)
+        assert y + inner // 2 < 256 <= y + h // 2, (y, inner, h)
+        t.drag(400, y + 10, 0, 100)
+        eq(t.frame(clip), (0, 0, 384, 256))
+        stop_wm(t)
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "clipboard"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: app_window(t, "clipboard"), "開き直さない")
+        t.settle(0.8)
+        eq(t.frame(app_window(t, "clipboard")), (0, 0, 384, 256))
+
+
+@test()
+def snap_gap(t):
+    """モニターの間が空いているところでは、寄せない"""
+    for name, x, out in (("L", 0, "screen"), ("R", 468, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"300/100x512/130+{x}+0", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    t.settle()
+    a = t.window(150, 100, "a", pos=(100, 200))
+    x, y, w, h = t.frame(a)
+    t.drag(x + 60, y + 10, 340, 300)
+    eq(t.frame(a)[2:], (w, h))
+    a.configure(x=100, y=200)
+    t.settle()
+    t.drag(x + 60, y + 10, 299, 300)                    # 空いている側の端でも、モニターの中なら寄せる
+    eq(t.frame(a), (150, 0, 150, 512))
+
+
+@test()
+def snap_app_maximizes(t):
+    """半分に寄せたものを、アプリが最大化すると全体に広がり、やめると元の大きさに戻る"""
+    a = t.window(200, 100, "a", pos=(300, 200))
+    at = t.frame(a)
+    t.key("Super_L", "Left")
+    left, full = ((0, 0, 384, 512), "V"), ((0, 0, 768, 512), "VH")
+    for how, names, want in ((2, MAX, full), (0, MAX, (at, "")), (1, MAX, full), (0, MAX, (at, "")),
+                             (1, MAX[1:], left), (2, MAX[1:], (at, "")), (0, MAX[1:], (at, "")),
+                             (0, MAX[:1], left), (1, MAX[:1], full), (2, MAX[:1], full)):
+        if filled(t, a) != "V":
+            t.key("Super_L", "Left")
+        eq((t.frame(a), filled(t, a)), left)
+        change_state(t, a, how, *names)
+        eq((how, names, (t.frame(a), filled(t, a))), (how, names, want))
+        if want[1] == "VH":
+            change_state(t, a, 0, *MAX)
+            eq((t.frame(a), filled(t, a)), (at, ""))
+
+@test()
+def tile(t):
+    """「並べて表示」は、サイズを変えられるウィンドウを、手前のものから敷き詰める"""
+    def go():
+        t.key("Alt_L", "F3")                            # 背景のメニュー
+        t.key("Down")
+        t.key("Return")
+    a = t.window(200, 100, "a", pos=(300, 200))
+    t.key("Super_L", "Left")                            # 広げていたものも、一緒に並べる
+    go()
+    eq((t.frame(a), filled(t, a)), ((0, 0, 768, 512), ""))
+    b = t.window(200, 100, "b", pos=(100, 200))
+    fixed = t.window(100, 60, "fixed", fixed=True, pos=(500, 300))
+    fat = t.frame(fixed)
+    child = t.window(80, 40, "child", dialog=b, pos=(10, 100))
+    go()
+    eq([t.frame(b), t.frame(a), t.frame(fixed)], [(0, 0, 384, 512), (384, 0, 384, 512), fat])
+    x, y, w, h = t.frame(child)
+    eq((x, y), ((384 - w) // 2, (512 - h) // 2))        # 子は、親の中央に移る
+    t.drag(x + 40, y + 10, x + 90, y + 60)
+    assert t.frame(child)[:2] != (x, y)
+    go()
+    eq(t.frame(child)[:2], (x, y))                      # 親が動かなくても、子は中央に戻る
+    t.click(x + 40, y + 10)
+    t.drag(x + 40, y + 10, x + 90, y + 60)
+    t.key("Alt_L", "F11")
+    eq(t.frame(child), (0, 0, 768, 512))
+    go()                                                # 全画面表示の子も、やめると中央にある
+    t.key("Alt_L", "F11")
+    eq(t.frame(child), (x, y, w, h))
+    child.destroy()
+    fixed.destroy()
+    t.settle()
+    c = t.window(200, 100, "c", pos=(100, 200))
+    go()
+    eq(t.frame(c), (0, 0, 384, 512))
+    eq({t.frame(a), t.frame(b)}, {(384, 0, 384, 256), (384, 256, 384, 256)})
+    for i in range(2):
+        t.window(200, 100, f"n{i}", pos=(100, 200))
+    go()
+    eq(t.frame(c), (256, 256, 256, 256))                # 5 枚なら 3 列。手前から 3 枚目
 
 
 @test(1, 2)

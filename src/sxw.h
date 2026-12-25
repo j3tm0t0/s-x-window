@@ -29,6 +29,9 @@ typedef enum {
 typedef struct { int l, r, t, b; } Extents;
 typedef struct { int x, y, w, h; } Rect;
 
+/* 広げ方。番号は、画面を登録するファイルにも書く */
+typedef enum { FILL_NONE, FILL_ALL, FILL_LEFT, FILL_RIGHT } Fill;  /* 広げていない、画面全体、左半分、右半分 */
+
 typedef struct Client Client;
 struct Client {
     Window win, frame;
@@ -39,7 +42,8 @@ struct Client {
     FrameType type;
     int x, y, w, h;        /* 枠の左上の位置と、クライアントの大きさ (画素) */
     Rect saved;            /* 最大化する前の x, y, w, h */
-    bool maximized, fullscreen;
+    Fill maximized;
+    bool fullscreen;
     Rect normal;           /* 全画面表示にする前の x, y, w, h */
     bool fixed;            /* サイズを変えられない */
     bool shown_active;     /* _NET_WM_STATE_FOCUSED を付けてある */
@@ -158,7 +162,10 @@ void ewmh_message(const XClientMessageEvent *e);
 long *get_prop(Window w, Atom prop, Atom type, unsigned long *n);
 void client_rank_all(void);
 void client_guess_extents(Window w);
-void client_set_maximized(Client *c, bool on);
+void client_set_maximized(Client *c, Fill how);
+void client_fill(Client *c, Fill how, const Rect *home);  /* 動かしてあれば、広げ直す。home が NULL なら、いまのモニターに広げる */
+Rect client_fill_rect(Client *c, Fill how, Rect home);
+Rect client_saved_place(const Client *c);  /* 登録する位置と、中身の大きさ */
 void client_set_fullscreen(Client *c, bool on);
 void client_set_modal(Client *c, bool on);
 void client_screen_changed(void);         /* モニターやパネルが変わったとき、置き直す */
@@ -190,11 +197,12 @@ void client_raise_last(void);             /* 一番後ろのウィンドウを�
 void client_lower_first(void);            /* 最前面のウィンドウを、親子をまとめて一番後ろに下げる */
 void client_close_all(void);
 void client_arrange(void);                /* 重なりをずらして並べ直す */
+void client_tile(void);                   /* 重ならないように敷き詰める */
 
 /* menu.c */
 long long now_ms(void);
 typedef enum {
-    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_END, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE,
+    ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_END, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE, ACT_TILE,
     ACT_MAXIMIZE, ACT_CLOSE, ACT_WINDOW,
 } Action;
 typedef struct { char *label; Action act; char *cmd; Window win; } MenuItem;
@@ -239,6 +247,7 @@ typedef struct {
     int scale;             /* 0 なら画面に合わせる */
     bool announce;         /* 倍率をアプリに知らせる */
     bool beside;           /* 最大化するとき、左端のアイコンを避ける */
+    bool snap;             /* 画面の端までドラッグしたとき、広げる */
     Menu apps, desktop, startup;
 } Config;
 extern Config conf;
@@ -304,7 +313,7 @@ void session_exit(void);
 bool session_bundled(Window w);           /* 付属アプリのウィンドウか */
 int session_timeout(void);
 void session_tick(void);
-typedef struct { Rect r; bool maximized; } Place;
+typedef struct { Rect r; Fill maximized; } Place;
 bool session_claim(Window w, Place *p);  /* 開いたウィンドウの、登録してある位置 */
 
 /* app.c */
