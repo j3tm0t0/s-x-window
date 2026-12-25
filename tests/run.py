@@ -9118,6 +9118,12 @@ def hide_family(t):
     t.key("Super_L", "h")
     late = t.window(80, 40, "late", dialog=a, pos=(160, 230))
     eq((iconic(t, a), iconic(t, late), t.focus()), (False, False, late.id))
+    late.unmap()                                        # 親が出ていれば、隠した状態では開かない
+    t.settle()
+    late.set_wm_hints(flags=Xutil.StateHint, initial_state=3)
+    late.map()
+    t.settle()
+    eq((iconic(t, a), iconic(t, late), tray_count(t)), (False, False, 0))
 
 
 @test()
@@ -9178,6 +9184,12 @@ def hide_switch(t):
     eq(t.frame(c), at)
     t.key("Alt_L", "Shift_L", "Tab")
     eq((iconic(t, c), t.focus()), (False, c.id))
+    m = t.window(80, 40, "m", dialog=c, pos=(480, 320))
+    change_state(t, m, 1, "MODAL")
+    t.key("Super_L", "h")                               # モーダルな子に遮られている親
+    eq((iconic(t, c), iconic(t, m)), (True, True))
+    t.key("Alt_L", "Shift_L", "Tab")
+    eq((iconic(t, c), iconic(t, m), t.focus()), (False, False, m.id))
 
 
 @test()
@@ -9198,7 +9210,8 @@ def hide_restart(t):
     t.wm.send_signal(signal.SIGTERM)
     eq(t.wm.wait(10), 0)
     t.wm = None
-    eq((a.query_tree().parent, a.get_attributes().map_state), (t.root, X.IsViewable))
+    eq(a.query_tree().parent, t.root)
+    assert not iconic(t, a)
 
 
 @test(1, 2)

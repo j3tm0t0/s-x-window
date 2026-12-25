@@ -216,8 +216,7 @@ static void start_switch(const Bind *b)
             menu_add(&windows, c->title && *c->title ? c->title : "(名前なし)", ACT_WINDOW, NULL);
             if (windows.n == n) windows.item[n - 1].win = c->win;
         }
-    for (Client *c = NULL; (c = client_hidden_after(c ? c->hidden : 0));) {  /* 隠したものは、最後に並べる */
-        if (client_blocked(c)) continue;
+    for (Client *c = NULL; (c = client_hidden_after(c ? c->hidden : 0));) {  /* 隠したものは、最後に並べる。モーダルに遮られていても、選ぶと一緒に出る */
         char *label;
         if (asprintf(&label, "(隠) %s", c->title && *c->title ? c->title : "(名前なし)") < 0) return;
         n++;

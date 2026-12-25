@@ -1333,6 +1333,7 @@ static void manage(Window w, bool existing, const Place *back)
     read_strut(c);
     restore_state(c);
     if (back) client_set_maximized(c, back->maximized);  /* 最大化して開くアプリも、登録したときの状態にする */
+    if (!existing && parent_of(c) && !parent_of(c)->hidden) c->hidden = 0;  /* 出ている親と、別々には隠さない */
     ewmh_state(c);
     ewmh_actions(c);
     c->mapped = true;
@@ -1491,7 +1492,9 @@ void client_release_all(bool restarting)
             XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 19);
         }
         if (c->hidden && !restarting && !away) {  /* 次のウィンドウマネージャがなくても、見えるようにする */
+            c->hidden = 0;
             set_state(c, NormalState);
+            ewmh_state(c);
             XMapWindow(dpy, c->win);
         }
         if (away) forget_window(c);
