@@ -1810,12 +1810,11 @@ void client_tile(void)
             ewmh_state(c);
         }
         const Extents e = frame_extents(c);
-        const Rect old = {c->x, c->y, c->w, c->h};
         int w = r.w - e.l - e.r, h = r.h - e.t - e.b;
         fit_limits(c, &w, &h);
         client_place(c, r.x, r.y, w, h);
         client_keep_reachable(c);
-        if (c->x != old.x || c->y != old.y || c->w != old.w || c->h != old.h) move_family(c, 0, 0, true);
+        move_family(c, 0, 0, true);
     }
     free(list);
 }
@@ -1917,6 +1916,8 @@ void client_property(Client *c, Atom a)
         }
         if (c->maximized && c->fixed) {
             client_set_maximized(c, FILL_NONE);
+        } else if (changed && c->maximized && c->filled && !c->fullscreen) {
+            fill_screen(c, own_monitor(c));
         } else if (changed && c->maximized && !c->fullscreen) {  /* 枠の幅が変わっても、広げてある範囲は変えない */
             Extents e = frame_extents(c);
             int w = old.l + c->w + old.r - e.l - e.r, h = old.t + c->h + old.b - e.t - e.b;

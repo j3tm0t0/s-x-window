@@ -9104,6 +9104,11 @@ def snap_limits(t):
     t.key("Super_L", "Right")
     x, y, w, h = t.frame(b)
     eq((x + w, y, w), (768, 0, 252))
+    m = t.d.intern_atom("_MOTIF_WM_HINTS")
+    b.change_property(m, m, 32, [2, 0, 0, 0, 0])        # 枠がなくなっても、右端にそろえる
+    t.settle()
+    x, y, w, h = t.frame(b)
+    eq((x + w, y, w), (768, 0, 250))
 
 
 @test(1, 2)
@@ -9270,6 +9275,10 @@ def tile(t):
     eq([t.frame(b), t.frame(a), t.frame(fixed)], [(0, 0, 384, 512), (384, 0, 384, 512), fat])
     x, y, w, h = t.frame(child)
     eq((x, y), ((384 - w) // 2, (512 - h) // 2))        # 子は、親の中央に移る
+    t.drag(x + 40, y + 10, x + 90, y + 60)
+    assert t.frame(child)[:2] != (x, y)
+    go()
+    eq(t.frame(child)[:2], (x, y))                      # 親が動かなくても、子は中央に戻る
     child.destroy()
     fixed.destroy()
     t.settle()
