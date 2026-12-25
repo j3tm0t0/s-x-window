@@ -855,16 +855,35 @@ static void show_linked(const Client *c)
     if (!any) return;
     mark_linked(c);
     for (Client *k = clients; k; k = k->next) {
-        if (!k->mark || !k->hidden) continue;
-        k->hidden = 0;
+        k->mark = k->mark && k->hidden;
+        if (k->mark) k->hidden = 0;
+    }
+    desktop_tray();  /* 自分のアイコンは避けない */
+    for (Client *k = clients; k; k = k->next) {
+        if (!k->mark) continue;
+        /* 隠している間に、左端のアイコンが増えた */
+        if (!app_places(k) && !k->maximized && !k->fullscreen) client_keep_reachable(k);
         trap_errors();
         XMapWindow(dpy, k->win);
         set_state(k, NormalState);
         ewmh_state(k);
         XMapWindow(dpy, k->frame);
         untrap_errors();
-        client_keep_reachable(k);  /* 隠している間に、左端のアイコンが増えた */
     }
+}
+
+/* c の種類や、ほかのウィンドウとの関係が変わった。一緒に隠すもののうち一部だけが隠れているか、隠せない種類に
+   なったのに隠れているなら、すべて出す */
+static void show_split(const Client *c)
+{
+    bool shown = false, hidden = false;
+    mark_linked(c);
+    for (const Client *k = clients; k; k = k->next) {
+        if (!k->mark) continue;
+        if (k->hidden) hidden = true;
+        if (k->unmanaged_type ? k->hidden : !k->hidden) shown = true;
+    }
+    if (shown && hidden) show_linked(c);
 }
 
 /* a をアクティブにする。a を遮るモーダルなウィンドウがあれば、代わりにそれを前に出してアクティブにする。
@@ -1738,6 +1757,7 @@ void client_set_modal(Client *c, bool on)
     if (!on && blocks_active(c)) hushed = false;
     c->modal = on;
     circles_stale = true;
+    show_split(c);
     ewmh_state(c);
     if (active) {
         reactivate(false);
@@ -2044,6 +2064,7 @@ void client_property(Client *c, Atom a)
         Window group = c->group;
         if (a == WM_PROTOCOLS) read_protocols(c);
         else read_wm_hints(c);
+        if (group != c->group) show_split(c);
         if (active && (input != c->input_hint || take != c->take_focus || group != c->group)) {
             /* 受け取り方が変わったら、フォーカスを移し直す */
             reactivate((c == active || c == focused) && (input != c->input_hint || take != c->take_focus));
@@ -2106,6 +2127,7 @@ void client_property(Client *c, Atom a)
         }
         if (a == XA_WM_TRANSIENT_FOR || a == _NET_WM_WINDOW_TYPE) {
             order_families();
+            show_split(c);
             if (active && !active->unmanaged_type) reactivate(false);
             else activate_or_modal(front_usable(), false, false);
         }

@@ -9173,6 +9173,43 @@ def hide_late_windows(t):
 
 
 @test()
+def hide_changed(t):
+    """隠している間に種類や親が変わっても、出せなくならない"""
+    kind = t.d.intern_atom("_NET_WM_WINDOW_TYPE")
+    a = t.window(200, 100, "a", pos=(100, 200))
+    b = t.window(200, 100, "b", pos=(400, 200))
+    t.key("Super_L", "h")
+    b.change_property(kind, Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_WINDOW_TYPE_SPLASH")])
+    t.settle()
+    eq((iconic(t, b), tray_count(t)), (False, 0))
+    b.change_property(kind, Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_WINDOW_TYPE_NORMAL")])
+    t.settle()
+    t.click(500, 210)
+    t.key("Super_L", "h")
+    assert iconic(t, b)
+    b.set_wm_transient_for(a)
+    t.settle()
+    eq((iconic(t, a), iconic(t, b), tray_count(t)), (False, False, 0))
+
+
+@test()
+def hide_near_icons(t):
+    """左端のアイコンのすぐ下にあったウィンドウも、同じ位置に戻る。遮られている親は、メニューから閉じられない"""
+    a = t.window(100, 60, "a", pos=(-60, 95), delete=True)
+    at = t.frame(a)
+    t.key("Super_L", "h")
+    t.click(*tray_at(0))
+    eq(t.frame(a), at)
+    m = t.window(80, 40, "m", dialog=a, pos=(300, 300))
+    change_state(t, m, 1, "MODAL")
+    t.key("Super_L", "h")
+    t.click(*tray_at(0), 3)
+    mx, my, _, _ = menu_rect(t)
+    t.click(mx + 20, my + 16 + 10)
+    eq((iconic(t, a), iconic(t, m)), (True, True))
+
+
+@test()
 def hide_requests(t):
     """アプリからの要求: 最小化、隠した状態で開く、開き直す、前に出す、閉じる"""
     b = t.window(100, 60, "b", pos=(500, 300))

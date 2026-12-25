@@ -447,7 +447,7 @@ void desktop_window_menu(Client *c, int rx, int ry, bool keys)
     if (c->hidden) {
         menu_add(&menu_window, "ウィンドウを出す", ACT_WINDOW, NULL);
         if (menu_window.n) menu_window.item[0].win = c->win;
-        menu_add(&menu_window, "閉じる", ACT_CLOSE, NULL);
+        menu_add(&menu_window, "閉じる", client_blocked(c) ? ACT_DISABLED : ACT_CLOSE, NULL);
         menu_open(&menu_window, rx, ry);
         return;
     }
