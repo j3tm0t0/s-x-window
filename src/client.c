@@ -1026,8 +1026,7 @@ void client_hide(Client *c)
 void client_show_last(void)
 {
     Client *last = NULL;
-    for (Client *c = clients; c; c = c->next)
-        if (c->hidden && (!last || c->hidden > last->hidden)) last = c;
+    for (Client *c = NULL; (c = client_hidden_after(c ? c->hidden : 0));) last = c;
     if (last) client_raise(last);
 }
 
@@ -1239,6 +1238,22 @@ static bool claim(Window w, Place *p)
 }
 
 /* サーバーをグラブして呼ぶ。back があれば、その位置に置く */
+/* 新しく開く c を、親子とモーダルの関係にあるウィンドウにそろえる。1 つでも出ていれば c も出す。すべて隠れていて、
+   c がアクティブになろうとしないなら、c も隠す (なろうとするときは、アクティブにするときに全部を出す) */
+static void join_linked(Client *c)
+{
+    bool shown = false, hidden = false;
+    if (c->unmanaged_type) return;
+    mark_linked(c);
+    for (const Client *k = clients; k; k = k->next) {
+        if (k == c || !k->mark || k->unmanaged_type) continue;
+        if (k->hidden) hidden = true;
+        else shown = true;
+    }
+    if (shown) c->hidden = 0;
+    else if (hidden && !c->hidden && declines_focus(c)) c->hidden = ++last_hidden;
+}
+
 static void manage(Window w, bool existing, const Place *back)
 {
     XWindowAttributes a;
@@ -1333,7 +1348,7 @@ static void manage(Window w, bool existing, const Place *back)
     read_strut(c);
     restore_state(c);
     if (back) client_set_maximized(c, back->maximized);  /* 最大化して開くアプリも、登録したときの状態にする */
-    if (!existing && parent_of(c) && !parent_of(c)->hidden) c->hidden = 0;  /* 出ている親と、別々には隠さない */
+    if (!existing) join_linked(c);
     ewmh_state(c);
     ewmh_actions(c);
     c->mapped = true;

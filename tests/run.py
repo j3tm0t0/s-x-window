@@ -9127,6 +9127,50 @@ def hide_family(t):
 
 
 @test()
+def hide_family_front(t):
+    """最後に隠したものを出すとき、親も一緒に前に出る"""
+    other = t.window(100, 60, "other", pos=(500, 300))
+    a = t.window(200, 100, "a", pos=(100, 200))
+    child = t.window(80, 40, "child", dialog=a, pos=(150, 220))
+    t.key("Super_L", "h")
+    late = t.window(100, 60, "late", pos=(400, 100))
+    t.key("Super_L", "Shift_L", "h")
+    eq(t.stack(other, late, a, child), [other, late, a, child])
+
+
+@test()
+def hide_late_windows(t):
+    """隠したウィンドウに関係するものが後から開いても、片方だけが画面に出ることはない"""
+    leader = t.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+    def make(title, **kw):
+        w = t.root.create_window(200, 200, 100, 60, 0, X.CopyFromParent)
+        w.set_wm_name(title)
+        w.set_wm_hints(flags=Xutil.WindowGroupHint | Xutil.StateHint, window_group=leader, initial_state=kw.get("state", 1))
+        if "parent" in kw:
+            w.set_wm_transient_for(kw["parent"])
+        if kw.get("quiet"):
+            w.change_property(t.d.intern_atom("_NET_WM_USER_TIME"), Xatom.CARDINAL, 32, [0])
+        if kw.get("modal"):
+            w.change_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [t.d.intern_atom("_NET_WM_STATE_MODAL")])
+        w.map()
+        t.settle()
+        return w
+    a = make("a")
+    other = t.window(100, 60, "other", pos=(500, 300))
+    x, y, _, _ = t.frame(a)
+    t.click(x + 30, y + 10)
+    eq(t.focus(), a.id)
+    t.key("Super_L", "h")
+    q = make("quiet", parent=a, quiet=True)             # アクティブにならない子は、親と一緒に隠れる
+    eq((iconic(t, a), iconic(t, q), tray_count(t), t.focus()), (True, True, 1, other.id))
+    t.click(*tray_at(0))
+    eq((iconic(t, a), iconic(t, q)), (False, False))
+    q.destroy()
+    m = make("modal", modal=True, state=3)              # 遮られるウィンドウが出ていれば、モーダルも出る
+    eq((iconic(t, a), iconic(t, m), t.focus()), (False, False, m.id))
+
+
+@test()
 def hide_requests(t):
     """アプリからの要求: 最小化、隠した状態で開く、開き直す、前に出す、閉じる"""
     b = t.window(100, 60, "b", pos=(500, 300))
