@@ -2820,10 +2820,10 @@ def menu_click_stays(t):
     xtest.fake_input(t.d, X.ButtonRelease, 3)
     t.settle()
     mx, my, mw, mh = menu_rect(t)
-    eq((mx, mw, mh), (x + 96, 154, 68))
+    eq((mx, mw, mh), (x + 96, 154, 84))
     t.click(mx + 20, my + 10)                           # 画面全体に広げる
     eq(t.frame(win), (0, 0, 768, 512))
-    t.press_menu(100, 10, 16 * 3 + 10)
+    t.press_menu(100, 10, 16 * 4 + 10)
     msgs = [e for e in (t.d.next_event() for _ in range(t.d.pending_events())) if e.type == X.ClientMessage]
     eq(len(msgs), 1)                                    # 閉じる
 
@@ -3016,7 +3016,7 @@ def long_press(t):
     s = t.s
     win = t.window(200 * s, 100 * s, "w", pos=(200 * s, 100 * s), delete=True)
     n = len(t.root.query_tree().children)
-    for x, y, rows in ((300, 110, 4), (700, 400, 3), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
+    for x, y, rows in ((300, 110, 5), (700, 400, 3), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
         t.move(x * s, y * s)
         t.press()
         t.move((x + 1) * s, y * s)                      # 指は少し揺れる
@@ -3812,7 +3812,7 @@ def menu_from_border(t):
     t.move(x, y + 60)
     t.press(3)
     t.settle()
-    eq(menu_rect(t)[2:], (154, 68))
+    eq(menu_rect(t)[2:], (154, 84))
     t.move(5, 400)
     t.release(3)
 
