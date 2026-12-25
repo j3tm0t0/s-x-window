@@ -9034,7 +9034,7 @@ def resolution_change(t):
     eq(root_prop(t, "_NET_DESKTOP_GEOMETRY"), [640, 400])
 
 
-def state(t, w):
+def filled(t, w):
     """_NET_WM_STATE のうち、広げ方を表すもの"""
     p = w.get_full_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM)
     names = {t.d.get_atom_name(a) for a in (p.value if p else [])}
@@ -9051,7 +9051,7 @@ def snap_keys(t):
     for key, want, st in (("Left", left, "V"), ("Left", left, "V"), ("Right", right, "V"), ("Up", full, "VH"), ("Up", full, "VH"),
                           ("Left", left, "V"), ("Down", at, ""), ("Down", at, ""), ("Right", right, "V")):
         t.key("Super_L", key)
-        eq((key, t.frame(a), state(t, a)), (key, want, st))
+        eq((key, t.frame(a), filled(t, a)), (key, want, st))
     t.key("Alt_L", "F10")                               # 半分からは全体に広げ、もう一度で元に戻す
     eq(t.frame(a), full)
     t.key("Alt_L", "F10")
@@ -9129,7 +9129,7 @@ def snap_drag(t):
     t.move(0, 300 * s)
     t.move(x + 70 * s, y + 30 * s)
     t.release()
-    eq((t.frame(a), state(t, a)), ((x + 10 * s, y + 20 * s, w, h), ""))
+    eq((t.frame(a), filled(t, a)), ((x + 10 * s, y + 20 * s, w, h), ""))
     t.move(x + 70 * s, y + 30 * s)                      # 取り消せば、動かさない
     t.press()
     t.move(0, 300 * s)
@@ -9169,11 +9169,11 @@ def snap_restart(t):
     t.key("Alt_L", "F11")
     eq(t.frame(a), (0, 0, 768, 512))
     t.key("Alt_L", "F11")
-    eq((t.frame(a), state(t, a)), (half, "V"))
+    eq((t.frame(a), filled(t, a)), (half, "V"))
     t.press_menu(22, 15, LOGO["再起動"])
     wait(lambda: t.frame_window(a).id != a.id and t.frame(a) == half, "再起動の後、半分に戻らない")
     t.settle(0.3)
-    eq(state(t, a), "V")
+    eq(filled(t, a), "V")
     t.key("Super_L", "Down")
     eq(t.frame(a), at)
 
@@ -9238,16 +9238,18 @@ def snap_app_maximizes(t):
     a = t.window(200, 100, "a", pos=(300, 200))
     at = t.frame(a)
     t.key("Super_L", "Left")
-    def ask(how):
-        ev = event.ClientMessage(window=a, client_type=t.d.intern_atom("_NET_WM_STATE"), data=(32, [
-            how, t.d.intern_atom("_NET_WM_STATE_MAXIMIZED_VERT"), t.d.intern_atom("_NET_WM_STATE_MAXIMIZED_HORZ"), 1, 0]))
-        t.root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-        t.settle()
-    ask(2)
-    eq((t.frame(a), state(t, a)), ((0, 0, 768, 512), "VH"))
-    ask(0)
-    eq((t.frame(a), state(t, a)), (at, ""))
-
+    left, full = ((0, 0, 384, 512), "V"), ((0, 0, 768, 512), "VH")
+    for how, names, want in ((2, MAX, full), (0, MAX, (at, "")), (1, MAX, full), (0, MAX, (at, "")),
+                             (1, MAX[1:], left), (2, MAX[1:], (at, "")), (0, MAX[1:], (at, "")),
+                             (0, MAX[:1], left), (1, MAX[:1], full), (2, MAX[:1], full)):
+        if filled(t, a) != "V":
+            t.key("Super_L", "Left")
+        eq((t.frame(a), filled(t, a)), left)
+        change_state(t, a, how, *names)
+        eq((how, names, (t.frame(a), filled(t, a))), (how, names, want))
+        if want[1] == "VH":
+            change_state(t, a, 0, *MAX)
+            eq((t.frame(a), filled(t, a)), (at, ""))
 
 @test()
 def tile(t):
@@ -9259,7 +9261,7 @@ def tile(t):
     a = t.window(200, 100, "a", pos=(300, 200))
     t.key("Super_L", "Left")                            # 広げていたものも、一緒に並べる
     go()
-    eq((t.frame(a), state(t, a)), ((0, 0, 768, 512), ""))
+    eq((t.frame(a), filled(t, a)), ((0, 0, 768, 512), ""))
     b = t.window(200, 100, "b", pos=(100, 200))
     fixed = t.window(100, 60, "fixed", fixed=True, pos=(500, 300))
     fat = t.frame(fixed)
