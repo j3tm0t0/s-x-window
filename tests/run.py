@@ -9334,6 +9334,16 @@ def desks(t):
     eq(t.focus(), b.id)
     go_desk(t, "Right", "Shift_L")                      # b と一緒に移る
     eq((desk_of(t, b), root_prop(t, "_NET_CURRENT_DESKTOP"), t.focus()), (2, [2], b.id))
+    c = t.window(200, 100, "c", pos=(320 * s, 220 * s))
+    go_desk(t, "Right")
+    d = t.window(200, 100, "d", pos=(300 * s, 200 * s))
+    go_desk(t, "Left")
+    t.click(310 * s, 210 * s)
+    eq(t.focus(), b.id)
+    d.configure(stack_mode=X.Above)                     # 別の画面のものが、重なり順では前にある
+    t.settle()
+    go_desk(t, "Right", "Shift_L")                      # 移した先でも前に出る
+    eq((t.focus(), t.stack(b, c, d)[-1]), (b.id, b))
 
 
 @test()
@@ -9350,6 +9360,16 @@ def desks_family(t):
     b.set_wm_transient_for(a)                           # 関係ができたら、出ているほうにそろえる
     t.settle()
     eq([desk_of(t, w) for w in (a, child, late, b)], [0] * 4)
+    x = t.window(100, 60, "x", pos=(500, 100))
+    t.key("Super_L", "h")
+    go_desk(t, "Right")
+    y = t.window(100, 60, "y", pos=(500, 100))
+    go_desk(t, "Right")
+    x.set_wm_transient_for(y)                           # 隠したものが、別の画面のものの子になった
+    t.settle()
+    state = t.d.intern_atom("_NET_WM_STATE")
+    eq((desk_of(t, x), tray_count(t)), (1, 0))
+    assert t.d.intern_atom("_NET_WM_STATE_HIDDEN") not in x.get_full_property(state, Xatom.ATOM).value
 
 
 @test()
@@ -9383,6 +9403,18 @@ def desks_requests(t):
 
 
 @test()
+def desks_monitor(t):
+    """新しいウィンドウは、別の画面にあるもののモニターには合わせない"""
+    for name, x, out in (("L", 0, "screen"), ("R", 384, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"384/100x512/130+{x}+0", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    t.settle()
+    t.window(100, 60, "right", pos=(500, 200))
+    go_desk(t, "Right")
+    assert t.frame(t.window(100, 60, "new"))[0] < 384
+
+
+@test()
 def desks_saved(t):
     """登録した画面を開き直すと、元の画面に、広げ方も同じで開く"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -9394,6 +9426,8 @@ def desks_saved(t):
         open_app(t, "clipboard")
         t.key("Super_L", "Right")
         eq(desk_of(t, app_window(t, "clipboard")), 3)
+        open_app(t, "clock")
+        message(t, app_window(t, "clock"), "_NET_WM_DESKTOP", 0xFFFFFFFF)
         go_desk(t, "Right")
         stop_wm(t)
         for p in t.procs:
@@ -9405,6 +9439,9 @@ def desks_saved(t):
         t.settle(0.8)
         clip = app_window(t, "clipboard")
         eq((desk_of(t, clip), root_prop(t, "_NET_CURRENT_DESKTOP"), t.frame(clip)), (3, [0], (384, 0, 384, 512)))
+        wait(lambda: app_window(t, "clock"), "開き直さない")
+        t.settle(0.5)
+        eq(desk_of(t, app_window(t, "clock")), 0xFFFFFFFF)
 
 
 @test()

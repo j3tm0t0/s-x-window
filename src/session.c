@@ -1006,6 +1006,12 @@ static bool came_from(long pid, pid_t from)
 }
 
 /* 1 つのウィンドウを 1 行で書く。x y 幅 高さ 最大化 プロセスの番号、名前、クラス、コマンド */
+/* 登録ファイルに書く、広げ方と、4 倍した画面の番号の和。どの画面にも出すものは、番号を DESKS とする */
+static int screen_code(Fill how, int desk)
+{
+    return how + 4 * (desk < 0 ? DESKS : desk);
+}
+
 static void write_client(FILE *out, const Client *c, long *pids, int *npids)
 {
     if (c->unmanaged_type || c->dialog || c->transient_for) return;
@@ -1027,7 +1033,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     if (!ok) *npids = before;  /* 同じプロセスのほかのウィンドウに、コマンドを書けるように */
     const Rect r = client_saved_place(c);
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h,
-                    c->maximized + 4 * (c->desk > 0 ? c->desk : 0), group, ch.res_name,
+                    screen_code(c->maximized, c->desk), group, ch.res_name,
                     ch.res_class, cmd);
     if (ch.res_name) XFree(ch.res_name);
     if (ch.res_class) XFree(ch.res_class);
@@ -1126,7 +1132,7 @@ bool session_save(void)
             if (own && *cmd && !still_safe(own)) continue;
             if (own && *cmd) pids[npids++] = own;
             fprintf(f, "%d %d %d %d %d %d\t%s\t%s\t%s\n", s->place.r.x, s->place.r.y, s->place.r.w, s->place.r.h,
-                    s->place.maximized + 4 * s->place.desk, own ? (int)own : s->group, s->name, s->class, cmd);
+                    screen_code(s->place.maximized, s->place.desk), own ? (int)own : s->group, s->name, s->class, cmd);
         }
         free(used);
     }
@@ -1451,9 +1457,9 @@ void session_restore(void)
                    &s.group, &at) != 6 ||
             line[at] != '\t')
             continue;
-        const bool known = max >= 0 && max < 4 * DESKS;  /* 広げ方と、4 倍した画面の番号の和 */
+        const bool known = max >= 0 && max < 4 * (DESKS + 1);  /* screen_code */
         s.place.maximized = known ? (Fill)(max % 4) : FILL_ALL;
-        s.place.desk = known ? max / 4 : 0;
+        s.place.desk = !known ? 0 : max / 4 == DESKS ? -1 : max / 4;
         char *rest = line + at + 1, *name = strsep(&rest, "\t"), *class = strsep(&rest, "\t");
         if (!name || !class || !rest) continue;
         if (s.place.r.x < -32767 || s.place.r.x > 32767 || s.place.r.y < -32767 || s.place.r.y > 32767 ||

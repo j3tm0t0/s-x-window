@@ -957,8 +957,13 @@ static void unite(const Client *c)
     if (!to) return;
     for (Client *k = clients; k; k = k->next) {
         if (!k->mark || k->unmanaged_type) continue;
+        const bool was = k->hidden;
         k->hidden = 0;
         put_desk(k, to->desk);
+        if (!was || client_shown(k)) continue;  /* 出すものは、map_shown で書く */
+        trap_errors();
+        ewmh_state(k);
+        untrap_errors();
     }
     map_shown();
 }
@@ -1124,7 +1129,7 @@ void client_go_desk(int desk, bool bring)
     }
     set_desk_now(desk);
     map_shown();
-    activate_or_modal(bring ? active : front_usable(), false, true);
+    activate_or_modal(bring ? active : front_usable(), bring, true);  /* 移した先のウィンドウの後ろに残さない */
     session_changed();
 }
 
@@ -1193,7 +1198,9 @@ static void initial_place(const Client *c, bool cascade, int *x, int *y)
     Extents e = frame_extents(c);
     int fw = e.l + c->w + e.r, fh = e.t + c->h + e.b;
     Client *parent = parent_of(c);
-    Rect m = clients ? monitor_at(clients->x + clients->w / 2, clients->y + clients->h / 2) : monitor_at(0, 0);
+    const Client *front = clients;
+    while (front && !client_shown(front)) front = front->next;
+    Rect m = front ? monitor_at(front->x + front->w / 2, front->y + front->h / 2) : monitor_at(0, 0);
     if (parent) {
         Extents pe = frame_extents(parent);
         *x = parent->x + (pe.l + parent->w + pe.r - fw) / 2;
@@ -1496,7 +1503,9 @@ static void manage(Window w, bool existing, const Place *back)
     read_strut(c);
     restore_state(c);
     if (back) client_set_maximized(c, back->maximized);  /* 最大化して開くアプリも、登録したときの状態にする */
+    const bool gone = untrap_errors();  /* 次の行は、ほかのウィンドウも変える。それが消えていても、c が消えたことにはしない */
     if (!existing) join_linked(c);
+    trap_errors();
     ewmh_client_desk(c);
     ewmh_state(c);
     ewmh_actions(c);
@@ -1508,7 +1517,7 @@ static void manage(Window w, bool existing, const Place *back)
         set_state(c, NormalState);
         XMapWindow(dpy, c->frame);
     }
-    if (untrap_errors()) {  /* 途中で消えた */
+    if (untrap_errors() || gone) {  /* 途中で消えた */
         unlink_client(c);
         trap_errors();
         let_go(c, c->x + e.l - c->old_border, c->y + e.t - c->old_border);  /* 残っていれば、元に戻す */
