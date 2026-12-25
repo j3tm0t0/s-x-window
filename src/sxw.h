@@ -165,6 +165,7 @@ void client_guess_extents(Window w);
 void client_set_maximized(Client *c, Fill how);
 void client_fill(Client *c, Fill how, const Rect *home);  /* 動かしてあれば、広げ直す。home が NULL なら、いまのモニターに広げる */
 Rect client_fill_rect(Client *c, Fill how, Rect home);
+Rect client_saved_place(const Client *c);  /* 登録する位置と、中身の大きさ */
 void client_set_fullscreen(Client *c, bool on);
 void client_set_modal(Client *c, bool on);
 void client_screen_changed(void);         /* モニターやパネルが変わったとき、置き直す */

@@ -165,6 +165,7 @@ static Fill at_edge(const Client *c, int rx, int ry, Rect *home)
     if (!conf.snap || d.keys || c->fixed || c->unmanaged_type) return FILL_NONE;
     const int near = 2 * scale;
     const Rect m = *home = monitor_at(rx, ry);
+    if (!on_monitor(rx, ry)) return FILL_NONE;  /* モニターの間が空いている */
     if (rx < m.x + near && !on_monitor(m.x - 1, ry)) return FILL_LEFT;
     if (rx >= m.x + m.w - near && !on_monitor(m.x + m.w, ry)) return FILL_RIGHT;
     if (ry < m.y + near && !on_monitor(rx, m.y - 1)) return FILL_ALL;

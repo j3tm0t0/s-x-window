@@ -1025,21 +1025,7 @@ static void write_client(FILE *out, const Client *c, long *pids, int *npids)
     if (n >= 127 * 1024) ok = false;  /* 1 つの引数に入る長さの上限を超えると、sh -c で実行できない */
     if (ok && !group && *cmd && named_in_startup()) ok = false;
     if (!ok) *npids = before;  /* 同じプロセスのほかのウィンドウに、コマンドを書けるように */
-    Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
-    if (c->maximized && (c->fullscreen ? c->normal_filled : c->filled)) {
-        /* 広げる前と違うモニターに広げてあれば、そちらの同じところに移して書く。開き直すとき、位置から広げる先を決める */
-        const Rect from = monitor_at(r.x + r.w / 2, r.y + r.h / 2), to = c->home;
-        if (memcmp(&from, &to, sizeof to)) {
-            if (r.w > to.w) r.w = to.w;  /* 大きすぎると、中央がほかのモニターに入る */
-            if (r.h > to.h) r.h = to.h;
-            r.x += to.x - from.x;
-            r.y += to.y - from.y;
-            if (r.x > to.x + to.w - r.w) r.x = to.x + to.w - r.w;
-            if (r.y > to.y + to.h - r.h) r.y = to.y + to.h - r.h;
-            if (r.x < to.x) r.x = to.x;
-            if (r.y < to.y) r.y = to.y;
-        }
-    }
+    const Rect r = client_saved_place(c);
     if (ok) fprintf(out, "%d %d %d %d %d %d\t%s\t%s\t%s\n", r.x, r.y, r.w, r.h, c->maximized, group, ch.res_name,
                     ch.res_class, cmd);
     if (ch.res_name) XFree(ch.res_name);

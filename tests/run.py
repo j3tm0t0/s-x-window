@@ -9304,6 +9304,56 @@ def snap_saved_smaller(t):
 
 
 @test()
+def snap_saved_stacked(t):
+    """上下のモニターの境目をまたぐウィンドウを、上のモニターに寄せて登録すると、上に開き直す"""
+    for name, y, out in (("T", 0, "screen"), ("B", 256, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"768/200x256/65+0+{y}", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        open_app(t, "clipboard")
+        clip = app_window(t, "clipboard")
+        _, _, _, h = t.frame(clip)
+        inner = clip.get_geometry().height
+        y = 256 - inner // 2 - (h - inner) // 4         # 中身の中央は上、枠の中央は下のモニターにある
+        clip.configure(x=300, y=y)
+        t.settle()
+        eq(t.frame(clip)[1], y)
+        assert y + inner // 2 < 256 <= y + h // 2, (y, inner, h)
+        t.drag(400, y + 10, 0, 100)
+        eq(t.frame(clip), (0, 0, 384, 256))
+        stop_wm(t)
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "clipboard"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: app_window(t, "clipboard"), "開き直さない")
+        t.settle(0.8)
+        eq(t.frame(app_window(t, "clipboard")), (0, 0, 384, 256))
+
+
+@test()
+def snap_gap(t):
+    """モニターの間が空いているところでは、寄せない"""
+    for name, x, out in (("L", 0, "screen"), ("R", 468, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"300/100x512/130+{x}+0", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    t.settle()
+    a = t.window(150, 100, "a", pos=(100, 200))
+    x, y, w, h = t.frame(a)
+    t.drag(x + 60, y + 10, 340, 300)
+    eq(t.frame(a)[2:], (w, h))
+    a.configure(x=100, y=200)
+    t.settle()
+    t.drag(x + 60, y + 10, 299, 300)                    # 空いている側の端でも、モニターの中なら寄せる
+    eq(t.frame(a), (150, 0, 150, 512))
+
+
+@test()
 def snap_app_maximizes(t):
     """半分に寄せたものを、アプリが最大化すると全体に広がり、やめると元の大きさに戻る"""
     a = t.window(200, 100, "a", pos=(300, 200))
