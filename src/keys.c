@@ -11,12 +11,14 @@ typedef enum {
     KEY_NONE, KEY_NEXT, KEY_PREV, KEY_CLOSE, KEY_MAXIMIZE, KEY_FULLSCREEN, KEY_MOVE, KEY_RESIZE, KEY_WINDOW_MENU,
     KEY_SYSTEM_MENU, KEY_APPS_MENU, KEY_DESKTOP_MENU, KEY_RAISE_LAST, KEY_LOWER_FIRST, KEY_EXEC,
     KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_VOLUME_MUTE, KEY_SUSPEND,
+    KEY_FILL, KEY_LEFT_HALF, KEY_RIGHT_HALF, KEY_RESTORE, KEY_ARRANGE, KEY_TILE,
 } KeyAction;
 
 static const char *const names[] = {
     "none", "next", "prev", "close", "maximize", "fullscreen", "move", "resize", "window-menu",
     "system-menu", "apps-menu", "desktop-menu", "raise-last", "lower-first", "exec",
     "volume-up", "volume-down", "volume-mute", "suspend",
+    "fill", "left-half", "right-half", "restore", "arrange", "tile",
 };
 
 typedef struct {
@@ -81,6 +83,7 @@ void keys_defaults(void)
         {"Alt+F2", "system-menu"}, {"Alt+F3", "desktop-menu"},
         {"XF86AudioRaiseVolume", "volume-up"}, {"XF86AudioLowerVolume", "volume-down"}, {"XF86AudioMute", "volume-mute"},
         {"XF86PowerOff", "suspend"},
+        {"Super+Up", "fill"}, {"Super+Left", "left-half"}, {"Super+Right", "right-half"}, {"Super+Down", "restore"},
     };
     for (size_t i = 0; i < sizeof def / sizeof *def; i++) keys_bind(def[i][0], def[i][1], "");
 }
@@ -296,6 +299,8 @@ const MenuItem *keys_press(XKeyEvent *e)
     case KEY_DESKTOP_MENU: desktop_menu_keys(2); return NULL;
     case KEY_RAISE_LAST: client_raise_last(); return NULL;
     case KEY_LOWER_FIRST: client_lower_first(); return NULL;
+    case KEY_ARRANGE: client_arrange(); return NULL;
+    case KEY_TILE: client_tile(); return NULL;
     case KEY_EXEC:
         session_goes_on();
         spawn(b->cmd);
@@ -309,7 +314,11 @@ const MenuItem *keys_press(XKeyEvent *e)
     }
     switch (b->act) {
     case KEY_CLOSE: client_close(active, last_time); break;
-    case KEY_MAXIMIZE: client_set_maximized(active, !active->maximized); break;
+    case KEY_MAXIMIZE: client_set_maximized(active, active->maximized == FILL_ALL ? FILL_NONE : FILL_ALL); break;
+    case KEY_FILL: client_fill(active, FILL_ALL, NULL); break;
+    case KEY_LEFT_HALF: client_fill(active, FILL_LEFT, NULL); break;
+    case KEY_RIGHT_HALF: client_fill(active, FILL_RIGHT, NULL); break;
+    case KEY_RESTORE: client_fill(active, FILL_NONE, NULL); break;
     case KEY_FULLSCREEN: client_set_fullscreen(active, !active->fullscreen); break;
     case KEY_MOVE: drag_start_keys(active, false); break;
     case KEY_RESIZE: drag_start_keys(active, true); break;

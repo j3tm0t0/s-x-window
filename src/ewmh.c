@@ -175,7 +175,7 @@ void ewmh_state(Client *c)
     if (c->fullscreen) v[k++] = _NET_WM_STATE_FULLSCREEN;
     if (c->maximized) {
         v[k++] = _NET_WM_STATE_MAXIMIZED_VERT;
-        v[k++] = _NET_WM_STATE_MAXIMIZED_HORZ;
+        if (c->maximized == FILL_ALL) v[k++] = _NET_WM_STATE_MAXIMIZED_HORZ;  /* 半分に広げたときは、縦だけ */
     }
     c->shown_active = c == active;
     if (c->shown_active) v[k++] = _NET_WM_STATE_FOCUSED;
@@ -230,7 +230,7 @@ void ewmh_message(const XClientMessageEvent *e)
 #define HAS(s) (a == (s) || b == (s))
         /* 縦と横は別々には扱わない。両方が指定されていても、反転は 1 回だけ */
         if (HAS(_NET_WM_STATE_MAXIMIZED_VERT) || HAS(_NET_WM_STATE_MAXIMIZED_HORZ))
-            client_set_maximized(c, want(l[0], c->maximized));
+            client_set_maximized(c, want(l[0], c->maximized == FILL_ALL) ? FILL_ALL : FILL_NONE);
         if (HAS(_NET_WM_STATE_FULLSCREEN)) client_set_fullscreen(c, want(l[0], c->fullscreen));
         if (HAS(_NET_WM_STATE_MODAL)) client_set_modal(c, want(l[0], c->modal));
 #undef HAS

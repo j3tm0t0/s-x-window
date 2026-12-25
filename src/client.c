@@ -409,7 +409,7 @@ static void place_resized(Client *c, int x, int y, int w, int h)
     c->unmoved = unmoved;
 }
 
-static Rect fill_size(Client *c, Rect home, int *w, int *h);
+static Rect fill_size(Client *c, Fill how, Rect home, int *w, int *h);
 static void shrink_moved(Client *c);
 
 /* 位置をアプリに任せるウィンドウか。パネルなどは、画面の端に隠れていることもある */
@@ -1024,14 +1024,15 @@ static void restore_state(Client *c)
     }
     if (p) XFree(p);
     p = get_prop(c->win, _SXW_SAVED, XA_CARDINAL, &n);
-    bool sane = p && (n == 13 || n == 18);  /* アプリも書けるので、範囲を確かめる */
-    for (int i = 0; sane && i < (n == 18 ? 17 : 13); i++) sane = (int)p[i] >= -2 * MAX_SIZE && (int)p[i] <= 2 * MAX_SIZE;
-    if (sane && n == 18) {  /* 再起動の前に広げていたモニターに広げ直す */
+    bool sane = p && (n == 13 || n == 18 || n == 19);  /* アプリも書けるので、範囲を確かめる */
+    for (int i = 0; sane && i < (n >= 18 ? 17 : 13); i++) sane = (int)p[i] >= -2 * MAX_SIZE && (int)p[i] <= 2 * MAX_SIZE;
+    if (sane && n >= 18) {  /* 再起動の前に広げていたモニターに広げ直す */
         c->home = (Rect){(int)p[13], (int)p[14], (int)p[15], (int)p[16]};
         c->home_name = (Atom)(uint32_t)p[17];
         c->homed = full || p[11];
     }
-    if (max) client_set_maximized(c, true);
+    /* 半分に広げていたことは、_NET_WM_STATE では分からない */
+    if (max) client_set_maximized(c, sane && n == 19 && p[18] >= FILL_ALL && p[18] <= FILL_RIGHT ? (Fill)p[18] : FILL_ALL);
     if (full) client_set_fullscreen(c, true);
     c->homed = false;
     if (sane) {
@@ -1323,7 +1324,8 @@ void client_unmanage(Client *c, bool withdrawn)
         XUnmapWindow(dpy, c->win);  /* 合成の UnmapNotify だけが届いたときは、まだ表示されている */
         if (c->maximized || c->fullscreen) {  /* 開き直したとき、元の大きさから始められるようにする */
             Rect r = c->maximized ? c->saved : c->normal;
-            c->maximized = c->fullscreen = false;
+            c->maximized = FILL_NONE;
+            c->fullscreen = false;
             c->type = choose_type(c);
             if (c->rehinted) client_constrain(c, 0, &r.w, &r.h);
             c->x = r.x, c->y = r.y;
@@ -1375,11 +1377,11 @@ void client_release_all(bool restarting)
         unlink_client(c);
         trap_errors();
         if (restarting && (c->maximized || c->fullscreen) && !away) {
-            long v[18] = {c->saved.x, c->saved.y, c->saved.w, c->saved.h, c->normal.x, c->normal.y, c->normal.w, c->normal.h,
+            long v[19] = {c->saved.x, c->saved.y, c->saved.w, c->saved.h, c->normal.x, c->normal.y, c->normal.w, c->normal.h,
                           c->sdx, c->sdy, c->rehinted,
                           c->fullscreen ? c->normal_filled : c->filled, c->sunmoved,
-                          c->home.x, c->home.y, c->home.w, c->home.h, (long)c->home_name};
-            XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 18);
+                          c->home.x, c->home.y, c->home.w, c->home.h, (long)c->home_name, c->maximized};
+            XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 19);
         }
         if (away) forget_window(c);
         else let_go(c, c->x - c->dx + e.l - c->old_border, c->y - c->dy + e.t - c->old_border);
@@ -1449,14 +1451,27 @@ static void read_strut(Client *c)
 
 /* 最大化したときの大きさと、置く範囲。刻みと縦横比は無視する */
 /* home は、広げる先のモニター */
-static Rect fill_size(Client *c, Rect home, int *w, int *h)
+static Rect fill_size(Client *c, Fill how, Rect home, int *w, int *h)
 {
     Extents e = frame_extents(c);
     Rect m = work_area(home);
-    *w = m.w - e.l - e.r;
+    *w = (how == FILL_LEFT ? m.w / 2 : how == FILL_RIGHT ? m.w - m.w / 2 : m.w) - e.l - e.r;
     *h = m.h - e.t - e.b;
     fit_limits(c, w, h);
     return m;
+}
+
+/* home に広げたときの、枠全体の位置と大きさ */
+Rect client_fill_rect(Client *c, Fill how, Rect home)
+{
+    int w, h;
+    const Rect m = fill_size(c, how, home, &w, &h);
+    const Extents e = frame_extents(c);
+    const int fw = e.l + w + e.r;
+    int x = m.x;
+    if (how == FILL_RIGHT && fw < m.w) x = m.x + m.w - fw;  /* 最小や最大の大きさがあっても、右端にそろえる */
+    desktop_clear_launcher(fw, &x, m.y);  /* 最大サイズが小さいと、アイコンの後ろに隠れる */
+    return (Rect){x, m.y, fw, e.t + h + e.b};
 }
 
 /* 全画面表示と最大化の大きさを当てはめる */
@@ -1469,12 +1484,9 @@ static void fill_screen(Client *c, Rect home)
         client_place(c, home.x, home.y, home.w, home.h);
         return;
     }
-    int w, h;
-    Rect m = fill_size(c, home, &w, &h);
-    Extents e = frame_extents(c);
-    int x = m.x;
-    desktop_clear_launcher(e.l + w + e.r, &x, m.y);  /* 最大サイズが小さいと、アイコンの後ろに隠れる */
-    client_place(c, x, m.y, w, h);
+    const Rect r = client_fill_rect(c, c->maximized, home);
+    const Extents e = frame_extents(c);
+    client_place(c, r.x, r.y, r.w - e.l - e.r, r.h - e.t - e.b);
     c->filled = true;
 }
 
@@ -1500,20 +1512,28 @@ static void remember_origin(Client *c)
     c->rehinted = false;
 }
 
-void client_set_maximized(Client *c, bool on)
+void client_set_maximized(Client *c, Fill how)
 {
-    if (c->maximized == on || c->unmanaged_type || (on && c->fixed)) return;
+    if (c->maximized != how) client_fill(c, how, NULL);
+}
+
+void client_fill(Client *c, Fill how, const Rect *home)
+{
+    if (c->unmanaged_type || (how && c->fixed)) return;
+    const Fill was = c->maximized;
+    if (how == was && (!how || c->fullscreen || (c->filled && (!home || !memcmp(home, &c->home, sizeof *home))))) return;
     drag_client_gone(c);
-    if (on && !c->fullscreen) remember_origin(c);
-    const Rect home = own_monitor(c);  /* maximized を替える前に決める。前に広げた先は、もう関係ない */
-    c->maximized = on;
+    if (how && !was && !c->fullscreen) remember_origin(c);
+    const Rect to = home ? *home : own_monitor(c);  /* maximized を替える前に決める。前に広げた先は、もう関係ない */
+    c->maximized = how;
     if (c->fullscreen) {  /* 全画面表示をやめたときに当てはめる */
-        if (on) c->saved = c->normal, c->normal_filled = true;
-        else c->normal = c->saved;
+        if (!how) c->normal = c->saved;
+        else if (!was) c->saved = c->normal;
+        if (how) c->normal_filled = true;
         session_changed();  /* 大きさは変わらないが、登録する内容は変わる */
-    } else if (on) {
-        c->saved = (Rect){c->x, c->y, c->w, c->h};
-        fill_screen(c, home);
+    } else if (how) {
+        if (!was) c->saved = (Rect){c->x, c->y, c->w, c->h};
+        fill_screen(c, to);
     } else {
         place_back(c, c->saved);
     }
@@ -1525,7 +1545,7 @@ static void shrink_moved(Client *c)
 {
     int w, h;
     if (!c->maximized) return;
-    const Rect m = fill_size(c, own_monitor(c), &w, &h);
+    const Rect m = fill_size(c, c->maximized, own_monitor(c), &w, &h);
     if (w >= c->w && h >= c->h) return;
     if (w > c->w) w = c->w;
     if (h > c->h) h = c->h;
@@ -1668,6 +1688,45 @@ void client_close_all(void)
     }
 }
 
+/* c を dx、dy だけ動かしたとき、子孫も一緒に動かす。center のときは、c の大きさも変わったので、子を開いたときと同じく親の中央に
+   置く。孫は、その子と一緒に動かす。先に全部の移動量を決める */
+static void move_family(const Client *c, int dx, int dy, bool center)
+{
+    for (Client *k = clients; k; k = k->next) {
+        if (!descends(k, c)) continue;
+        k->mx = dx;
+        k->my = dy;
+        if (!center) continue;
+        const Client *child = k;
+        while (parent_of(child) != c) child = parent_of(child);
+        Client normal = *child;
+        if (child->maximized || child->fullscreen) {
+            Rect r = child->maximized ? child->saved : child->normal;
+            normal.x = r.x;
+            normal.y = r.y;
+            normal.w = r.w;
+            normal.h = r.h;
+        }
+        int x, y;
+        initial_place(&normal, true, &x, &y);
+        k->mx = x - normal.x;
+        k->my = y - normal.y;
+    }
+    for (Client *k = clients; k; k = k->next) {
+        if (!descends(k, c) || app_places(k)) continue;  /* 通知などは、アプリが決めた位置から動かさない */
+        if (k->maximized || k->fullscreen) {  /* 元に戻したときに親に付いてくるようにする */
+            k->saved.x += k->mx;
+            k->saved.y += k->my;
+            k->normal.x += k->mx;
+            k->normal.y += k->my;
+            k->sdx = k->sdy = 0;
+        } else {
+            client_place(k, k->x + k->mx, k->y + k->my, k->w, k->h);
+            client_keep_reachable(k);
+        }
+    }
+}
+
 void client_arrange(void)
 {
     int n = 0;
@@ -1683,7 +1742,7 @@ void client_arrange(void)
         bool center = c->maximized;  /* 広げた親の上では、子がどちらの大きさに合わせて置かれたか分からない */
         int w = c->w, h = c->h;
         if (c->maximized) {
-            c->maximized = false;
+            c->maximized = FILL_NONE;
             w = c->saved.w;
             h = c->saved.h;
             if (c->rehinted) client_constrain(c, 0, &w, &h);  /* 広げている間にヒントが変わった */
@@ -1699,40 +1758,64 @@ void client_arrange(void)
         c->h = oh;
         int dx = x - c->x, dy = y - c->y;
         client_place(c, x, y, w, h);
-        /* 子は親と一緒に動かす。親を広げてあったときは、子がどちらの大きさに合わせて置かれたか分からないので、
-           開いたときと同じく親の中央に置く。孫は、その子と一緒に動かす。先に全部の移動量を決める */
-        for (Client *k = clients; k; k = k->next) {
-            if (!descends(k, c)) continue;
-            k->mx = dx;
-            k->my = dy;
-            if (!center) continue;
-            const Client *child = k;
-            while (parent_of(child) != c) child = parent_of(child);
-            Client normal = *child;
-            if (child->maximized || child->fullscreen) {
-                Rect r = child->maximized ? child->saved : child->normal;
-                normal.x = r.x;
-                normal.y = r.y;
-                normal.w = r.w;
-                normal.h = r.h;
-            }
-            initial_place(&normal, true, &x, &y);
-            k->mx = x - normal.x;
-            k->my = y - normal.y;
+        move_family(c, dx, dy, center);
+    }
+    free(list);
+}
+
+/* 全部で n 個のうち i 番目を置くマス。m の長いほうの辺を、n の平方根を切り上げた数の列に分け、余りは後ろの列に入れる */
+static Rect tile_cell(Rect m, int i, int n)
+{
+    int cols = 1, col = 0;
+    while (cols * cols < n) cols++;
+    int rows = n / cols;
+    const int extra = n % cols;
+    while (i >= rows) {
+        i -= rows;
+        col++;
+        rows = n / cols + (col >= cols - extra);
+    }
+    if (m.w >= m.h) {
+        const int x = m.w * col / cols, y = m.h * i / rows;
+        return (Rect){m.x + x, m.y + y, m.w * (col + 1) / cols - x, m.h * (i + 1) / rows - y};
+    }
+    const int x = m.w * i / rows, y = m.h * col / cols;
+    return (Rect){m.x + x, m.y + y, m.w * (i + 1) / rows - x, m.h * (col + 1) / cols - y};
+}
+
+void client_tile(void)
+{
+    int n = 0;
+    for (Client *c = clients; c; c = c->next) n++;
+    struct { Client *c; Rect m; } *list = malloc((n + 1) * sizeof *list);
+    if (!list) return;
+    n = 0;
+    for (Client *c = clients; c; c = c->next)
+        if (!c->unmanaged_type && !c->fullscreen && !c->fixed && !parent_of(c)) {
+            list[n].c = c;
+            list[n++].m = own_monitor(c);
         }
-        for (Client *k = clients; k; k = k->next) {
-            if (!descends(k, c) || app_places(k)) continue;  /* 通知などは、アプリが決めた位置から動かさない */
-            if (k->maximized || k->fullscreen) {  /* 元に戻したときに親に付いてくるようにする */
-                k->saved.x += k->mx;
-                k->saved.y += k->my;
-                k->normal.x += k->mx;
-                k->normal.y += k->my;
-                k->sdx = k->sdy = 0;
-            } else {
-                client_place(k, k->x + k->mx, k->y + k->my, k->w, k->h);
-                client_keep_reachable(k);
-            }
+    for (int i = 0; i < n; i++) {
+        Client *c = list[i].c;
+        int at = 0, all = 0;  /* 同じモニターの中での順番と数 */
+        for (int k = 0; k < n; k++) {
+            if (memcmp(&list[k].m, &list[i].m, sizeof list[i].m)) continue;
+            if (k < i) at++;
+            all++;
         }
+        const Rect r = tile_cell(work_area(list[i].m), at, all);
+        if (c->maximized) {
+            c->maximized = FILL_NONE;
+            c->rehinted = false;
+            ewmh_state(c);
+        }
+        const Extents e = frame_extents(c);
+        const Rect old = {c->x, c->y, c->w, c->h};
+        int w = r.w - e.l - e.r, h = r.h - e.t - e.b;
+        fit_limits(c, &w, &h);
+        client_place(c, r.x, r.y, w, h);
+        client_keep_reachable(c);
+        if (c->x != old.x || c->y != old.y || c->w != old.w || c->h != old.h) move_family(c, 0, 0, true);
     }
     free(list);
 }
@@ -1833,7 +1916,7 @@ void client_property(Client *c, Atom a)
             set_extents(c);
         }
         if (c->maximized && c->fixed) {
-            client_set_maximized(c, false);
+            client_set_maximized(c, FILL_NONE);
         } else if (changed && c->maximized && !c->fullscreen) {  /* 枠の幅が変わっても、広げてある範囲は変えない */
             Extents e = frame_extents(c);
             int w = old.l + c->w + old.r - e.l - e.r, h = old.t + c->h + old.b - e.t - e.b;
@@ -1849,7 +1932,7 @@ void client_property(Client *c, Atom a)
         ewmh_actions(c);
         if (a == XA_WM_NORMAL_HINTS && c->maximized && !c->fullscreen) {
             int w, h;
-            fill_size(c, own_monitor(c), &w, &h);
+            fill_size(c, c->maximized, own_monitor(c), &w, &h);
             /* 最大の大きさが変わったので、広げられるところまで広げ直す。動かしてあれば、位置は変えない */
             if ((w != c->w || h != c->h) && c->filled) fill_screen(c, own_monitor(c));
             else if (w != c->w || h != c->h) client_place(c, c->x, c->y, w, h);

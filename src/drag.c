@@ -18,6 +18,8 @@ static struct {
     int want_w, want_h;  /* 制約を当てはめる前の大きさ */
     int sx, sy;       /* 動かす辺。-1 は左か上、1 は右か下、0 は動かさない */
     bool moved;
+    Fill snap;        /* 画面の端まで動かしたので、離したら広げる */
+    Rect home;        /* その画面 */
     unsigned int button;  /* 離したら終わるボタン */
     bool grab;        /* ポインタをグラブした */
     bool keys;        /* キーボードで動かしている */
@@ -97,6 +99,7 @@ static bool begin(Client *c, Part part, int rx, int ry, int sx, int sy, bool gra
     d.from = (Rect){c->x, c->y, c->w, c->h};
     d.button = Button1;
     d.moved = d.keys = false;
+    d.snap = FILL_NONE;
     return true;
 }
 
@@ -148,6 +151,24 @@ static void title_place(int *x, int *y)
     if (*y > screen_h - keep) *y = screen_h - keep;
     if (*y < 0) *y = 0;
     client_reachable(d.r.w, x, y);  /* 離したときと同じ位置に出す */
+}
+
+static bool on_monitor(int x, int y)
+{
+    const Rect m = monitor_at(x, y);
+    return x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h;
+}
+
+/* ポインターが画面の端にあるときの、広げ方。隣にモニターがある側は、そちらへ動かすときに通るので、端とみなさない */
+static Fill at_edge(const Client *c, int rx, int ry, Rect *home)
+{
+    if (!conf.snap || d.keys || c->fixed || c->unmanaged_type) return FILL_NONE;
+    const int near = 2 * scale;
+    const Rect m = *home = monitor_at(rx, ry);
+    if (rx < m.x + near && !on_monitor(m.x - 1, ry)) return FILL_LEFT;
+    if (rx >= m.x + m.w - near && !on_monitor(m.x + m.w, ry)) return FILL_RIGHT;
+    if (ry < m.y + near && !on_monitor(rx, m.y - 1)) return FILL_ALL;
+    return FILL_NONE;
 }
 
 bool drag_key(KeySym k, unsigned int state)
@@ -264,6 +285,12 @@ void drag_motion(int rx, int ry)
     drag_passed(rx, ry);
     if (!d.moved) return;
     if (d.part == PART_TITLE) {
+        d.snap = at_edge(c, rx, ry, &d.home);
+        if (d.snap) {
+            d.r = client_fill_rect(c, d.snap, d.home);
+            show_outline(true);
+            return;
+        }
         bool reshape = d.r.w != e.l + c->w + e.r || d.r.h != e.t + c->h + e.b;
         d.r.w = e.l + c->w + e.r;
         d.r.h = e.t + c->h + e.b;
@@ -311,7 +338,10 @@ void drag_end(int rx, int ry)
         if (close) client_close(c, last_time);
         return;
     }
-    if (d.moved) {
+    if (d.moved && d.snap) {
+        client_fill(c, d.snap, &d.home);
+        last = NULL;
+    } else if (d.moved) {
         bool was = c->maximized;
         /* ドラッグの間に、アプリが大きさやヒントを変えていることがある */
         int w = c->w, h = c->h;
@@ -320,7 +350,7 @@ void drag_end(int rx, int ry)
             h = d.want_h;
             client_constrain(c, min_w(c), &w, &h);
         }
-        if (w != c->w || h != c->h) c->maximized = false;  /* 動かしただけなら、元の大きさに戻せるようにしておく */
+        if (w != c->w || h != c->h) c->maximized = FILL_NONE;  /* 動かしただけなら、元の大きさに戻せるようにしておく */
         client_place(c, d.r.x, d.r.y, w, h);
         client_keep_reachable(c);  /* モニターのすき間に置かれたとき */
         if (was && !c->maximized) ewmh_state(c);
@@ -328,7 +358,7 @@ void drag_end(int rx, int ry)
     } else if (d.part == PART_SIZE) {
         if (last == c && (uint32_t)(last_time - last_click) < 500) {
             last = NULL;
-            client_set_maximized(c, !c->maximized);
+            client_set_maximized(c, c->maximized == FILL_ALL ? FILL_NONE : FILL_ALL);
         } else {
             last = c;
             last_click = last_time;

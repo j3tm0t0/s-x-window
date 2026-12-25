@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-Config conf = {.announce = true, .beside = true};
+Config conf = {.announce = true, .beside = true, .snap = true};
 
 static const char *file;
 static int line;
@@ -120,6 +120,9 @@ static void parse(char *p)
     } else if (!strcmp(key, "maximize-beside-icons")) {
         char *v = word(&p);
         if (!extra(p) && !yes(v, &conf.beside)) bad("yes か no で書く", v);
+    } else if (!strcmp(key, "snap-to-edges")) {
+        char *v = word(&p);
+        if (!extra(p) && !yes(v, &conf.snap)) bad("yes か no で書く", v);
     } else {
         bad("設定の名前が違う", key);
     }

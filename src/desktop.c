@@ -206,6 +206,7 @@ static void build_menus(void)
     else add_default_apps();
 
     menu_add(&menu_desktop, "デスクトップの整頓", ACT_ARRANGE, NULL);
+    menu_add(&menu_desktop, "並べて表示", ACT_TILE, NULL);
     add_own(&menu_desktop, "スタート画面設定", "startscreen");
     add_config(&menu_desktop, &conf.desktop);
 }
@@ -348,8 +349,13 @@ void desktop_window_menu(Client *c, int rx, int ry, bool keys)
 {
     menu_clear(&menu_window);
     if (!c->fixed) {
-        menu_add(&menu_window, c->maximized ? "元の大きさに戻す" : "画面全体に広げる", ACT_MAXIMIZE, NULL);
-        if (menu_window.n) menu_window.item[menu_window.n - 1].win = !c->maximized;  /* 開いている間に変わっても、表示のとおりにする */
+        static const char *const label[] = {"元の大きさに戻す", "画面全体に広げる", "左半分に広げる", "右半分に広げる"};
+        for (Fill how = FILL_NONE; how <= FILL_RIGHT; how++) {  /* いまの状態にする項目は出さない */
+            if (how == c->maximized) continue;
+            const int n = menu_window.n;
+            menu_add(&menu_window, label[how], ACT_MAXIMIZE, NULL);
+            if (menu_window.n > n) menu_window.item[n].win = how;  /* 開いている間に変わっても、表示のとおりにする */
+        }
     }
     menu_add(&menu_window, "閉じる", ACT_CLOSE, NULL);
     if (keys) menu_open_keys(&menu_window, true, 0);

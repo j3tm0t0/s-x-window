@@ -89,6 +89,13 @@ Enter finishes, Escape cancels.
 .BR Alt+F10 ", " Alt+F11
 Maximize, full screen.
 .TP
+.BR Super+Left ", " Super+Right
+Fill the left or the right half of the screen. Dragging the title bar to the left
+or right edge does the same, and dragging it to the top edge maximizes.
+.TP
+.BR Super+Up ", " Super+Down
+Maximize, restore the original size.
+.TP
 .B Alt+Space
 Menu of the window.
 .TP
@@ -134,7 +141,8 @@ The modifiers are Shift, Ctrl, Alt and Super, joined with +. The actions are
 .BR next ", " prev ", " raise\-last ", " lower\-first ", " close ", " maximize ,
 .BR fullscreen ", " move ", " resize ", " window\-menu ", " system\-menu ,
 .BR apps\-menu ", " desktop\-menu ", " volume\-up ", " volume\-down ,
-.BR volume\-mute ", " suspend ", " none " and " exec
+.BR volume\-mute ", " suspend ", " fill ", " left\-half ", " right\-half ,
+.BR restore ", " arrange ", " tile ", " none " and " exec
 followed by a command.
 .TP
 .BI maximize\-beside\-icons " yes | no"
@@ -144,6 +152,11 @@ With
 .BR no ,
 maximized windows cover the whole screen and the icons hide their top left corner,
 as in the original SX-Window.
+.TP
+.BI snap\-to\-edges " yes | no"
+Fill half of the screen, or maximize, when a window is dragged to an edge. The
+default is
+.BR yes .
 .TP
 .BI announce\-scale " yes | no"
 Tell applications the scale through XSETTINGS and

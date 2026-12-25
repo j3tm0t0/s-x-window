@@ -376,7 +376,8 @@ static void run_item(const MenuItem *it)
     case ACT_LOGOUT: running = false; break;
     case ACT_SUSPEND: power_suspend(); break;
     case ACT_ARRANGE: client_arrange(); break;
-    case ACT_MAXIMIZE: if (c) client_set_maximized(c, it->win); break;
+    case ACT_TILE: client_tile(); break;
+    case ACT_MAXIMIZE: if (c) client_fill(c, (Fill)it->win, NULL); break;
     case ACT_CLOSE: if (c) client_close(c, last_time); break;
     case ACT_SEPARATOR: case ACT_DISABLED: case ACT_WINDOW: break;
     }
