@@ -60,6 +60,7 @@ struct Client {
     char *title;
     int ignore_unmap;
     bool mapped;
+    unsigned long hidden;  /* 隠した順番。0 なら隠していない */
     int circle;            /* 遮り合っている組の番号 */
     int order, low;        /* 組を求めるときの作業用 */
     bool on_chain;
@@ -106,7 +107,8 @@ Time server_time(void);
     X(_NET_WM_USER_TIME_WINDOW) X(_NET_WM_ALLOWED_ACTIONS) X(_NET_WM_ACTION_MOVE) X(_NET_WM_ACTION_RESIZE) \
     X(_NET_WM_ACTION_MAXIMIZE_HORZ) X(_NET_WM_ACTION_MAXIMIZE_VERT) X(_NET_WM_ACTION_FULLSCREEN) \
     X(_NET_WM_ACTION_CLOSE) X(_NET_WM_STATE_FULLSCREEN) X(_NET_WM_STATE_MAXIMIZED_VERT) \
-    X(_NET_WM_STATE_MAXIMIZED_HORZ) X(_NET_WM_STATE_FOCUSED)
+    X(_NET_WM_STATE_MAXIMIZED_HORZ) X(_NET_WM_STATE_FOCUSED) \
+    X(_NET_WM_STATE_HIDDEN) X(_NET_WM_ACTION_MINIMIZE) X(WM_CHANGE_STATE)
 #define X(n) extern Atom n;
 ATOMS(X)
 #undef X
@@ -196,6 +198,9 @@ void client_property(Client *c, Atom a);
 void client_raise_last(void);             /* 一番後ろのウィンドウを最前面に出す */
 void client_lower_first(void);            /* 最前面のウィンドウを、親子をまとめて一番後ろに下げる */
 void client_close_all(void);
+void client_hide(Client *c);              /* 親子などと一緒に、画面から隠す */
+void client_show_last(void);              /* 最後に隠したものを出す */
+Client *client_hidden_after(unsigned long at);  /* at より後に隠したもののうち、最初のもの。ほかのものと一緒に出る子は除く */
 void client_arrange(void);                /* 重なりをずらして並べ直す */
 void client_tile(void);                   /* 重ならないように敷き詰める */
 
@@ -203,7 +208,7 @@ void client_tile(void);                   /* 重ならないように敷き詰�
 long long now_ms(void);
 typedef enum {
     ACT_SEPARATOR, ACT_DISABLED, ACT_EXEC, ACT_END, ACT_ABOUT, ACT_CLOSE_ALL, ACT_RESTART, ACT_QUIT, ACT_LOGOUT, ACT_SUSPEND, ACT_ARRANGE, ACT_TILE,
-    ACT_MAXIMIZE, ACT_CLOSE, ACT_WINDOW,
+    ACT_MAXIMIZE, ACT_HIDE, ACT_CLOSE, ACT_WINDOW,
 } Action;
 typedef struct { char *label; Action act; char *cmd; Window win; } MenuItem;
 typedef struct { MenuItem *item; int n; } Menu;
@@ -229,6 +234,8 @@ void menu_tick(void);
 extern Window launcher;
 #define SHORTCUTS 2
 extern Window shortcut[SHORTCUTS];         /* 左端の下にある、ホームとごみ箱 */
+extern Window tray;                        /* 隠したウィンドウのアイコン。左端のアイコンのすぐ下に並べる */
+void desktop_tray(void);                   /* いまの状態に合わせる */
 bool desktop_owns(Window w);
 void desktop_init(void);
 void desktop_place(void);

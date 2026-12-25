@@ -103,6 +103,9 @@ startx /etc/X11/Xsession s\-x\-window
 .BR Super+Up 、 Super+Down
 最大化する、元の大きさに戻す。
 .TP
+.BR Super+H 、 Super+Shift+H
+ウィンドウを隠す、最後に隠したものを出す。隠したウィンドウは、左端のアイコンの下に並ぶ。クリックすると元に戻る。
+.TP
 .B Alt+Space
 枠のメニューを開く。
 .TP
@@ -146,7 +149,8 @@ startx /etc/X11/Xsession s\-x\-window
 .BR fullscreen 、 move 、 resize 、 window\-menu 、 system\-menu 、
 .BR apps\-menu 、 desktop\-menu 、 volume\-up 、 volume\-down 、
 .BR volume\-mute 、 suspend 、 fill 、 left\-half 、 right\-half 、
-.BR restore 、 arrange 、 tile 、 none 、
+.BR restore 、 arrange 、 tile 、 hide 、
+.BR show\-last 、 none 、
 と、後ろにコマンドを書く
 .BR exec 。
 .TP

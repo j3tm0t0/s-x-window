@@ -30,7 +30,7 @@ void ewmh_init(Window w)
         _NET_WM_ACTION_MOVE, _NET_WM_ACTION_RESIZE, _NET_WM_ACTION_MAXIMIZE_HORZ, _NET_WM_ACTION_MAXIMIZE_VERT,
         _NET_WM_ACTION_FULLSCREEN, _NET_WM_ACTION_CLOSE,
         _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_MAXIMIZED_VERT,
-        _NET_WM_STATE_MAXIMIZED_HORZ, _NET_WM_STATE_FOCUSED,
+        _NET_WM_STATE_MAXIMIZED_HORZ, _NET_WM_STATE_FOCUSED, _NET_WM_STATE_HIDDEN, _NET_WM_ACTION_MINIMIZE,
         _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_UTILITY, _NET_WM_WINDOW_TYPE_TOOLBAR,
         _NET_WM_WINDOW_TYPE_MENU, _NET_WM_WINDOW_TYPE_DIALOG, _NET_WM_WINDOW_TYPE_DOCK, _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_SPLASH, _NET_WM_WINDOW_TYPE_NOTIFICATION,
@@ -156,7 +156,7 @@ void ewmh_active(void)
 static bool ours(Atom a)
 {
     return a == _NET_WM_STATE_MODAL || a == _NET_WM_STATE_FULLSCREEN || a == _NET_WM_STATE_MAXIMIZED_VERT ||
-           a == _NET_WM_STATE_MAXIMIZED_HORZ || a == _NET_WM_STATE_FOCUSED;
+           a == _NET_WM_STATE_MAXIMIZED_HORZ || a == _NET_WM_STATE_FOCUSED || a == _NET_WM_STATE_HIDDEN;
 }
 
 /* いまの状態を _NET_WM_STATE に書く。扱わない状態は、アプリが書いたまま残す */
@@ -165,7 +165,7 @@ void ewmh_state(Client *c)
     int k = 0;
     unsigned long n;
     long *old = get_prop(c->win, _NET_WM_STATE, XA_ATOM, &n);
-    long *v = malloc((n + 5) * sizeof *v);
+    long *v = malloc((n + 6) * sizeof *v);
     if (!v) {
         if (old) XFree(old);
         return;
@@ -177,6 +177,7 @@ void ewmh_state(Client *c)
         v[k++] = _NET_WM_STATE_MAXIMIZED_VERT;
         if (c->maximized == FILL_ALL) v[k++] = _NET_WM_STATE_MAXIMIZED_HORZ;  /* 半分に広げたときは、縦だけ */
     }
+    if (c->hidden) v[k++] = _NET_WM_STATE_HIDDEN;
     c->shown_active = c == active;
     if (c->shown_active) v[k++] = _NET_WM_STATE_FOCUSED;
     for (unsigned long i = 0; i < n; i++)
@@ -194,6 +195,7 @@ void ewmh_actions(const Client *c)
         v[k++] = _NET_WM_ACTION_MOVE;
         v[k++] = _NET_WM_ACTION_CLOSE;
         v[k++] = _NET_WM_ACTION_FULLSCREEN;
+        v[k++] = _NET_WM_ACTION_MINIMIZE;
         if (!c->fixed) {
             v[k++] = _NET_WM_ACTION_RESIZE;
             v[k++] = _NET_WM_ACTION_MAXIMIZE_HORZ;
@@ -221,6 +223,8 @@ void ewmh_message(const XClientMessageEvent *e)
     if (!c || c->win != e->window) return;
     if (e->message_type == _NET_ACTIVE_WINDOW) {
         if (!c->unmanaged_type) client_raise(c);
+    } else if (e->message_type == WM_CHANGE_STATE) {  /* アプリの最小化ボタンなど */
+        if (l[0] == IconicState) client_hide(c);
     } else if (e->message_type == _NET_CLOSE_WINDOW) {
         if (client_blocked(c)) client_raise(c);  /* 遮っているモーダルなウィンドウを前に出す */
         else client_close(c, l[0] ? (Time)(uint32_t)l[0] : last_time);

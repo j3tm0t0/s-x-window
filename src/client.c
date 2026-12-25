@@ -506,16 +506,17 @@ void client_rank_all(void)
 static void restack(void)
 {
     order_modals();
+    desktop_tray();
     ewmh_lists();
     int n = 0;
     for (Client *c = clients; c; c = c->next) n++;
     if (!n) return;
-    Window *w = malloc((n + 1 + SHORTCUTS) * sizeof *w);
+    Window *w = malloc((n + 2 + SHORTCUTS) * sizeof *w);
     if (!w) return;
     n = 0;
     rank_all();
     for (int l = LAYER_NOTIFY; l >= LAYER_DESKTOP; l--) {
-        if (l == LAYER_DOCK && launcher) w[n++] = launcher;
+        if (l == LAYER_DOCK && launcher) w[n++] = launcher, w[n++] = tray;
         for (int i = 0; l == LAYER_DESKTOP && shortcut[0] && i < SHORTCUTS; i++) w[n++] = shortcut[i];
         for (Client *c = clients; c; c = c->next)
             if (c->rank == l) w[n++] = c->frame;
@@ -545,14 +546,14 @@ static Client *front_usable(void)
     rank_all();
     for (int l = LAYER_NOTIFY; l >= LAYER_DESKTOP; l--)
         for (Client *c = clients; c; c = c->next)
-            if (!c->unmanaged_type && c->rank == l) return c;
+            if (!c->unmanaged_type && !c->hidden && c->rank == l) return c;
     return NULL;
 }
 
 /* アクティブにできるウィンドウのうち、c かそれより後ろで一番前のもの */
 static Client *usable(Client *c)
 {
-    while (c && c->unmanaged_type) c = c->next;
+    while (c && (c->unmanaged_type || c->hidden)) c = c->next;
     return c;
 }
 
@@ -661,7 +662,7 @@ static void update_grabs(void)
     bool covered = focus_away || (active && hushed && modal_for(active) != active);  /* クリックで前に出せるウィンドウが、アクティブなウィンドウより前にある */
     if (active) rank_all();
     for (Client *c = clients; c && active && c != active; c = c->next)
-        if (c->rank <= active->rank && !descends(c, active)) covered = true;
+        if (!c->hidden && c->rank <= active->rank && !descends(c, active)) covered = true;
     for (Client *c = clients; c; c = c->next) {
         /* 変わらないときに解除してかけ直すと、その間に押されたボタンを受け取れない */
         bool grab = (c != active || covered) && !c->unmanaged_type;
@@ -726,12 +727,12 @@ static void settle_focus(bool push)
     Client *holder = nowhere ? NULL : holder_of(w);
     /* 入力欄が隠れると、サーバーが枠に移すことがある。枠に届いたキーは、どのアプリにも届かない */
     if (holder && w == holder->frame) nowhere = true, holder = NULL;
-    bool bad = nowhere || mute() || (holder && holder != active && modal_for(holder) != holder);
+    bool bad = nowhere || mute() || (holder && holder != active && (holder->hidden || modal_for(holder) != holder));
     Client *c = active;
     if (c && (mute() || !accepts_input(c))) {  /* 受け取らないウィンドウでは、元のウィンドウに残す */
         if (!nowhere && !holder && !mute()) return;  /* 管理していないポップアップなどが持っている */
         c = mute() ? NULL : holder ? holder : focused;
-        if (c && (!accepts_input(c) || c->unmanaged_type || modal_for(c) != c)) c = NULL;
+        if (c && (!accepts_input(c) || c->unmanaged_type || c->hidden || modal_for(c) != c)) c = NULL;
     }
     bool away = false;
     if (!c && w == no_focus) {
@@ -829,6 +830,43 @@ static void to_front(Client *c)
     move_marked(true);
 }
 
+/* c と、その親子と、モーダルで遮る、遮られる関係にあるウィンドウに mark を付ける */
+static void mark_linked(const Client *c)
+{
+    const Client *family = top_parent(c);
+    for (Client *k = clients; k; k = k->next) k->mark = top_parent(k) == family;
+    for (bool again = true; again;) {
+        again = false;
+        for (Client *k = clients; k; k = k->next)
+            for (Client *j = clients; j; j = j->next) {
+                if (k->mark == j->mark || !(group_stops(k, j) || group_stops(j, k) || top_parent(k) == top_parent(j)))
+                    continue;
+                k->mark = j->mark = again = true;
+            }
+    }
+}
+
+/* c と、一緒に隠したものを画面に出す */
+static void show_linked(const Client *c)
+{
+    bool any = false;
+    for (const Client *k = clients; k; k = k->next)
+        if (k->hidden) any = true;
+    if (!any) return;
+    mark_linked(c);
+    for (Client *k = clients; k; k = k->next) {
+        if (!k->mark || !k->hidden) continue;
+        k->hidden = 0;
+        trap_errors();
+        XMapWindow(dpy, k->win);
+        set_state(k, NormalState);
+        ewmh_state(k);
+        XMapWindow(dpy, k->frame);
+        untrap_errors();
+        client_keep_reachable(k);  /* 隠している間に、左端のアイコンが増えた */
+    }
+}
+
 /* a をアクティブにする。a を遮るモーダルなウィンドウがあれば、代わりにそれを前に出してアクティブにする。
    raise が真なら、その前に a を最前面に出す。push は settle_focus を参照 */
 static void activate_or_modal(Client *a, bool raise, bool push)
@@ -845,6 +883,7 @@ static void activate_or_modal(Client *a, bool raise, bool push)
         if (m == end || m->visited) break;
         end = end->redirect = m;
     }
+    if (end) show_linked(end);  /* 隠したものをアクティブにするときは、画面に出す */
     if (raise) to_front(a);
     for (Client *k = a; k && k->redirect; k = k->redirect) to_front(k->redirect);
     activate(end, push);
@@ -920,18 +959,8 @@ static void order_families(void)
 /* 一番後ろに下げる。アクティブなウィンドウが一緒に下がったときと、next が真のときは、次のウィンドウをアクティブにする */
 void client_lower(Client *c, bool next)
 {
-    Client *family = top_parent(c);
-    for (Client *k = clients; k; k = k->next) k->mark = top_parent(k) == family;
     /* 親のないモーダルなウィンドウと、それに遮られるウィンドウは、離すと順送りが止まるので一緒に下げる */
-    for (bool again = true; again;) {
-        again = false;
-        for (Client *k = clients; k; k = k->next)
-            for (Client *j = clients; j; j = j->next) {
-                if (k->mark == j->mark || !(group_stops(k, j) || group_stops(j, k) || top_parent(k) == top_parent(j)))
-                    continue;
-                k->mark = j->mark = again = true;
-            }
-    }
+    mark_linked(c);
     bool with_active = !active || active->mark;
     move_marked(false);
     activate_or_modal(with_active || next ? usable(clients) : active, false, false);
@@ -948,6 +977,68 @@ void client_lower_first(void)
 {
     Client *c = usable(clients);
     if (c) client_lower(c, true);
+}
+
+static unsigned long last_hidden;
+
+/* アプリのウィンドウも隠す (ICCCM 4.1.4)。もう隠れていれば UnmapNotify は届かないので、サーバーをグラブして確かめる */
+static void unmap_client(Client *c)
+{
+    XWindowAttributes a;
+    trap_errors();
+    if (XGetWindowAttributes(dpy, c->win, &a) && a.map_state != IsUnmapped) {
+        c->ignore_unmap++;
+        XUnmapWindow(dpy, c->win);
+    }
+    XUnmapWindow(dpy, c->frame);
+    set_state(c, IconicState);
+    ewmh_state(c);
+    untrap_errors();
+}
+
+void client_hide(Client *c)
+{
+    if (c->unmanaged_type || c->hidden) return;
+    mark_linked(c);
+    bool with_active = !active || active->mark;
+    const unsigned long first = c->hidden = ++last_hidden;  /* 選んだものを、アイコンの並びの先にする */
+    for (Client *k = clients; k; k = k->next) {
+        if (!k->mark || k->unmanaged_type || (k->hidden && k != c)) continue;
+        if (k != c) k->hidden = ++last_hidden;
+        drag_client_gone(k);
+        window_menu_gone(k);
+    }
+    /* 先にフォーカスを移す。隠すと、ポインターの下のアプリに入力が届くことがある */
+    if (with_active) activate_or_modal(front_usable(), false, true);
+    else {
+        restack();
+        update_grabs();
+    }
+    XGrabServer(dpy);
+    for (Client *k = clients; k; k = k->next)
+        if (k->hidden >= first) unmap_client(k);
+    XUngrabServer(dpy);
+    for (Client *k = clients; k; k = k->next)  /* アイコンが増えて、タイトルバーが後ろに隠れることがある */
+        if (!k->hidden && !app_places(k) && !k->maximized && !k->fullscreen) client_keep_reachable(k);
+    session_changed();
+}
+
+void client_show_last(void)
+{
+    Client *last = NULL;
+    for (Client *c = clients; c; c = c->next)
+        if (c->hidden && (!last || c->hidden > last->hidden)) last = c;
+    if (last) client_raise(last);
+}
+
+Client *client_hidden_after(unsigned long at)
+{
+    Client *first = NULL;
+    for (Client *c = clients; c; c = c->next) {
+        const Client *p = parent_of(c);
+        if (c->hidden > at && !(p && p->hidden) && (!first || c->hidden < first->hidden)) first = c;
+    }
+    return first;
 }
 
 /* ICCCM の win_gravity に従い、アプリが求めた位置から枠の左上の位置を求める */
@@ -1160,10 +1251,11 @@ static void manage(Window w, bool existing, const Place *back)
         untrap_errors();
         return;
     }
+    bool iconic = false;
     if (existing && a.map_state != IsViewable) {
         unsigned long n;
         long *st = get_prop(w, WM_STATE, WM_STATE, &n);
-        bool iconic = st && st[0] == IconicState;
+        iconic = st && st[0] == IconicState;
         if (st) XFree(st);
         if (!iconic) return;
     }
@@ -1181,6 +1273,12 @@ static void manage(Window w, bool existing, const Place *back)
     read_protocols(c);
     read_wm_hints(c);
     read_type(c);
+    if (!existing) {
+        XWMHints *h = XGetWMHints(dpy, w);
+        iconic = h && h->flags & StateHint && h->initial_state == IconicState;
+        if (h) XFree(h);
+    }
+    if (iconic && !c->unmanaged_type) c->hidden = ++last_hidden;
     c->type = choose_type(c);
     Extents e = frame_extents(c);
     int ox = 0, oy = 0;
@@ -1237,10 +1335,14 @@ static void manage(Window w, bool existing, const Place *back)
     if (back) client_set_maximized(c, back->maximized);  /* 最大化して開くアプリも、登録したときの状態にする */
     ewmh_state(c);
     ewmh_actions(c);
-    XMapWindow(dpy, w);
-    set_state(c, NormalState);
     c->mapped = true;
-    XMapWindow(dpy, c->frame);
+    if (c->hidden) {
+        unmap_client(c);
+    } else {
+        XMapWindow(dpy, w);
+        set_state(c, NormalState);
+        XMapWindow(dpy, c->frame);
+    }
     if (untrap_errors()) {  /* 途中で消えた */
         unlink_client(c);
         trap_errors();
@@ -1263,6 +1365,11 @@ static void manage(Window w, bool existing, const Place *back)
         return;
     }
     order_families();  /* 前からあった子の親が、後から開くことがある */
+    if (c->hidden) {
+        restack();
+        update_grabs();
+        return;
+    }
     if (!c->unmanaged_type && declines_focus(c)) open_quietly(c);
     else client_raise(c);
 }
@@ -1382,6 +1489,10 @@ void client_release_all(bool restarting)
                           c->fullscreen ? c->normal_filled : c->filled, c->sunmoved,
                           c->home.x, c->home.y, c->home.w, c->home.h, (long)c->home_name, c->maximized};
             XChangeProperty(dpy, c->win, _SXW_SAVED, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)v, 19);
+        }
+        if (c->hidden && !restarting && !away) {  /* 次のウィンドウマネージャがなくても、見えるようにする */
+            set_state(c, NormalState);
+            XMapWindow(dpy, c->win);
         }
         if (away) forget_window(c);
         else let_go(c, c->x - c->dx + e.l - c->old_border, c->y - c->dy + e.t - c->old_border);
@@ -1761,7 +1872,7 @@ void client_arrange(void)
     if (!list) return;
     n = 0;
     for (Client *c = clients; c; c = c->next)
-        if (!c->unmanaged_type && !c->fullscreen && !parent_of(c)) list[n++] = c;
+        if (!c->unmanaged_type && !c->fullscreen && !c->hidden && !parent_of(c)) list[n++] = c;
     step = 0;
     while (n--) {
         Client *c = list[n];
@@ -1817,7 +1928,7 @@ void client_tile(void)
     if (!list) return;
     n = 0;
     for (Client *c = clients; c; c = c->next)
-        if (!c->unmanaged_type && !c->fullscreen && !c->fixed && !parent_of(c)) {
+        if (!c->unmanaged_type && !c->fullscreen && !c->fixed && !c->hidden && !parent_of(c)) {
             list[n].c = c;
             list[n++].m = own_monitor(c);
         }
@@ -1888,7 +1999,7 @@ void client_configure_request(XConfigureRequestEvent *e)
     else place_resized(c, x, y, w, h);
     if (!app_places(c) && !c->maximized) client_keep_reachable(c);
     if (e->value_mask & CWStackMode && !(e->value_mask & CWSibling)) {
-        if (e->detail == Above && c == active) {  /* フォーカスは、アプリが置いた場所のまま変えない */
+        if (e->detail == Above && (c == active || c->hidden)) {  /* フォーカスは、アプリが置いた場所のまま変えない。隠したものは隠したまま */
             to_front(c);
             restack();
             update_grabs();
@@ -1909,6 +2020,7 @@ void client_property(Client *c, Atom a)
     if (a == XA_WM_NAME || a == _NET_WM_NAME) {
         read_title(c);
         frame_draw(c);
+        if (c->hidden) desktop_tray();
     } else if (a == WM_PROTOCOLS || a == XA_WM_HINTS) {
         bool input = c->input_hint, take = c->take_focus;
         Window group = c->group;

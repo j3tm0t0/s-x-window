@@ -2993,7 +2993,7 @@ def keys_window(t):
 def keys_menu(t):
     win = t.window(200, 100, "w", pos=(100, 100))
     at = t.frame(win)
-    t.key("Alt_L", "space")                             # 画面全体、左半分、右半分に広げる、閉じる
+    t.key("Alt_L", "space")                             # 画面全体、左半分、右半分に広げる、隠す、閉じる
     t.key("Return")
     eq(t.frame(win), (0, 0, 768, 512))
     t.key("Alt_L", "space")
@@ -3656,7 +3656,7 @@ def quick_menu_on_inactive(t):
     xtest.fake_input(t.d, X.ButtonRelease, 3)
     t.settle()
     mx, my, _, _ = menu_rect(t)
-    t.click(mx + 20, my + 16 * 3 + 10)                  # 閉じる
+    t.click(mx + 20, my + 16 * 4 + 10)                  # 閉じる
     assert any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
 
 
@@ -3800,7 +3800,7 @@ def menu_then_modal(t):
     t.settle()
     while t.d.pending_events():
         t.d.next_event()
-    t.click(mx + 20, my + 16 * 3 + 10)                  # 閉じる
+    t.click(mx + 20, my + 16 * 4 + 10)                  # 閉じる
     assert not any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
     eq(t.focus(), m.id)
 
@@ -9039,6 +9039,166 @@ def filled(t, w):
     p = w.get_full_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM)
     names = {t.d.get_atom_name(a) for a in (p.value if p else [])}
     return "".join(k for k in "VH" if f"_NET_WM_STATE_MAXIMIZED_{'VERT' if k == 'V' else 'HORZ'}" in names)
+
+
+def iconic(t, w):
+    """隠してあるか。画面、WM_STATE、_NET_WM_STATE がそろっているかも確かめる"""
+    p = w.get_full_property(t.d.intern_atom("WM_STATE"), X.AnyPropertyType)
+    q = w.get_full_property(t.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM)
+    got = (p.value[0] == 3, w.get_attributes().map_state != X.IsViewable,
+           t.d.intern_atom("_NET_WM_STATE_HIDDEN") in (q.value if q else []))
+    assert len(set(got)) == 1, got
+    return got[0]
+
+
+def tray_at(i):
+    return 20, 93 + 31 * i + 10
+
+
+def tray_count(t):
+    """左端のアイコンの下に並んでいる、隠したウィンドウのアイコンの数"""
+    for c in t.root.query_tree().children:
+        g = c.get_geometry()
+        if (g.x, g.y, g.width) == (0, 93 * t.s, 45 * t.s) and c.get_attributes().map_state == X.IsViewable:
+            return g.height // (31 * t.s)
+    return 0
+
+
+@test(1, 2)
+def hide_and_show(t):
+    """隠すと左端にアイコンが出て、クリックすると元の位置に戻る"""
+    s = t.s
+    a = t.window(200, 100, "a", pos=(100 * s, 150 * s))
+    b = t.window(200, 100, "b", pos=(300 * s, 250 * s))
+    at = t.frame(b)
+    t.key("Super_L", "h")
+    eq((iconic(t, a), iconic(t, b), t.focus(), tray_count(t)), (False, True, a.id, 1))
+    t.key("Super_L", "h")                               # 1 つも残らない
+    eq((iconic(t, a), tray_count(t)), (True, 2))
+    assert t.focus() not in (a.id, b.id)
+    t.key("Super_L", "h")
+    x, y = tray_at(0)
+    t.click(x * s, y * s)                               # 先に隠した b
+    eq((iconic(t, a), iconic(t, b), t.focus(), t.frame(b), tray_count(t)), (True, False, b.id, at, 1))
+    t.key("Super_L", "Shift_L", "h")
+    eq((iconic(t, a), t.focus(), tray_count(t)), (False, a.id, 0))
+    t.key("Super_L", "Shift_L", "h")
+
+
+@test()
+def hide_menu(t):
+    """枠のメニューから隠し、アイコンのメニューから出す、閉じる"""
+    a = t.window(200, 100, "a", pos=(100, 200), delete=True)
+    t.key("Alt_L", "space")
+    t.key("Up")
+    t.key("Up")
+    t.key("Return")
+    assert iconic(t, a)
+    for row in (0, 1):
+        t.click(*tray_at(0), 3)
+        mx, my, _, _ = menu_rect(t)
+        t.click(mx + 20, my + 16 * row + 10)
+        if row == 0:
+            assert not iconic(t, a)
+            t.key("Super_L", "h")
+    assert any(e.type == X.ClientMessage for e in (t.d.next_event() for _ in range(t.d.pending_events())))
+
+
+@test()
+def hide_family(t):
+    """親子は一緒に隠し、一緒に出す。隠している間に開いた子は、親と一緒に出る"""
+    other = t.window(100, 60, "other", pos=(500, 300))
+    a = t.window(200, 100, "a", pos=(100, 200))
+    child = t.window(80, 40, "child", dialog=a, pos=(150, 220))
+    t.key("Super_L", "h")
+    eq((iconic(t, a), iconic(t, child), tray_count(t), t.focus()), (True, True, 1, other.id))
+    t.click(*tray_at(0))
+    eq((iconic(t, a), iconic(t, child), tray_count(t)), (False, False, 0))
+    eq(t.stack(a, child), [a, child])
+    t.key("Super_L", "h")
+    late = t.window(80, 40, "late", dialog=a, pos=(160, 230))
+    eq((iconic(t, a), iconic(t, late), t.focus()), (False, False, late.id))
+
+
+@test()
+def hide_requests(t):
+    """アプリからの要求: 最小化、隠した状態で開く、開き直す、前に出す、閉じる"""
+    b = t.window(100, 60, "b", pos=(500, 300))
+    a = t.window(200, 100, "a", pos=(100, 200))
+    message(t, a, "WM_CHANGE_STATE", 3)
+    eq((iconic(t, a), t.focus()), (True, b.id))
+    a.configure(stack_mode=X.Above)
+    t.settle()
+    eq((iconic(t, a), t.focus()), (True, b.id))
+    a.map()
+    t.settle()
+    eq((iconic(t, a), t.focus()), (False, a.id))
+    message(t, a, "WM_CHANGE_STATE", 3)
+    message(t, a, "_NET_ACTIVE_WINDOW", 1)
+    eq((iconic(t, a), t.focus()), (False, a.id))
+    message(t, a, "WM_CHANGE_STATE", 3)
+    a.unmap()                                           # 隠れている間に、アプリが自分で閉じる
+    t.root.send_event(event.UnmapNotify(event=t.root, window=a, from_configure=0),
+                      event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    t.settle()
+    eq((tray_count(t), a.query_tree().parent), (0, t.root))
+    a.set_wm_hints(flags=Xutil.StateHint, initial_state=3)
+    a.map()
+    t.settle()
+    eq((iconic(t, a), t.focus(), tray_count(t)), (True, b.id, 1))
+    a.destroy()
+    t.settle()
+    eq(tray_count(t), 0)
+
+
+@test()
+def hide_many(t):
+    """並べきれないときは、一番下のボタンから残りを選べる"""
+    wins = [t.window(100, 60, f"w{i}", pos=(300, 200)) for i in range(16)]
+    for _ in wins:
+        t.key("Super_L", "h")
+    n = tray_count(t)
+    assert 1 < n < 16, n
+    t.click(*tray_at(n - 1))
+    mx, my, _, h = menu_rect(t)
+    t.click(mx + 20, my + 10)                           # 残りの先頭
+    eq([i for i, w in enumerate(wins) if not iconic(t, w)], [16 - n])
+    eq(t.focus(), wins[16 - n].id)
+
+
+@test()
+def hide_switch(t):
+    """Alt+Tab の一覧の最後に並び、選ぶと出る。並べて表示では動かない"""
+    a, b, c = (t.window(150, 80, n, pos=(60 + i * 200, 300)) for i, n in enumerate("abc"))
+    at = t.frame(c)
+    t.key("Super_L", "h")                               # c
+    t.key("Alt_L", "F3")
+    t.key("Down")
+    t.key("Return")
+    eq(t.frame(c), at)
+    t.key("Alt_L", "Shift_L", "Tab")
+    eq((iconic(t, c), t.focus()), (False, c.id))
+
+
+@test()
+def hide_restart(t):
+    """再起動の後も隠れたまま。終わるときは画面に出す"""
+    b = t.window(100, 60, "b", pos=(500, 300))
+    a = t.window(200, 100, "a", pos=(100, 200))
+    at = t.frame(a)
+    t.key("Super_L", "h")
+    old = t.frame_window(b).id
+    t.press_menu(22, 15, LOGO["再起動"])
+    wait(lambda: t.frame_window(b).id not in (old, b.id), "再起動しない")
+    t.settle(0.3)
+    eq((iconic(t, a), t.focus(), tray_count(t)), (True, b.id, 1))
+    t.click(*tray_at(0))
+    eq((iconic(t, a), t.frame(a)), (False, at))
+    t.key("Super_L", "h")
+    t.wm.send_signal(signal.SIGTERM)
+    eq(t.wm.wait(10), 0)
+    t.wm = None
+    eq((a.query_tree().parent, a.get_attributes().map_state), (t.root, X.IsViewable))
 
 
 @test(1, 2)

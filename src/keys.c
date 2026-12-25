@@ -1,7 +1,9 @@
 /* キーボードでの操作。どのアプリが入力を受け取っていても使えるように、root でキーをグラブする */
+#define _GNU_SOURCE  /* asprintf */
 #include "sxw.h"
 #include <X11/XF86keysym.h>
 #include <X11/keysym.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,14 +13,14 @@ typedef enum {
     KEY_NONE, KEY_NEXT, KEY_PREV, KEY_CLOSE, KEY_MAXIMIZE, KEY_FULLSCREEN, KEY_MOVE, KEY_RESIZE, KEY_WINDOW_MENU,
     KEY_SYSTEM_MENU, KEY_APPS_MENU, KEY_DESKTOP_MENU, KEY_RAISE_LAST, KEY_LOWER_FIRST, KEY_EXEC,
     KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_VOLUME_MUTE, KEY_SUSPEND,
-    KEY_FILL, KEY_LEFT_HALF, KEY_RIGHT_HALF, KEY_RESTORE, KEY_ARRANGE, KEY_TILE,
+    KEY_FILL, KEY_LEFT_HALF, KEY_RIGHT_HALF, KEY_RESTORE, KEY_ARRANGE, KEY_TILE, KEY_HIDE, KEY_SHOW_LAST,
 } KeyAction;
 
 static const char *const names[] = {
     "none", "next", "prev", "close", "maximize", "fullscreen", "move", "resize", "window-menu",
     "system-menu", "apps-menu", "desktop-menu", "raise-last", "lower-first", "exec",
     "volume-up", "volume-down", "volume-mute", "suspend",
-    "fill", "left-half", "right-half", "restore", "arrange", "tile",
+    "fill", "left-half", "right-half", "restore", "arrange", "tile", "hide", "show-last",
 };
 
 typedef struct {
@@ -84,6 +86,7 @@ void keys_defaults(void)
         {"XF86AudioRaiseVolume", "volume-up"}, {"XF86AudioLowerVolume", "volume-down"}, {"XF86AudioMute", "volume-mute"},
         {"XF86PowerOff", "suspend"},
         {"Super+Up", "fill"}, {"Super+Left", "left-half"}, {"Super+Right", "right-half"}, {"Super+Down", "restore"},
+        {"Super+h", "hide"}, {"Super+Shift+h", "show-last"},
     };
     for (size_t i = 0; i < sizeof def / sizeof *def; i++) keys_bind(def[i][0], def[i][1], "");
 }
@@ -207,12 +210,21 @@ static void start_switch(const Bind *b)
     client_rank_all();
     for (int l = LAYER_NOTIFY; l >= LAYER_DESKTOP; l--)  /* 見えている重なり順に並べる */
         for (Client *c = clients; c; c = c->next) {
-            if (c->unmanaged_type || c->rank != l || client_blocked(c)) continue;  /* 遮られたものを選んでも切り替わらない */
+            if (c->unmanaged_type || c->hidden || c->rank != l || client_blocked(c)) continue;  /* 遮られたものを選んでも切り替わらない */
             if (c == active) at = n;
             n++;
             menu_add(&windows, c->title && *c->title ? c->title : "(名前なし)", ACT_WINDOW, NULL);
             if (windows.n == n) windows.item[n - 1].win = c->win;
         }
+    for (Client *c = NULL; (c = client_hidden_after(c ? c->hidden : 0));) {  /* 隠したものは、最後に並べる */
+        if (client_blocked(c)) continue;
+        char *label;
+        if (asprintf(&label, "(隠) %s", c->title && *c->title ? c->title : "(名前なし)") < 0) return;
+        n++;
+        menu_add(&windows, label, ACT_WINDOW, NULL);
+        free(label);
+        if (windows.n == n) windows.item[n - 1].win = c->win;
+    }
     if (!n || windows.n != n) return;
     int sel = b->act == KEY_NEXT ? (at + 1) % n : at < 1 ? n - 1 : at - 1;
     if (!menu_open_keys(&windows, true, sel)) return;
@@ -301,6 +313,7 @@ const MenuItem *keys_press(XKeyEvent *e)
     case KEY_LOWER_FIRST: client_lower_first(); return NULL;
     case KEY_ARRANGE: client_arrange(); return NULL;
     case KEY_TILE: client_tile(); return NULL;
+    case KEY_SHOW_LAST: client_show_last(); return NULL;
     case KEY_EXEC:
         session_goes_on();
         spawn(b->cmd);
@@ -315,6 +328,7 @@ const MenuItem *keys_press(XKeyEvent *e)
     switch (b->act) {
     case KEY_CLOSE: client_close(active, last_time); break;
     case KEY_MAXIMIZE: client_set_maximized(active, active->maximized == FILL_ALL ? FILL_NONE : FILL_ALL); break;
+    case KEY_HIDE: client_hide(active); break;
     case KEY_FILL: client_fill(active, FILL_ALL, NULL); break;
     case KEY_LEFT_HALF: client_fill(active, FILL_LEFT, NULL); break;
     case KEY_RIGHT_HALF: client_fill(active, FILL_RIGHT, NULL); break;
