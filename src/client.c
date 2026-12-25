@@ -1493,7 +1493,7 @@ Rect client_fill_rect(Client *c, Fill how, Rect home)
     const Extents e = frame_extents(c);
     const int fw = e.l + w + e.r;
     int x = m.x;
-    if (how == FILL_RIGHT && fw < m.w) x = m.x + m.w - fw;  /* 最小や最大の大きさがあっても、右端にそろえる */
+    if (how == FILL_RIGHT && fw < m.w) x = m.x + m.w - fw;  /* 最小や最大の大きさがあっても、右端にそろえる。範囲より広ければ、最大化と同じく左に合わせる */
     desktop_clear_launcher(fw, &x, m.y);  /* 最大サイズが小さいと、アイコンの後ろに隠れる */
     return (Rect){x, m.y, fw, e.t + h + e.b};
 }

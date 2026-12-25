@@ -9098,6 +9098,11 @@ def snap_limits(t):
     t.key("Super_L", "Right")
     x, y, w, h = t.frame(a)
     eq((x + w, y, w > 450, h), (768, 0, True, 512))
+    a.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=900, min_height=50)
+    t.settle()
+    eq(t.frame(a), (0, 0, 902, 512))                    # 画面より広ければ、最大化と同じく左上を合わせる
+    t.key("Super_L", "Down")
+    a.set_wm_normal_hints(flags=0)
     b = t.window(200, 100, "b", pos=(100, 200))
     b.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=250, max_height=300)
     t.settle()
