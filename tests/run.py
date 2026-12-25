@@ -9132,6 +9132,8 @@ def hide_family_front(t):
     other = t.window(100, 60, "other", pos=(500, 300))
     a = t.window(200, 100, "a", pos=(100, 200))
     child = t.window(80, 40, "child", dialog=a, pos=(150, 220))
+    t.click(120, 210)                                   # 親をアクティブにしてから隠す
+    eq(t.focus(), a.id)
     t.key("Super_L", "h")
     late = t.window(100, 60, "late", pos=(400, 100))
     t.key("Super_L", "Shift_L", "h")
