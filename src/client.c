@@ -1413,18 +1413,18 @@ static Rect own_monitor(const Client *c)
     return monitor_at(r.x + r.w / 2, r.y + r.h / 2);
 }
 
-/* 広げてあるものは、広げる前の位置を登録する。開き直すときは、枠の中央のあるモニターに広げるので、ほかのモニターに広げて
-   あれば、そのモニターの同じところに移し、収まる大きさにする */
+/* 広げてあるものは、広げる前の位置を登録する。開き直すときは、枠の中央のあるモニターに広げるので、いまほかの
+   モニターにあれば、そのモニターの同じところに移し、収まる大きさにする */
 Rect client_saved_place(const Client *c)
 {
     Rect r = c->maximized ? c->saved : c->fullscreen ? c->normal : (Rect){c->x, c->y, c->w, c->h};
-    if (!c->maximized || !(c->fullscreen ? c->normal_filled : c->filled)) return r;
+    if (!c->maximized) return r;
     Client normal = *c;  /* 全画面表示の間は、枠がない */
     normal.fullscreen = false;
     normal.type = choose_type(&normal);
     const Extents e = frame_extents(&normal);
     const int ew = e.l + e.r, eh = e.t + e.b;
-    const Rect to = c->home, from = monitor_at(r.x + (r.w + ew) / 2, r.y + (r.h + eh) / 2);
+    const Rect to = own_monitor(c), from = monitor_at(r.x + (r.w + ew) / 2, r.y + (r.h + eh) / 2);
     if (!memcmp(&from, &to, sizeof to)) return r;
     if (r.w > to.w - ew) r.w = to.w > ew ? to.w - ew : 1;
     if (r.h > to.h - eh) r.h = to.h > eh ? to.h - eh : 1;

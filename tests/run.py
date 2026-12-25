@@ -9237,8 +9237,7 @@ def snap_saved(t):
         eq(t.frame(app_window(t, "clipboard")), at)
 
 
-@test()
-def snap_saved_elsewhere(t):
+def saved_elsewhere(t, moved):
     """別のモニターへドラッグして寄せたものは、登録した画面を開き直しても、そのモニターに広がる"""
     for name, x, out in (("L", 0, "screen"), ("R", 384, "none")):
         subprocess.run(["xrandr", "--setmonitor", name, f"384/100x512/130+{x}+0", out], env=t.env(), check=True,
@@ -9258,6 +9257,9 @@ def snap_saved_elsewhere(t):
         eq(t.frame(clip), (x, y, w, h))                 # 登録するまでは、元のモニターに戻る
         t.drag(x + 60, y + 10, 767, 300)
         eq(t.frame(clip), half)
+        if moved:                                       # 寄せた後で、そのモニターの中で動かしてある
+            t.drag(half[0] + 60, 10, half[0] + 40, 40)
+            eq(t.frame(clip)[:2], (half[0] - 20, 30))
         stop_wm(t)
         for p in t.procs:
             p.terminate()
@@ -9270,6 +9272,16 @@ def snap_saved_elsewhere(t):
         t.key("Super_L", "Down")
         nx, _, nw, nh = t.frame(app_window(t, "clipboard"))
         eq((nx >= 384, nw, nh), (True, w, h))
+
+
+@test()
+def snap_saved_elsewhere(t):
+    saved_elsewhere(t, False)
+
+
+@test()
+def snap_saved_moved(t):
+    saved_elsewhere(t, True)
 
 
 @test()
