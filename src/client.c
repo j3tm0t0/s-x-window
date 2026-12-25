@@ -1120,12 +1120,11 @@ void client_hide(Client *c)
 void client_go_desk(int desk, bool bring)
 {
     if (desk == desk_now) return;
-    if (bring && active && active->desk >= 0) {
+    bring = bring && active && active->desk >= 0;  /* どの画面にも出ているものは、移さなくてよい */
+    if (bring) {
         mark_linked(active);
         for (Client *k = clients; k; k = k->next)
             if (k->mark && !k->unmanaged_type) put_desk(k, desk);
-    } else {
-        bring = active && active->desk < 0;  /* どの画面にも出ているものは、アクティブのままにする */
     }
     set_desk_now(desk);
     map_shown();
@@ -1376,17 +1375,19 @@ static bool claim(Window w, Place *p)
    しないなら、c も隠す。別の画面にあれば、c もそこに置く */
 static void join_linked(Client *c)
 {
-    bool others = false, out = false;
+    const Client *other = NULL;
+    bool out = false;
     if (c->unmanaged_type) return;
     mark_linked(c);
     for (const Client *k = clients; k; k = k->next) {
         if (k == c || !k->mark || k->unmanaged_type) continue;
-        others = true;
+        other = k;
         if (!k->hidden) out = true;
     }
-    if (!others) return;
+    if (!other) return;
     const bool hide = !out && (c->hidden || declines_focus(c));
     if (hide && !c->hidden) c->hidden = ++last_hidden;
+    if (hide) put_desk(c, other->desk);
     if (hide) return;
     c->hidden = out ? ++last_hidden : 0;  /* 出ているものがあれば、c の画面ではなく、そちらに合わせる */
     if (!out) put_desk(c, desk_now);

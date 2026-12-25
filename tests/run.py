@@ -9392,6 +9392,13 @@ def desks_requests(t):
     message(t, a, "_NET_WM_DESKTOP", 0xFFFFFFFF)        # どの画面にも出す
     go_desk(t, "Right")
     eq((desk_of(t, a), t.focus()), (0xFFFFFFFF, a.id))
+    e = t.window(100, 60, "e", pos=(500, 100))
+    go_desk(t, "Left")
+    eq(t.focus(), a.id)
+    go_desk(t, "Right")                                 # 前にあるほうがアクティブになる
+    eq(t.focus(), e.id)
+    e.destroy()
+    t.settle()
     c = t.root.create_window(10, 10, 100, 60, 0, X.CopyFromParent)
     c.change_property(t.d.intern_atom("_NET_WM_DESKTOP"), Xatom.CARDINAL, 32, [3])
     c.map()                                             # 開く画面の指定
@@ -9453,6 +9460,18 @@ def desks_hidden(t):
     eq(tray_count(t), 1)
     t.click(*tray_at(0))
     eq((desk_of(t, a), t.focus()), (1, a.id))
+    message(t, a, "WM_CHANGE_STATE", 3)
+    go_desk(t, "Right")
+    q = t.root.create_window(0, 0, 80, 40, 0, X.CopyFromParent)
+    q.set_wm_transient_for(a)
+    q.set_wm_hints(flags=Xutil.StateHint, initial_state=3)
+    q.map()                                             # 隠した親の、隠れた子。親と同じ画面に置く
+    t.settle()
+    desk = t.d.intern_atom("_NET_WM_DESKTOP")
+    eq([w.get_full_property(desk, Xatom.CARDINAL).value[0] for w in (a, q)], [1, 1])
+    q.destroy()
+    go_desk(t, "Left")
+    t.click(*tray_at(0))
     message(t, a, "_NET_WM_DESKTOP", 0)
     b = t.window(200, 100, "b", pos=(300, 200))
     t.key("Alt_L", "Tab")
