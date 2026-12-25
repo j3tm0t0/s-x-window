@@ -112,7 +112,7 @@ announce-scale no
 
 倍率が 2 以上のときは、s-x-window がアプリに倍率を知らせるため、テーマやフォントを設定するプログラム (xfsettingsd など) を後から起動しても動かないことがある。そのときは `announce-scale no` を指定する。
 
-`bind` に書ける操作: `next`、`prev` (ウィンドウの切り替え)、`raise-last`、`lower-first` (左端のアイコンの左右の矢印と同じ)、`close`、`maximize` (最大化の切り替え)、`fill` (最大化)、`left-half`、`right-half` (左右の半分に寄せる)、`restore` (元の大きさに戻す)、`fullscreen`、`move`、`resize`、`window-menu`、`system-menu`、`apps-menu`、`desktop-menu`、`volume-up`、`volume-down`、`volume-mute` (音量)、`suspend` (スリープ)、`arrange` (デスクトップの整頓)、`tile` (並べて表示)、`exec コマンド`、`none`。既定の割り当ては[仕様書](docs/spec.md#キーボード)にある。
+`bind` に書ける操作: `next`、`prev` (ウィンドウの切り替え)、`raise-last`、`lower-first` (左端のアイコンの左右の矢印と同じ)、`close`、`maximize` (最大化の切り替え)、`fill` (最大化)、`left-half`、`right-half` (左右の半分に寄せる)、`restore` (元の大きさに戻す)、`fullscreen`、`move`、`resize`、`window-menu`、`system-menu`、`apps-menu`、`desktop-menu`、`volume-up`、`volume-down`、`volume-mute` (音量)、`suspend` (スリープ)、`arrange` (デスクトップの整頓)、`tile` (並べて表示)、`hide` (隠す)、`show-last` (最後に隠したものを出す)、`exec コマンド`、`none`。既定の割り当ては[仕様書](docs/spec.md#キーボード)にある。
 
 ## 試験
 

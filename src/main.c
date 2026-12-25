@@ -378,8 +378,12 @@ static void run_item(const MenuItem *it)
     case ACT_ARRANGE: client_arrange(); break;
     case ACT_TILE: client_tile(); break;
     case ACT_MAXIMIZE: if (c) client_fill(c, (Fill)it->win, NULL); break;
+    case ACT_HIDE: if (c) client_hide(c); break;
     case ACT_CLOSE: if (c) client_close(c, last_time); break;
-    case ACT_SEPARATOR: case ACT_DISABLED: case ACT_WINDOW: break;
+    case ACT_WINDOW:  /* 隠したものを出す */
+        if ((c = client_by_window(it->win))) client_raise(c);
+        break;
+    case ACT_SEPARATOR: case ACT_DISABLED: break;
     }
 }
 
@@ -397,7 +401,7 @@ static void on_button_press(XButtonEvent *e)
     if (desktop_owns(e->window) || e->window == root) {
         menu_client = None;
         desktop_press(e);
-        if (e->button == Button1 && !e->subwindow) hold_start(e, None);
+        if (e->button == Button1 && !e->subwindow && e->window != tray) hold_start(e, None);
         return;
     }
     Client *c = client_by_window(e->window);
@@ -519,7 +523,9 @@ static void handle(XEvent *e)
     }
     switch (e->type) {
     case MapRequest:
-        if ((c = client_by_window(e->xmaprequest.window))) XMapWindow(dpy, c->win);
+        c = client_by_window(e->xmaprequest.window);
+        if (c && c->hidden) client_raise(c);  /* アプリが、しまったウィンドウを出そうとした */
+        else if (c) XMapWindow(dpy, c->win);
         else client_manage(e->xmaprequest.window, false);
         break;
     case FocusOut:

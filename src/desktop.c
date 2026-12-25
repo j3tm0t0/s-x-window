@@ -11,9 +11,11 @@
 #define CELL_W 45
 #define CELL_H 31
 
-Window launcher, shortcut[SHORTCUTS];
+Window launcher, shortcut[SHORTCUTS], tray;
+static int tray_n;       /* 並べているアイコンの数 */
+static bool tray_more;   /* 並べきれないので、一番下を、残りの一覧を開くボタンにしてある */
 static const char *const shortcut_app[SHORTCUTS] = {"files", "trash"};
-static Menu menu_logo, menu_machine, menu_desktop, menu_window, menu_quit;
+static Menu menu_logo, menu_machine, menu_desktop, menu_window, menu_quit, menu_tray;
 
 /* 幅 2 ドットの線を引く */
 static void line(Canvas *v, int x0, int y0, int x1, int y1, enum color c)
@@ -77,7 +79,7 @@ void desktop_clear_launcher(int w, int *x, int y)
 {
     Rect m = monitor_at(0, 0);
     int keep = 16 * scale, right = m.x + CELL_W * scale;
-    if (y >= m.y + 3 * CELL_H * scale || y + keep <= m.y) return;
+    if (y >= m.y + (3 + tray_n) * CELL_H * scale || y + keep <= m.y) return;
     if (*x + w < right + keep) *x = right + keep - w;
 }
 
@@ -100,6 +102,90 @@ static void launcher_draw(void)
     draw_order(&v, 23, y, false);
     blit(&v, launcher, 0, 0, 0);
     canvas_free(&v);
+}
+
+/* 上から i 番目のアイコンのウィンドウ */
+static Client *tray_client(int i)
+{
+    Client *c = client_hidden_after(0);
+    while (c && i-- > 0) c = client_hidden_after(c->hidden);
+    return c;
+}
+
+/* タイトルを 2 行に分けて書く */
+static void tray_draw(void)
+{
+    if (!tray_n) return;
+    Canvas v = canvas_new(CELL_W, tray_n * CELL_H, K);
+    Client *c = client_hidden_after(0);
+    for (int i = 0; i < tray_n; i++, c = c ? client_hidden_after(c->hidden) : NULL) {
+        const int y = i * CELL_H;
+        fill(&v, 0, y, CELL_W - 2, y + CELL_H - 2, W);
+        fill(&v, 1, y + 1, CELL_W - 2, y + CELL_H - 2, L);
+        if (tray_more && i == tray_n - 1) {
+            for (int k = 0; k < 3; k++) fill(&v, 13 + 8 * k, y + 14, 15 + 8 * k, y + 16, K);
+            break;
+        }
+        const char *s = c && c->title && *c->title ? c->title : "(名前なし)";
+        for (int row = 0; row < 2 && *s; row++) {
+            char part[64];
+            size_t n = 0;
+            for (int w = 0; *s;) {
+                const char *next = s;
+                w += text_next(&next);
+                if (w > CELL_W - 3 || n + (next - s) >= sizeof part) break;
+                memcpy(part + n, s, next - s);
+                n += next - s;
+                s = next;
+            }
+            part[n] = 0;
+            text(&v, 2, y + 3 + 12 * row, CELL_W - 3, part, K);
+        }
+    }
+    blit(&v, tray, 0, 0, 0);
+    canvas_free(&v);
+}
+
+void desktop_tray(void)
+{
+    if (!tray) return;
+    const Rect m = monitor_at(0, 0);
+    int n = 0;
+    for (const Client *c = NULL; (c = client_hidden_after(c ? c->hidden : 0));) n++;
+    int room = (m.h / scale - 3 * CELL_H - SHORTCUTS * (CELL_H + 14)) / CELL_H;  /* 下のアイコンには重ねない */
+    if (room < 1) room = 1;
+    tray_more = n > room;
+    if (tray_more) n = room;
+    tray_n = n;
+    if (!n) {
+        XUnmapWindow(dpy, tray);
+        return;
+    }
+    XMoveResizeWindow(dpy, tray, m.x, m.y + 3 * CELL_H * scale, CELL_W * scale, n * CELL_H * scale);
+    XMapWindow(dpy, tray);
+    tray_draw();
+}
+
+static void tray_press(const XButtonEvent *e)
+{
+    const int i = e->y / (CELL_H * scale);
+    if (i >= tray_n || (e->button != Button1 && e->button != Button3)) return;
+    Client *c = tray_client(i);
+    if (!c) return;
+    if (tray_more && i == tray_n - 1) {
+        menu_clear(&menu_tray);
+        for (; c; c = client_hidden_after(c->hidden)) {
+            const int n = menu_tray.n;
+            menu_add(&menu_tray, c->title && *c->title ? c->title : "(名前なし)", ACT_WINDOW, NULL);
+            if (menu_tray.n > n) menu_tray.item[n].win = c->win;
+        }
+        menu_open(&menu_tray, e->x_root, e->y_root);
+        if (e->button == Button1) menu_hold();  /* 左ボタンを離すのを待つ */
+    } else if (e->button == Button1) {
+        client_raise(c);
+    } else {
+        window_menu(c, e->x_root, e->y_root, false);
+    }
 }
 
 static void draw_background(void)
@@ -230,6 +316,8 @@ void desktop_init(void)
     for (int i = 0; i < SHORTCUTS; i++)
         shortcut[i] = XCreateWindow(dpy, root, m.x, m.y, CELL_W * scale, CELL_H * scale, 0, CopyFromParent, InputOutput,
                                     CopyFromParent, CWOverrideRedirect | CWBackPixmap | CWEventMask | CWCursor, &a);
+    tray = XCreateWindow(dpy, root, m.x, m.y, CELL_W * scale, CELL_H * scale, 0, CopyFromParent, InputOutput,
+                         CopyFromParent, CWOverrideRedirect | CWBackPixmap | CWEventMask | CWCursor, &a);
     desktop_place();
 }
 
@@ -238,6 +326,7 @@ void desktop_place(void)
 {
     Rect m = monitor_at(0, 0);
     XMoveWindow(dpy, launcher, m.x, m.y);
+    desktop_tray();
     for (int i = 0; i < SHORTCUTS; i++) {
         int y = m.h - (SHORTCUTS - i) * (CELL_H + 14) * scale;
         XMoveWindow(dpy, shortcut[i], m.x, m.y + y);
@@ -253,7 +342,7 @@ bool desktop_owns(Window w)
 {
     for (int i = 0; i < SHORTCUTS; i++)
         if (w == shortcut[i]) return true;
-    return w == launcher;
+    return w == launcher || w == tray;
 }
 
 static void shortcut_draw(int i)
@@ -270,6 +359,7 @@ static void shortcut_draw(int i)
 void desktop_expose(Window w)
 {
     if (w == launcher) launcher_draw();
+    if (w == tray) tray_draw();
     for (int i = 0; i < SHORTCUTS; i++)
         if (w == shortcut[i]) shortcut_draw(i);
 }
@@ -293,6 +383,8 @@ static void shortcut_press(int i, const XButtonEvent *e)
 void desktop_tini(void)
 {
     XDestroyWindow(dpy, launcher);
+    XDestroyWindow(dpy, tray);
+    menu_clear(&menu_tray);
     for (int i = 0; i < SHORTCUTS; i++) XDestroyWindow(dpy, shortcut[i]);
     menu_clear(&menu_logo);
     menu_clear(&menu_machine);
@@ -315,6 +407,10 @@ void desktop_press(const XButtonEvent *e)
             shortcut_press(i, e);
             return;
         }
+    if (e->window == tray) {
+        tray_press(e);
+        return;
+    }
     int cell = e->y / scale / CELL_H;
     if (e->button == Button3) {
         if (cell == 0) menu_open(&menu_logo, e->x_root, e->y_root);
@@ -348,6 +444,13 @@ int desktop_launcher_right(Rect m)
 void desktop_window_menu(Client *c, int rx, int ry, bool keys)
 {
     menu_clear(&menu_window);
+    if (c->hidden) {
+        menu_add(&menu_window, "ウィンドウを出す", ACT_WINDOW, NULL);
+        if (menu_window.n) menu_window.item[0].win = c->win;
+        menu_add(&menu_window, "閉じる", client_blocked(c) ? ACT_DISABLED : ACT_CLOSE, NULL);
+        menu_open(&menu_window, rx, ry);
+        return;
+    }
     if (!c->fixed) {
         static const char *const label[] = {"元の大きさに戻す", "画面全体に広げる", "左半分に広げる", "右半分に広げる"};
         for (Fill how = FILL_NONE; how <= FILL_RIGHT; how++) {  /* いまの状態にする項目は出さない */
@@ -357,6 +460,7 @@ void desktop_window_menu(Client *c, int rx, int ry, bool keys)
             if (menu_window.n > n) menu_window.item[n].win = how;  /* 開いている間に変わっても、表示のとおりにする */
         }
     }
+    menu_add(&menu_window, "隠す", ACT_HIDE, NULL);
     menu_add(&menu_window, "閉じる", ACT_CLOSE, NULL);
     if (keys) menu_open_keys(&menu_window, true, 0);
     else menu_open(&menu_window, rx, ry);
