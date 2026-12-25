@@ -9238,6 +9238,41 @@ def snap_saved(t):
 
 
 @test()
+def snap_saved_elsewhere(t):
+    """別のモニターへドラッグして寄せたものは、登録した画面を開き直しても、そのモニターに広がる"""
+    for name, x, out in (("L", 0, "screen"), ("R", 384, "none")):
+        subprocess.run(["xrandr", "--setmonitor", name, f"384/100x512/130+{x}+0", out], env=t.env(), check=True,
+                       stdout=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(tmp + "/s-x-window")
+        with open(tmp + "/s-x-window/settings", "w") as f:
+            f.write("at-exit 1\n")
+        state_home(t, tmp)
+        open_app(t, "clipboard")
+        clip = app_window(t, "clipboard")
+        x, y, w, h = t.frame(clip)
+        t.drag(x + 60, y + 10, 767, 300)
+        half = t.frame(clip)
+        assert half[0] >= 384 and half[3] == 512, half
+        t.key("Super_L", "Down")
+        eq(t.frame(clip), (x, y, w, h))                 # 登録するまでは、元のモニターに戻る
+        t.drag(x + 60, y + 10, 767, 300)
+        eq(t.frame(clip), half)
+        stop_wm(t)
+        for p in t.procs:
+            p.terminate()
+        wait(lambda: not app_window(t, "clipboard"), "消えない")
+        t.settle(0.3)
+        t.start_wm()
+        wait(lambda: app_window(t, "clipboard"), "開き直さない")
+        t.settle(0.8)
+        eq(t.frame(app_window(t, "clipboard")), half)
+        t.key("Super_L", "Down")
+        nx, _, nw, nh = t.frame(app_window(t, "clipboard"))
+        eq((nx >= 384, nw, nh), (True, w, h))
+
+
+@test()
 def snap_app_maximizes(t):
     """半分に寄せたものを、アプリが最大化すると全体に広がり、やめると元の大きさに戻る"""
     a = t.window(200, 100, "a", pos=(300, 200))
