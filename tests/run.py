@@ -2178,7 +2178,7 @@ def slow_take_focus(t):
 @test()
 def shrink_off_screen(t):
     win = t.window(500, 100, "w", pos=(100, 100))
-    t.drag(400, 110, 0, 110)
+    t.drag(405, 110, 5, 110)                            # 端までは動かさない。広がってしまう
     eq(t.frame(win)[0], -300)
     win.set_wm_normal_hints(flags=Xutil.PMaxSize, max_width=200, max_height=100)
     t.settle()
@@ -2898,7 +2898,7 @@ def small_maximized(t):
 def title_beside_launcher(t):
     """タイトルバーが左端のアイコンの後ろにすべて隠れる位置には置けない"""
     win = t.window(200, 100, "w", pos=(100, 100))
-    t.drag(270, 110, 0, 12)
+    t.drag(275, 110, 5, 12)
     x, y, w, _ = t.frame(win)
     eq((x + w, y), (45 + 16, 2))
     small = t.window(40, 30, "s", pos=(0, 0))
@@ -3016,7 +3016,7 @@ def long_press(t):
     s = t.s
     win = t.window(200 * s, 100 * s, "w", pos=(200 * s, 100 * s), delete=True)
     n = len(t.root.query_tree().children)
-    for x, y, rows in ((300, 110, 2), (700, 400, 2), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
+    for x, y, rows in ((300, 110, 4), (700, 400, 3), (22, 15, len(LOGO))):     # タイトル、背景、左端のアイコン
         t.move(x * s, y * s)
         t.press()
         t.move((x + 1) * s, y * s)                      # 指は少し揺れる
@@ -4828,7 +4828,7 @@ def start_screen_dialog(t):
         def dialog():
             t.move(700 * s, 400 * s)
             t.press(3)
-            t.move(720 * s, (400 + 26) * s)
+            t.move(720 * s, (400 + 42) * s)
             t.settle(0.1)
             t.release(3)
             wait(lambda: app_window(t, "startscreen"), "スタート画面設定が開かない")
