@@ -7551,6 +7551,37 @@ def console_app(t):
         eq(c.typed()[:10], b"\033[<64;2;2M")
 
 
+@test(1, 2)
+def console_symbols(t):
+    """コンソール: 東雲フォントにない記号とブロック"""
+    s = t.s
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Console(t, tmp)
+        symbols = "›⎿⏵⏸⏺◉☐☒⚠✓✔✗✢✳✶✻✽❯‾↩↪∙⋯⧉◐◑◒◓"
+        c.show("\033[?25l\033[2J\033[H☃" + symbols + "\r\n▛▗▔▕╌╎⠁⣿⠀→—")
+        t.move(0, 0)
+        t.settle(0.1)
+        t.grab()
+
+        def cell(row, col):
+            return ["".join(".#"[t.px(c.x + (col * 6 + i) * s, c.y + (row * 14 + j) * s) == K] for i in range(6))
+                    for j in range(14)]
+        seen = [cell(0, i) for i in range(len(symbols) + 1)]    # 先頭の ☃ はフォントになく、〓 になる
+        for i, ch in enumerate(symbols, 1):
+            assert any("#" in r for r in seen[i]) and seen[i] not in seen[:i], ch
+        eq(cell(1, 0), ["######"] * 7 + ["###..."] * 7)
+        eq(cell(1, 1), ["......"] * 7 + ["...###"] * 7)
+        eq(cell(1, 2), ["######"] + ["......"] * 13)
+        eq(cell(1, 3), [".....#"] * 14)
+        eq(cell(1, 4), ["......"] * 6 + ["##.##."] + ["......"] * 7)
+        eq(cell(1, 5), (["..#..."] * 6 + ["......"]) * 2)
+        eq(cell(1, 6), ["......"] + [".##..."] * 2 + ["......"] * 11)
+        eq(cell(1, 7), ["......"] + [".##.##", ".##.##", "......"] * 4 + ["......"])
+        eq(cell(1, 8), ["......"] * 14)
+        eq(cell(1, 9), ["......"] * 4 + ["..#...", "...#..", "#####.", "...#..", "..#..."] + ["......"] * 5)   # 半角の絵
+        eq(cell(1, 10), ["......"] * 6 + ["######"] + ["......"] * 7)
+
+
 @test()
 def console_history(t):
     """コンソール: さかのぼる、大きさの変更、終わり方"""

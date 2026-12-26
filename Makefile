@@ -14,7 +14,7 @@ build/%.o: src/%.c src/sxw.h | build
 
 build/draw.o: build/font12.inc
 
-build/font12.inc: fonts/mkfont.py $(wildcard fonts/*.bdf) | build
+build/font12.inc: fonts/mkfont.py $(wildcard fonts/*.bdf) fonts/symbols.txt | build
 	python3 fonts/mkfont.py fonts > $@.tmp && mv $@.tmp $@
 
 build:

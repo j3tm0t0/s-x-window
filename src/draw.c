@@ -222,6 +222,21 @@ int text_width(const char *s)
     return w;
 }
 
+static void stamp(Canvas *c, int x, int y, const struct glyph *g, enum color col)
+{
+    for (int j = 0; j < 12; j++)
+        for (int i = 0; i < g->w; i++)
+            if (g->row[j] & 0x8000 >> i) dot(c, x + i, y + j, col);
+}
+
+/* 内蔵のフォントでは全角の文字を、半角の絵で描く。絵がないか、設定ファイルのフォントにある文字なら false */
+bool text_half(Canvas *c, int x, int y, uint32_t u, enum color col)
+{
+    const struct glyph *g = search(extra, nextra, u) ? NULL : search(half12, sizeof half12 / sizeof *half12, u);
+    if (g) stamp(c, x, y, g, col);
+    return g;
+}
+
 void text(Canvas *c, int x, int y, int max_w, const char *s, enum color col)
 {
     int end = x + max_w;
@@ -229,9 +244,7 @@ void text(Canvas *c, int x, int y, int max_w, const char *s, enum color col)
         const struct glyph *g = glyph(next_char(&s));
         if (!g) continue;
         if (x + g->w > end) break;
-        for (int j = 0; j < 12; j++)
-            for (int i = 0; i < g->w; i++)
-                if (g->row[j] & 0x8000 >> i) dot(c, x + i, y + j, col);
+        stamp(c, x, y, g, col);
         x += g->w;
     }
 }
