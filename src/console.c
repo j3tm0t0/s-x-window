@@ -748,6 +748,8 @@ static bool ruled(Canvas *v, int x, int y, uint32_t u, enum color c)
         {0x251b, 5}, {0x2523, 11}, {0x252b, 7}, {0x2533, 14}, {0x253b, 13}, {0x254b, 15}, {0x2550, 12}, {0x2551, 3},
         {0x2554, 10}, {0x2557, 6}, {0x255a, 9}, {0x255d, 5}, {0x2560, 11}, {0x2563, 7}, {0x2566, 14}, {0x2569, 13},
         {0x256c, 15}};
+    /* 四分割のブロック。左上 1、右上 2、左下 4、右下 8 */
+    static const uint8_t quadrant[] = {4, 8, 1, 13, 9, 7, 11, 2, 6, 14};
     int mx = x + 2, my = y + 6;
     for (size_t i = 0; i < sizeof t / sizeof *t; i++)
         if (t[i].u == u) {
@@ -765,6 +767,25 @@ static bool ruled(Canvas *v, int x, int y, uint32_t u, enum color c)
         for (int j = 0; j < FH; j++)
             for (int i = 0; i < FW; i++)
                 if (u == 0x2592 ? (i + j) % 2 : ((i + 2 * j) % 4 == 0) == (u == 0x2591)) dot(v, x + i, y + j, c);
+    } else if (u == 0x2594) fill(v, x, y, x + FW - 1, y + FH / 8 - 1, c);
+    else if (u == 0x2595) fill(v, x + FW - 1, y, x + FW - 1, y + FH - 1, c);
+    else if (u >= 0x2596 && u <= 0x259f) {
+        for (int i = 0; i < 4; i++) {
+            int qx = x + i % 2 * (FW / 2), qy = y + i / 2 * (FH / 2);
+            if (quadrant[u - 0x2596] >> i & 1) fill(v, qx, qy, qx + FW / 2 - 1, qy + FH / 2 - 1, c);
+        }
+    } else if ((u >= 0x2504 && u <= 0x250b) || (u >= 0x254c && u <= 0x254f)) {  /* 破線。1 文字を 2～4 つに切る */
+        bool down = u >= 0x254c ? u >= 0x254e : (u - 0x2504) % 4 >= 2;
+        int len = down ? FH : FW, step = len / (u >= 0x254c ? 2 : u >= 0x2508 ? 4 : 3);
+        if (step < 2) step = 2;
+        for (int i = 0; i < len; i++)
+            if (i % step != step - 1) dot(v, down ? mx : x + i, down ? y + i : my, c);
+    } else if (u >= 0x2800 && u <= 0x28ff) {  /* 点字。点は左の列の上から 0、1、2、6、右の列が 3、4、5、7 ビット */
+        static const uint8_t bit[] = {0, 3, 1, 4, 2, 5, 6, 7};
+        for (int i = 0; i < 8; i++) {
+            int px = x + 1 + i % 2 * 3, py = y + 1 + i / 2 * 3;
+            if (u >> bit[i] & 1) fill(v, px, py, px + 1, py + 1, c);
+        }
     } else return false;
     return true;
 }
@@ -779,7 +800,8 @@ static void letter(Canvas *v, int x, int y, const Cell *l, enum color c)
         text(v, x, y + 1, room, s, c);
         return;
     }
-    /* フォントでは全角、端末では半角の文字。横を半分に縮める */
+    /* フォントでは全角、端末では半角の文字。半角の絵がなければ、横を半分に縮める */
+    if (text_half(v, x, y + 1, l->ch, c)) return;
     Canvas one = canvas_new(12, 12, L);
     text(&one, 0, 0, 12, s, K);
     for (int j = 0; j < 12; j++)

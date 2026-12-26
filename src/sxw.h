@@ -139,6 +139,7 @@ void dot(Canvas *c, int x, int y, enum color col);
 int text_width(const char *utf8);
 int text_next(const char **utf8);
 void text(Canvas *c, int x, int y, int max_w, const char *utf8, enum color col);
+bool text_half(Canvas *c, int x, int y, uint32_t u, enum color col);
 void blit(const Canvas *c, Drawable d, int px, int py, int pad);
 
 /* frame.c */
