@@ -31,7 +31,10 @@ static Rect *monitors;
 static Atom *names;  /* モニターの名前。monitors と同じ順 */
 static int nmonitors, rr_event, shape_event = -1000;
 static Window selection_owner;
-static bool running = true, restarting, replaced, fit_scale;  /* fit_scale: 倍率の指定がなく、画面に合わせる */
+static bool running = true, restarting, replaced;
+#ifndef SXW_WAYLAND
+static bool fit_scale;  /* 倍率の指定がなく、画面に合わせる */
+#endif
 
 /* ---- X のエラー ---- */
 
@@ -140,6 +143,7 @@ bool monitor_shows(int x, int y, int w, int keep)
     return false;
 }
 
+#ifndef SXW_WAYLAND
 /* 拡大の倍率を決める。Xft.dpi の指定があればそれに合わせ、なければ画面の ppi から求める */
 static int auto_scale(void)
 {
@@ -162,6 +166,7 @@ static int auto_scale(void)
     while (s > 1 && width / s < 640) s--;
     return s < 1 ? 1 : s;
 }
+#endif
 
 /* ---- 起動 ---- */
 
@@ -502,7 +507,9 @@ static void screen_changed(XEvent *e)
     client_screen_changed();
     ewmh_geometry();
     /* 外部モニターなどで倍率が変わるときは、起動し直して描き直す */
+#ifndef SXW_WAYLAND
     if (fit_scale && auto_scale() != scale) restart();
+#endif
 }
 
 static void handle(XEvent *e)
@@ -664,6 +671,9 @@ int main(int argc, char **argv)
     int want_scale = 0;
     const char *config = getenv("SXW_CONFIG");
     setlocale(LC_ALL, "");
+#ifdef SXW_WAYLAND
+    (void)app_arg;
+#endif
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') a++;
@@ -686,25 +696,47 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-help")) return usage(stdout), 0;
         else return usage(stderr), 2;
     }
+#ifdef SXW_WAYLAND
+    if (app) return wayland_app(argv);
+#endif
+#ifdef SXW_WAYLAND
+    const int scale_arg = want_scale;
+#endif
     if (!(dpy = XOpenDisplay(display))) {
+#ifdef SXW_WAYLAND
+        fputs("s-x-window: Wayland の画面を始められない\n", stderr);
+#else
         fputs("s-x-window: X サーバーに接続できない\n", stderr);
+#endif
         return 1;
     }
+#ifndef SXW_WAYLAND
     /* メニューから起動するアプリのため。Wayland のセッションの中で動いていても、こちらの画面に開かせる */
     setenv("DISPLAY", DisplayString(dpy), 1);
     setenv("GDK_BACKEND", "x11", 1);
     setenv("QT_QPA_PLATFORM", "xcb", 1);
     unsetenv("WAYLAND_DISPLAY");
+#endif
     screen = DefaultScreen(dpy);
     root = DefaultRootWindow(dpy);
     XSetErrorHandler(on_error);
     intern_atoms();
+#ifdef SXW_WAYLAND
+reload:  /* 「再起動」。プロセスを替えるとアプリもすべて終わるので、設定を読み直すだけにする */
+    config_reset();
+#endif
     keys_defaults();
     config_load(config);
+#ifndef SXW_WAYLAND
     if (!want_scale && app && getenv("SXW_SCALE")) want_scale = atoi(getenv("SXW_SCALE"));
+#endif
     if (want_scale < 1 || want_scale > 8) want_scale = conf.scale;
+#ifdef SXW_WAYLAND
+    scale = wayland_scale(want_scale, conf.app_scale);
+#else
     fit_scale = !want_scale;
     scale = want_scale ? want_scale : auto_scale();
+#endif
     char self[4096];
     ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
     if (len > 0) {
@@ -712,13 +744,19 @@ int main(int argc, char **argv)
         char *gone = strstr(self, " (deleted)");  /* 入れ替えた新しい実行ファイルを使う */
         if (gone && !gone[10]) *gone = 0;
     } else snprintf(self, sizeof self, "%s", argv[0]);
+#ifdef SXW_WAYLAND
+    setenv("SXW_SELF", wayland_x_program(), 1);
+#else
     setenv("SXW_SELF", self, 1);
+#endif
+#ifndef SXW_WAYLAND
     if (app) {
         read_monitors();  /* メニューの位置を決めるため */
         int r = app_main(app, app_arg);
         if (r < 0) fprintf(stderr, "s-x-window: %s という付属アプリはない\n", app);
         return r < 0 ? 2 : r;
     }
+#endif
     fcntl(ConnectionNumber(dpy), F_SETFD, FD_CLOEXEC);
     char num[16];
     snprintf(num, sizeof num, "%d", scale);
@@ -800,7 +838,11 @@ int main(int argc, char **argv)
             if (si.ssi_signo == SIGCHLD) {
                 pid_t pid;
                 int status;
+#ifdef SXW_WAYLAND
+                while ((pid = wayland_reap(&status)) > 0) {
+#else
                 while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+#endif
                     volume_reaped(pid, status);
                     power_reaped(pid, status);
                     session_reaped(pid, status);
@@ -843,6 +885,17 @@ int main(int argc, char **argv)
     while (XCheckTypedEvent(dpy, MapRequest, &late)) XMapWindow(dpy, late.xmaprequest.window);
     untrap_errors();
     XUngrabServer(dpy);
+#ifdef SXW_WAYLAND
+    if (restarting) {
+        close(sfd);
+        setenv("SXW_RESTARTED", "1", 1);
+        session_carry(true);
+        want_scale = scale_arg;
+        restarting = false;
+        running = true;
+        goto reload;
+    }
+#endif
     XCloseDisplay(dpy);
     if (restarting) {
         sigdelset(&set, SESSION_SIGNAL);  /* 登録の要求は、止めたまま次に渡す。外すと、届いたときに終わってしまう */

@@ -5,7 +5,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-Config conf = {.announce = true, .beside = true, .snap = true};
+#define DEFAULTS {.announce = true, .beside = true, .snap = true}
+Config conf = DEFAULTS;
+
+#ifdef SXW_WAYLAND
+void config_reset(void)
+{
+    menu_clear(&conf.apps);
+    menu_clear(&conf.desktop);
+    menu_clear(&conf.startup);
+    conf = (Config)DEFAULTS;
+    keys_reset();
+    draw_reset();
+}
+#endif
 
 static const char *file;
 static int line;
@@ -114,6 +127,12 @@ static void parse(char *p)
         if (!strcmp(v, "auto")) conf.scale = 0;
         else if (v[0] >= '1' && v[0] <= '8' && !v[1]) conf.scale = v[0] - '0';
         else bad("倍率は auto か 1 から 8 で書く", v);
+    } else if (!strcmp(key, "app-scale")) {  /* Wayland 版だけが使う */
+        char *v = word(&p);
+        if (extra(p)) return;
+        if (!strcmp(v, "same")) conf.app_scale = 0;
+        else if (v[0] >= '1' && v[0] <= '8' && !v[1]) conf.app_scale = v[0] - '0';
+        else bad("アプリの倍率は same か 1 から 8 で書く", v);
     } else if (!strcmp(key, "announce-scale")) {
         char *v = word(&p);
         if (!extra(p) && !yes(v, &conf.announce)) bad("yes か no で書く", v);

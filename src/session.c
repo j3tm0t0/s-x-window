@@ -20,6 +20,11 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
+#ifdef SXW_WAYLAND
+#define SCREEN_FILE "screen-wayland"  /* X 版では開けないアプリがあるので、分ける */
+#else
+#define SCREEN_FILE "screen"
+#endif
 #define SAVE_AFTER 2000    /* 最後に変わってから書くまでのミリ秒 */
 #define WAIT_FOR 60000     /* 開き直したウィンドウを待つミリ秒 */
 
@@ -767,6 +772,12 @@ static bool bundled(long pid)
     static const char gone[] = " (deleted)";
     char exe[2][4096];
     for (int i = 0; i < 2; i++) {
+#ifdef SXW_WAYLAND
+        if (i) {
+            snprintf(exe[i], sizeof exe[i], "%s", wayland_x_program());
+            continue;
+        }
+#endif
         if (!link_of(i ? getpid() : pid, "exe", exe[i], sizeof exe[i])) return false;
         const size_t n = strlen(exe[i]), l = sizeof gone - 1;
         if (n > l && !strcmp(exe[i] + n - l, gone)) exe[i][n - l] = 0;
@@ -1136,7 +1147,7 @@ bool session_save(void)
         }
         free(used);
     }
-    bool ok = f && !fclose(f) && list && pids && write_file("screen", data, len);
+    bool ok = f && !fclose(f) && list && pids && write_file(SCREEN_FILE, data, len);
     if (!ok) perror("s-x-window: 画面を登録できない");
     free(data);
     free(list);
@@ -1444,7 +1455,7 @@ void session_restore(void)
     size_t cap = 0;
     ssize_t n;
     if (!knows_pids()) return;  /* どれがもう開いているかも、開いたものがどれかも分からない */
-    FILE *f = path(p, sizeof p, "screen", false) ? fopen(p, "re") : NULL;
+    FILE *f = path(p, sizeof p, SCREEN_FILE, false) ? fopen(p, "re") : NULL;
     if (!f) return;
     int last = 0;
     while ((n = getline(&line, &cap, f)) > 0) {

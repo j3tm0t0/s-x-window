@@ -2,7 +2,7 @@
 
 「えせえっくす うぃんどう」と読む。
 
-SHARP X68000 の GUI「SX-Window」の見た目と操作を再現する、X Window System 用のウィンドウマネージャ。Ubuntu 26.04 LTS で動かす。開発中。
+SHARP X68000 の GUI「SX-Window」の見た目と操作を再現する、X Window System 用のウィンドウマネージャ。Ubuntu 26.04 LTS で動かす。Wayland で動く [Wayland 版](#wayland-版)もあり、Raspberry Pi OS でも使える。開発中。
 
 ![s-x-window の画面。付属のコンソール、ファイルの一覧、文書編集、時計、電卓を開いている](docs/screenshot.png)
 
@@ -51,9 +51,83 @@ dpkg-buildpackage -us -uc -b
 
 - 動いているデスクトップ環境のウィンドウマネージャと入れ替える: 端末から `s-x-window -replace` を実行する。デスクトップ環境が背景を描いているときは、SX-Window の背景と左端のアイコンが隠れる。Xfce では、先に `xfdesktop --quit` を実行すると見える
 
-どの方法でも、X.Org の X サーバー (`xserver-xorg`) が要る。Wayland のセッションでは動かない。
+どの方法でも、X.Org の X サーバー (`xserver-xorg`) が要る。Wayland で使うときは、次の [Wayland 版](#wayland-版)を使う。
 
 終了するには、左端の SX のロゴを右クリックし、「終了」を選び、続けて開くメニューで「ログアウト」を選ぶ。同じメニューで、スリープ、パソコンの再起動、電源を切ることもできる。オプションと設定ファイルの説明は `man s-x-window` でも読める。
+
+## Wayland 版
+
+`s-x-window-wayland` は、枠、メニュー、操作を X 版と同じコードで動かす、Wayland のコンポジタ。[foot](https://codeberg.org/dnkl/foot) などの Wayland のアプリに、SX-Window の枠が付く。X のアプリと付属アプリは、Xwayland で動く。deb パッケージには、まだ入っていない。
+
+[wlroots](https://gitlab.freedesktop.org/wlroots/wlroots) 0.19 が要る (Ubuntu 26.04 と、trixie の Raspberry Pi OS で、パッケージから入る)。
+
+```sh
+sudo apt install build-essential pkg-config python3 libx11-dev libxext-dev libxrandr-dev libxres-dev \
+    libwlroots-0.19-dev libwayland-dev wayland-protocols libxkbcommon-dev libinput-dev libxcb-ewmh-dev libxcb-icccm4-dev \
+    foot xwayland
+make wayland
+sudo make install-wayland        # /usr/local に、X 版と一緒に入る
+# ログイン画面のセッションの一覧に出す
+sudo install -D -m644 data/s-x-window-wayland.desktop /usr/share/wayland-sessions/s-x-window-wayland.desktop
+```
+
+起動する方法:
+
+- ログイン画面のセッションの一覧で「S-X-Window (Wayland)」を選ぶ
+- コンソール (Ctrl+Alt+F3 など) でログインし、`s-x-window-wayland` を実行する。入れる前に試すときは `build/s-x-window-wayland`
+- ほかのデスクトップ環境の端末から実行すると、その中のウィンドウとして動く
+
+オプションと設定ファイルは X 版と同じものを使う。本体のアイコンの右クリックで開くメニューの先頭に「端末」(foot) が加わる。foot をキーで開き、日本語も入力するには、設定ファイルに次のように書く。
+
+```
+bind Super+Return exec foot
+startup fcitx5 -d
+```
+
+高精細の画面では、全体を拡大するので、アプリの文字も大きくなる。枠、メニュー、アイコン、付属アプリは拡大したまま、ほかのアプリを等倍にするには、設定ファイルに `app-scale 1` と書く。
+
+Raspberry Pi など、スリープに対応していないパソコンでは、電源ボタンで画面をロックして消す。ロックには swaylock を使うので、入れておく (`sudo apt install swaylock`)。キーかマウスの操作でまた点くので、ログインのパスワードを入力して Enter を押すと、元の画面に戻る。
+
+キー配列は `/etc/default/keyboard` に従う。環境変数 `XKB_DEFAULT_LAYOUT`、`XKB_DEFAULT_OPTIONS` などがあれば、そちらを使う。X 版との違いは[仕様書](docs/spec.md#wayland-版)にまとめてある。
+
+### Raspberry Pi OS
+
+Raspberry Pi OS (trixie、64 ビット) の例。Raspberry Pi 5 と 1920×1200 の画面で確かめた。[Releases](https://github.com/j3tm0t0/s-x-window/releases/latest) の deb は amd64 用なので、ソースからビルドする。パッケージは上の Ubuntu と同じ。日本語入力には、次も入れる。
+
+```sh
+sudo apt install fcitx5 fcitx5-mozc fonts-noto-cjk
+```
+
+上の手順で `make wayland` と `sudo make install-wayland` を実行し、セッションの一覧に出したら、`~/.config/s-x-window/config` を書く。
+
+```
+# ログインしたら日本語入力を始める
+startup fcitx5 -d
+
+# 枠やアイコンは画面に合わせて拡大し、foot やブラウザは等倍にする
+app-scale 1
+
+# Super+Enter で foot を開く
+bind Super+Return exec foot
+
+# 日本語入力の切り替えに Alt+Space を使うときは、ウィンドウのメニューの割り当てを外す
+bind Alt+space none
+```
+
+パソコンを起動したときに、標準のデスクトップの代わりに開くには、自動ログインのセッションを替える。`raspi-config` で、デスクトップに自動ログインするようにしておく。
+
+```sh
+sudo cp -p /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.bak
+sudo sed -i 's/^autologin-session=.*/autologin-session=s-x-window-wayland/' /etc/lightdm/lightdm.conf
+sudo reboot
+```
+
+元に戻すには、Ctrl+Alt+F2 などでコンソールを開き、次を実行する。`raspi-config` で自動ログインの設定を変えたときも、標準のデスクトップに戻ることがある。
+
+```sh
+sudo cp -p /etc/lightdm/lightdm.conf.bak /etc/lightdm/lightdm.conf
+sudo systemctl restart lightdm
+```
 
 ## ビルド
 
@@ -108,6 +182,9 @@ snap-to-edges no
 
 # 倍率をアプリに知らせない
 announce-scale no
+
+# Wayland 版で、アプリだけの倍率を決める (1–8)。既定の same なら scale と同じ
+app-scale 1
 ```
 
 倍率が 2 以上のときは、s-x-window がアプリに倍率を知らせるため、テーマやフォントを設定するプログラム (xfsettingsd など) を後から起動しても動かないことがある。そのときは `announce-scale no` を指定する。
@@ -123,10 +200,19 @@ sudo apt install xvfb python3-xlib python3-pil xterm x11-apps x11-xserver-utils 
 make check
 ```
 
+Wayland 版は、画面のない状態で動かして、foot の操作、キー入力、Xwayland、画面のロックなどを確かめる。
+
+```sh
+sudo apt install foot xwayland grim wl-clipboard swaylock wlopm python3-pil fonts-liberation
+make check-wayland
+```
+
 ## 権利
 
-`fonts/` の東雲フォントを除き、MIT ライセンス ([LICENSE](LICENSE)) で公開する。
+`fonts/` の東雲フォントと `wayland/protocol/` を除き、MIT ライセンス ([LICENSE](LICENSE)) で公開する。
 
 シャープのプログラム、ROM、フォント、アイコン画像は含まない。
 
 `fonts/` の東雲フォントはパブリックドメイン ([LICENSE.shinonome](fonts/LICENSE.shinonome))。
+
+`wayland/protocol/` の XML は wlroots などのもので、ライセンスは各ファイルの中にある。

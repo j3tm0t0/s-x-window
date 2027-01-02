@@ -282,6 +282,9 @@ static void add_own(Menu *m, const char *label, const char *name)
 
 static void add_default_apps(void)
 {
+#ifdef SXW_WAYLAND
+    add_app("端末", CMDS("foot", "x-terminal-emulator"));
+#endif
     add_own(&menu_machine, "文書編集", "edit");
     add_own(&menu_machine, "コンソール", "console");
     add_own(&menu_machine, "文字選択", "chars");
@@ -309,7 +312,7 @@ static void build_menus(void)
     menu_add(&menu_logo, "再起動", ACT_RESTART, NULL);
     menu_add(&menu_logo, "終了", ACT_QUIT, NULL);
 
-    menu_add(&menu_quit, "スリープ", ACT_SUSPEND, NULL);
+    if (power_can_suspend()) menu_add(&menu_quit, "スリープ", ACT_SUSPEND, NULL);
     menu_add(&menu_quit, "ログアウト", ACT_LOGOUT, NULL);
     menu_add(&menu_quit, "パソコンを再起動", ACT_END, "exec systemctl reboot");
     menu_add(&menu_quit, "電源を切る", ACT_END, "exec systemctl poweroff");

@@ -79,6 +79,13 @@ const char *keys_bind(const char *key, const char *action, const char *cmd)
     return NULL;
 }
 
+#ifdef SXW_WAYLAND
+void keys_reset(void)
+{
+    while (nbind) free(bind[--nbind].cmd);
+}
+#endif
+
 void keys_defaults(void)
 {
     static const char *const def[][2] = {

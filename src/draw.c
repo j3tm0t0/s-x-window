@@ -17,10 +17,11 @@ struct glyph {
 unsigned long pixel[NCOLORS];
 Cursor cursor_arrow;
 
-static uint8_t rgb[NCOLORS][3] = {
-    [K] = {0x03, 0x03, 0x03}, [D] = {0x75, 0x7c, 0x7c}, [L] = {0xaa, 0xb9, 0xb9},
-    [W] = {0xde, 0xee, 0xee}, [G] = {0x03, 0xee, 0x03},
-};
+#define PALETTE { \
+    [K] = {0x03, 0x03, 0x03}, [D] = {0x75, 0x7c, 0x7c}, [L] = {0xaa, 0xb9, 0xb9}, \
+    [W] = {0xde, 0xee, 0xee}, [G] = {0x03, 0xee, 0x03}, \
+}
+static uint8_t rgb[NCOLORS][3] = PALETTE;
 
 void draw_color(int i, int r, int g, int b)
 {
@@ -101,6 +102,15 @@ static struct glyph *extra;  /* 設定ファイルで指定したフォント。
 static int nextra, room;
 
 static const struct glyph *search(const struct glyph *t, size_t n, uint32_t u);
+
+#ifdef SXW_WAYLAND
+void draw_reset(void)
+{
+    static const uint8_t def[NCOLORS][3] = PALETTE;
+    memcpy(rgb, def, sizeof rgb);
+    nextra = 0;
+}
+#endif
 
 static uint16_t to_unicode(iconv_t cd, unsigned int code)
 {

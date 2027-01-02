@@ -263,6 +263,7 @@ pid_t spawn(const char *cmd);  /* 実行したプロセス。できなければ 
 /* config.c */
 typedef struct {
     int scale;             /* 0 なら画面に合わせる */
+    int app_scale;         /* Wayland 版で、アプリを拡大する倍率。0 なら scale と同じ */
     bool announce;         /* 倍率をアプリに知らせる */
     bool beside;           /* 最大化するとき、左端のアイコンを避ける */
     bool snap;             /* 画面の端までドラッグしたとき、広げる */
@@ -284,7 +285,8 @@ bool keys_handles_power(void);  /* XF86PowerOff に操作を割り当ててあ�
 /* power.c */
 void power_update(void);
 bool power_wake_press(void);
-void power_suspend(void);
+bool power_can_suspend(void);
+void power_suspend(void);  /* スリープできなければ、画面をロックして消す */
 bool power_inhibited(Time time);  /* その時刻に、logind の電源ボタンの処理を止めていた */
 bool power_defers(Time time);     /* その時刻の電源ボタンは logind に任せる */
 int power_fd(void);
@@ -420,7 +422,8 @@ int console_main(const char *command);
 /* edit.c */
 int edit_main(const char *path);
 
-/* files.c */
+/* icons.c */
+void draw_box(Canvas *v, int x0, int y0, int x1, int y1, enum color face);
 void draw_paper(Canvas *v, int x, int y);
 void draw_home(Canvas *v, int x, int y);
 void draw_cleaner(Canvas *v, int x, int y);
@@ -465,4 +468,17 @@ void drag_check(void);
 void drag_forget_click(void);
 void drag_refresh(Client *c);
 void drag_client_gone(const Client *c);
+
+#ifdef SXW_WAYLAND
+/* Wayland 版 (wayland/)。X 版のソースのうち、差し替えが要るところから呼ぶ */
+int wayland_app(char **argv);              /* 付属アプリは X 版の実行ファイルを起動する */
+const char *wayland_x_program(void);       /* X 版の実行ファイル */
+int wayland_scale(int want, int app);      /* 枠などとアプリの倍率。0 なら画面に合わせる。自分で拡大して描く倍率を返す */
+void wayland_clip(Rect m, int *l, int *t, int *r, int *b);  /* モニター m の、layer-shell のパネルを除いた範囲 */
+void wayland_blank(void);                  /* 画面をロックして消す */
+pid_t wayland_reap(int *status);           /* 終わった子。Xwayland は wlroots に任せる */
+void config_reset(void);                   /* 設定を既定に戻す。プロセスを替えずに読み直すため */
+void keys_reset(void);
+void draw_reset(void);
+#endif
 #endif

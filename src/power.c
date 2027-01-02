@@ -1,4 +1,5 @@
-/* 電源ボタン。s-x-window が動いている間は、logind に電源ボタンを処理させず、押されたらスリープする */
+/* 電源ボタン。s-x-window が動いている間は、logind に電源ボタンを処理させず、押されたらスリープする。
+   スリープできないパソコンでは、画面をロックして消す */
 #define _GNU_SOURCE
 #include "sxw.h"
 #include <signal.h>
@@ -7,6 +8,7 @@
 #include <time.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -161,6 +163,18 @@ static long long clock_ms(clockid_t id)
 static long long asked = -1;  /* スリープを指示した時刻 (CLOCK_MONOTONIC)。-1 なら指示していない */
 static long long asked_gap;   /* そのときの CLOCK_BOOTTIME と CLOCK_MONOTONIC の差 */
 
+/* カーネルがスリープに対応しているか。Raspberry Pi などは対応していない。logind も同じファイルを見て決める */
+bool power_can_suspend(void)
+{
+    const char *path = getenv("SXW_POWER_STATE");  /* 試験で使う */
+    char s[128] = "";
+    FILE *f = fopen(path ? path : "/sys/power/state", "re");
+    if (!f) return false;
+    if (!fgets(s, sizeof s, f)) *s = 0;
+    fclose(f);
+    return strstr(s, "mem") || strstr(s, "standby") || strstr(s, "freeze");
+}
+
 void power_suspend(void)
 {
     /* 押し続けたキーで、続けて指示しない。グラブを放すので、オートリピートを離したことが届かず、
@@ -178,9 +192,17 @@ void power_suspend(void)
     XUngrabPointer(dpy, CurrentTime);  /* 枠でボタンを押したままのドラッグは、ボタンを押したときの自動のグラブ */
     hold_cancel();
     XSync(dpy, False);
+    const bool can = power_can_suspend();
+#ifdef SXW_WAYLAND
+    if (!can) {
+        wayland_blank();
+        return;
+    }
+#endif
     asked = clock_ms(CLOCK_MONOTONIC);
     asked_gap = clock_ms(CLOCK_BOOTTIME) - asked;
-    spawn("exec systemctl suspend");
+    /* 消してすぐにボタンを離すと、また点くので、少し待つ */
+    spawn(can ? "exec systemctl suspend" : "loginctl lock-session; sleep 1; exec xset dpms force off");
 }
 
 /* 電源ボタンの押下を、スリープの指示の直後か復帰させた押下として捨てるなら真 */

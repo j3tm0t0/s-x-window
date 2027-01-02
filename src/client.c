@@ -1744,6 +1744,9 @@ Rect work_area(Rect m)
         if (col && s[2] > t && s[2] <= m.y + m.h * 3 / 4) t = s[2];
         if (col2 && s[3] > 0 && bottom < b && bottom >= m.y + m.h / 4) b = bottom;
     }
+#ifdef SXW_WAYLAND
+    wayland_clip(m, &l, &t, &r, &b);
+#endif
     if (r - l < m.w / 4 || b - t < m.h / 4) return (Rect){left, m.y, m.x + m.w - left, m.h};  /* 合わせると狭すぎるとき */
     return (Rect){l, t, r - l, b - t};
 }
