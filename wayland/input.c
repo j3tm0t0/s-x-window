@@ -74,6 +74,12 @@ static KeyCode held;                  /* 繰り返しているキー */
 
 static void push(Input i)
 {
+    /* 消えている画面を点けた操作は、そこで捨てる。見えないまま、ロックのパスワードなどに入力しないようにする */
+    const bool press = (i.type == KEY || i.type == BUTTON) && i.down;
+    if ((press || i.type == AXIS || i.type == MOTION) && sv_wake(i.type == MOTION) && i.type != MOTION) {
+        wlr_idle_notifier_v1_notify_activity(idle, sv.seat);
+        return;
+    }
     if (nqueue == room) {
         Input *p = realloc(queue, (room ? room * 2 : 64) * sizeof *p);
         if (!p) return;
@@ -373,6 +379,12 @@ static void do_key(const Input *i)
     /* キー配列の違う仮想キーボードのキーは、番号の意味が違うので、割り当てとは比べない */
     const bool ours = !ime && wlr_keyboard_keymaps_match(i->from->kb->keymap, keymap);
     if (i->down) {
+        /* ロックしている間も、スリープできないパソコンの電源ボタンでは、また画面を消す */
+        if (ours && sv.locked && xkb_state_key_get_one_sym(i->from->kb->xkb_state, k) == XKB_KEY_XF86PowerOff &&
+            x_key_grabbed(k, i->state) && !power_can_suspend()) {
+            wayland_blank();
+            return;
+        }
         if (ours && !sv.locked && (wm_has_keys() || x_key_grabbed(k, i->state))) {
             if (!wm_has_keys()) passive = k;
             post_key(true, k, i->state, x_now());

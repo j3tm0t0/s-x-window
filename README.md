@@ -86,6 +86,8 @@ startup fcitx5 -d
 
 高精細の画面では、全体を拡大するので、アプリの文字も大きくなる。枠、メニュー、アイコン、付属アプリは拡大したまま、ほかのアプリを等倍にするには、設定ファイルに `app-scale 1` と書く。
 
+Raspberry Pi など、スリープに対応していないパソコンでは、電源ボタンで画面をロックして消す。ロックには swaylock を使うので、入れておく (`sudo apt install swaylock`)。キーかマウスの操作でまた点くので、ログインのパスワードを入力して Enter を押すと、元の画面に戻る。
+
 キー配列は `/etc/default/keyboard` に従う。環境変数 `XKB_DEFAULT_LAYOUT`、`XKB_DEFAULT_OPTIONS` などがあれば、そちらを使う。X 版との違いは[仕様書](docs/spec.md#wayland-版)にまとめてある。
 
 ### Raspberry Pi OS
@@ -201,7 +203,7 @@ make check
 Wayland 版は、画面のない状態で動かして、foot の操作、キー入力、Xwayland、画面のロックなどを確かめる。
 
 ```sh
-sudo apt install foot xwayland grim wl-clipboard swaylock python3-pil fonts-liberation
+sudo apt install foot xwayland grim wl-clipboard swaylock wlopm python3-pil fonts-liberation
 make check-wayland
 ```
 

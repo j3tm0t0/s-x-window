@@ -129,6 +129,7 @@ While s-x-window runs, it asks systemd-logind not to handle the power button
 .RB ( "systemd-inhibit \-\-what=handle\-power\-key" ),
 unless the key is bound to
 .BR none .
+On machines that cannot suspend, lock and turn off the screen instead.
 .SH CONFIGURATION
 One setting per line. Lines that start with # are ignored. Wrong lines are
 reported on standard error and skipped. Choose \(lq再起動\(rq (restart) in the

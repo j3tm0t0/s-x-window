@@ -33,7 +33,7 @@ def wait(cond, what, t=10):
 
 
 class Session:
-    def __init__(self, *args, outputs=1, conf=""):
+    def __init__(self, *args, outputs=1, conf="", suspend=True):
         self.home = tempfile.mkdtemp(prefix="sxw-wl-")
         self.run_dir = self.home + "/run"
         os.mkdir(self.run_dir, 0o700)
@@ -46,6 +46,15 @@ class Session:
         self.env.update(HOME=self.home, XDG_RUNTIME_DIR=self.run_dir, WLR_BACKENDS="headless", WLR_RENDERER="pixman", SHELL="/bin/sh",
                         WLR_HEADLESS_OUTPUTS=str(outputs), XKB_DEFAULT_LAYOUT="us", LC_ALL="C.UTF-8")
         self.env["ASAN_OPTIONS"] = "detect_leaks=0:" + os.environ.get("ASAN_OPTIONS", "")
+        # 動かしている機械をスリープさせず、logind の電源ボタンの処理も止めない
+        os.mkdir(self.home + "/bin")
+        for name, body in (("systemctl", "exit 0"), ("systemd-inhibit", 'while [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"')):
+            with open(f"{self.home}/bin/{name}", "w") as f:
+                f.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(f"{self.home}/bin/{name}", 0o755)
+        with open(self.home + "/state", "w") as f:
+            f.write("freeze mem\n" if suspend else "\n")
+        self.env.update(PATH=self.home + "/bin:" + self.env["PATH"], SXW_POWER_STATE=self.home + "/state")
         self.kids = []
         self.log = open(self.home + "/log", "w+")
         self.wm = subprocess.Popen([WM, *args], env=self.env, stdout=self.log, stderr=self.log)
@@ -227,6 +236,9 @@ def lock(t):
     t.foot("a")
     p = t.spawn("swaylock", "-c", "204020")
     wait(lambda: t.px(300, 200) == (0x20, 0x40, 0x20), "ロックしない")
+    im = t.grab()
+    assert any(im.getpixel((640, y)) != (0x20, 0x40, 0x20) for y in range(520, 560)), "パスワードの案内が出ない"
+    im.save(os.environ.get("SXW_SHOT", "/dev/null"), "PNG")
     t.input("key", "z", "key", "enter")
     p.kill()
     wait(lambda: t.px(300, 200) == (0, 0, 0), "ロックのプログラムが落ちると、画面が見える")
@@ -238,6 +250,41 @@ def lock(t):
     t.input("key", "y", "key", "enter")
     wait(lambda: t.read("a.in"), "解除した後に入力できない")
     assert t.read("a.in") == "y\n", t.read("a.in")
+
+
+@test
+def blank(t):
+    """スリープできない機械の電源ボタンは、画面をロックして消す。点けた操作は捨てる"""
+    def lit():
+        out = subprocess.run(["wlopm"], env=t.env, check=True, capture_output=True, text=True, timeout=10).stdout
+        return [line.split()[-1] for line in out.splitlines()]
+
+    os.makedirs(t.home + "/.config/swaylock")
+    with open(t.home + "/.config/swaylock/config", "w") as f:
+        f.write("color=204020\n")
+    t.foot("a")
+    size = t.size("a")
+    assert lit() == ["on", "on"], lit()
+    t.input("key", "power")
+    wait(lambda: lit() == ["off", "off"], "画面を消さない")
+    time.sleep(1)
+    t.input("key", "z")
+    wait(lambda: lit() == ["on", "on"], "キーで点かない")
+    wait(lambda: t.px(300, 200) == (0x20, 0x40, 0x20), "ロックしていない")
+    t.input("key", "power")
+    wait(lambda: lit() == ["off", "off"], "ロックしている間の電源ボタンで消さない")
+    time.sleep(1)
+    t.input("move", 300, 200)
+    wait(lambda: lit() == ["on", "on"], "ポインターを動かしても点かない")
+    subprocess.run(["pkill", "-USR1", "-P", str(t.wm.pid), "-x", "swaylock"], check=True)
+    wait(lambda: t.px(300, 200) == FOOT, "解除できない")
+    t.input("key", "y", "key", "enter")
+    wait(lambda: t.read("a.in"), "解除した後に入力できない")
+    assert t.read("a.in") == "y\n", t.read("a.in")
+    assert t.size("a") == size, "ウィンドウの大きさが変わった"
+
+
+blank.session = {"outputs": 2, "suspend": False}
 
 
 @test

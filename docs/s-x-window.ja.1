@@ -131,7 +131,7 @@ startx /etc/X11/Xsession s\-x\-window
 .B "systemd\-inhibit \-\-what=handle\-power\-key"
 で systemd-logind に電源ボタンを処理させない。割り当てを
 .B none
-にしたときは、logind が処理する。
+にしたときは、logind が処理する。スリープに対応していないパソコンでは、代わりに画面をロックして消す。
 .SH 設定
 設定を 1 行に 1 つずつ書く。# で始まる行は読み飛ばす。誤りのある行は、標準エラー出力に理由を表示して読み飛ばす。
 設定の変更は、SX のロゴを右クリックし、「再起動」を選ぶと反映される。

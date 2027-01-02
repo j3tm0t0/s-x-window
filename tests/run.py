@@ -42,6 +42,9 @@ with open(FAKE_BIN + "/systemd-inhibit", "w") as f:
     f.write('#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nPATH=$PATH:/usr/bin:/bin exec "$@"\n')
 with open(FAKE_BIN + "/systemctl", "w") as f:      # 試験の誤りで、動かしている機械をスリープさせない
     f.write("#!/bin/sh\nexit 0\n")
+with open(FAKE_BIN + "/state", "w") as f:          # スリープに対応していない機械でも、対応しているとして確かめる
+    f.write("freeze mem\n")
+os.environ["SXW_POWER_STATE"] = FAKE_BIN + "/state"
 for name in ("systemd-inhibit", "systemctl"):
     os.chmod(f"{FAKE_BIN}/{name}", 0o755)
 
@@ -7920,6 +7923,34 @@ def power_key_and_quit_menu(t):
         eq(t.wm.wait(10), 0)
         wait(lambda: proc_state(pid) in (None, "Z"),  # 親が終わった後の子は、コンテナの PID 1 が回収しないとゾンビで残る
              lambda: f"終了しても logind の処理を止めたまま (状態 {proc_state(pid)})")
+    power_end(t)
+
+
+@test()
+def power_key_without_suspend(t):
+    """スリープに対応していない機械では、電源ボタンで画面をロックして消す。「終了」に「スリープ」を出さない"""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("loginctl", "xset"):
+            with open(f"{tmp}/{name}", "w") as f:
+                f.write(f'#!/bin/sh\necho "{name} $*" >> {shlex.quote(tmp + "/blank")}\n')
+            os.chmod(f"{tmp}/{name}", 0o755)
+            runnable(f"{tmp}/{name}")
+        old = os.environ["SXW_POWER_STATE"]
+        os.environ["SXW_POWER_STATE"] = "/dev/null"
+        try:
+            power_session(t, tmp)
+            volume_key(t, XF86_POWER)
+            wait(lambda: os.path.exists(tmp + "/blank") and open(tmp + "/blank").read() == "loginctl lock-session\nxset dpms force off\n",
+                 "画面をロックして消さない")
+            assert not os.path.exists(tmp + "/log"), "スリープしようとする"
+            t.press_menu(22, 15, LOGO["終了"])
+            t.settle(0.3)
+            eq(menu_rect(t)[3], (16 * 3 + 4) * t.s)
+            t.key("Escape")
+            t.wm.send_signal(signal.SIGTERM)
+            eq(t.wm.wait(10), 0)
+        finally:
+            os.environ["SXW_POWER_STATE"] = old
     power_end(t)
 
 

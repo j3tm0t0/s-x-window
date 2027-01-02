@@ -285,7 +285,8 @@ bool keys_handles_power(void);  /* XF86PowerOff に操作を割り当ててあ�
 /* power.c */
 void power_update(void);
 bool power_wake_press(void);
-void power_suspend(void);
+bool power_can_suspend(void);
+void power_suspend(void);  /* スリープできなければ、画面をロックして消す */
 bool power_inhibited(Time time);  /* その時刻に、logind の電源ボタンの処理を止めていた */
 bool power_defers(Time time);     /* その時刻の電源ボタンは logind に任せる */
 int power_fd(void);
@@ -474,6 +475,7 @@ int wayland_app(char **argv);              /* 付属アプリは X 版の実行�
 const char *wayland_x_program(void);       /* X 版の実行ファイル */
 int wayland_scale(int want, int app);      /* 枠などとアプリの倍率。0 なら画面に合わせる。自分で拡大して描く倍率を返す */
 void wayland_clip(Rect m, int *l, int *t, int *r, int *b);  /* モニター m の、layer-shell のパネルを除いた範囲 */
+void wayland_blank(void);                  /* 画面をロックして消す */
 pid_t wayland_reap(int *status);           /* 終わった子。Xwayland は wlroots に任せる */
 void config_reset(void);                   /* 設定を既定に戻す。プロセスを替えずに読み直すため */
 void keys_reset(void);

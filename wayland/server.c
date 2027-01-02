@@ -243,16 +243,54 @@ static void configure_outputs(struct wlr_output_configuration_v1 *c, bool test)
 static void on_output_apply(struct wl_listener *l, void *data) { (void)l; configure_outputs(data, false); }
 static void on_output_test(struct wl_listener *l, void *data) { (void)l; configure_outputs(data, true); }
 
+/* スリープの代わりに、画面をロックして消す。キーやマウスを操作すると点ける */
+static bool blanked;
+static Time blanked_at;
+
+static void power_output(struct wlr_output *o, bool on)
+{
+    struct wlr_output_state st;
+    wlr_output_state_init(&st);
+    wlr_output_state_set_enabled(&st, on);
+    if (!wlr_output_commit_state(o, &st)) fprintf(stderr, "s-x-window: 画面 %s を%s\n", o->name, on ? "点けられない" : "消せない");
+    wlr_output_state_finish(&st);
+}
+
+void wayland_blank(void)
+{
+    /* ロックのプログラムが落ちてロックだけが残っているときも、起動し直せば解除できる */
+    if (!sv_lock_surface()) spawn("exec swaylock");
+    Output *s;
+    wl_list_for_each(s, &sv.screens, link) {
+        if (!s->out->enabled) continue;
+        power_output(s->out, false);
+        s->off = !s->out->enabled;
+        if (s->off) blanked = true;
+    }
+    blanked_at = x_now();
+}
+
+bool sv_wake(bool moved)
+{
+    /* ボタンを押した手が触れて動いただけで、すぐに点かないようにする */
+    if (!blanked || (moved && x_now() - blanked_at < 1000)) return false;
+    blanked = false;
+    Output *s;
+    wl_list_for_each(s, &sv.screens, link) {
+        if (s->off && !s->out->enabled) power_output(s->out, true);
+        s->off = false;
+    }
+    return true;
+}
+
 /* 画面を消すなど。並びは変えない */
 static void on_output_power(struct wl_listener *l, void *data)
 {
     (void)l;
     const struct wlr_output_power_v1_set_mode_event *e = data;
-    struct wlr_output_state st;
-    wlr_output_state_init(&st);
-    wlr_output_state_set_enabled(&st, e->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON);
-    wlr_output_commit_state(e->output, &st);
-    wlr_output_state_finish(&st);
+    const bool on = e->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON;
+    if (on) sv_wake(false);
+    if (e->output->enabled != on) power_output(e->output, on);
 }
 
 /* ---- 背景と矢印 ---- */
@@ -1243,6 +1281,7 @@ static struct wlr_surface *layer_keys(void)
 
 typedef struct {
     struct wlr_session_lock_surface_v1 *surface;
+    struct wlr_scene_buffer *hint;    /* パスワードを求める案内 */
     struct wl_listener destroy, map;
 } LockSurface;
 
@@ -1267,10 +1306,47 @@ static void on_lock_surface_destroy(struct wl_listener *l, void *data)
 {
     (void)data;
     LockSurface *k = wl_container_of(l, k, destroy);
+    if (k->hint) wlr_scene_node_destroy(&k->hint->node);
     wl_list_remove(&k->destroy.link);
     wl_list_remove(&k->map.link);
     free(k);
     sv.focus_dirty = true;
+}
+
+static bool click_through(struct wlr_scene_buffer *b, double *x, double *y) { (void)b, (void)x, (void)y; return false; }
+
+/* swaylock は無地の画面を出すだけで、パスワードを打てばよいことが分からないので、案内を重ねて出す */
+static struct wlr_scene_buffer *lock_hint(struct wl_client *c, struct wlr_box b)
+{
+    static const char msg[] = "ロック中です。パスワードを入力して Enter を押してください";
+    pid_t pid;
+    char path[64], name[32] = "";
+    wl_client_get_credentials(c, &pid, NULL, NULL);
+    snprintf(path, sizeof path, "/proc/%d/comm", (int)pid);
+    FILE *f = fopen(path, "re");
+    if (f) {
+        if (!fgets(name, sizeof name, f)) *name = 0;
+        fclose(f);
+    }
+    if (strcmp(name, "swaylock\n")) return NULL;  /* ほかのロックのプログラムは、自分で案内を出す */
+
+    Canvas v = canvas_new(text_width(msg) + 32, 32, L);
+    draw_box(&v, 0, 0, v.w - 1, v.h - 1, L);
+    text(&v, 16, 10, v.w, msg, K);
+    const int w = v.w * scale, h = v.h * scale;
+    const Pixmap pm = XCreatePixmap(dpy, root, w, h, 24);
+    blit(&v, pm, 0, 0, 0);
+    canvas_free(&v);
+    Pixels *p = pixels_new(w, h, false);
+    memcpy(p->data, x_find(pm)->pix, (size_t)w * h * 4);
+    XFreePixmap(dpy, pm);
+    struct wlr_scene_buffer *n = wlr_scene_buffer_create(sv.lock, &p->base);
+    wlr_buffer_drop(&p->base);
+    if (!n) return NULL;
+    wlr_scene_buffer_set_filter_mode(n, WLR_SCALE_FILTER_NEAREST);
+    n->point_accepts_input = click_through;
+    wlr_scene_node_set_position(&n->node, b.x + (b.width - w) / 2, b.y + b.height * 3 / 4 - h / 2);  /* 中央の輪の下 */
+    return n;
 }
 
 static void on_lock_surface(struct wl_listener *l, void *data)
@@ -1285,6 +1361,7 @@ static void on_lock_surface(struct wl_listener *l, void *data)
     wlr_scene_node_set_position(&t->node, b.x, b.y);
     wlr_session_lock_surface_v1_configure(s, b.width, b.height);
     k->surface = s;
+    k->hint = lock_hint(wl_resource_get_client(s->resource), b);
     LISTEN(&s->surface->events.map, &k->map, on_lock_surface_map);
     LISTEN(&s->events.destroy, &k->destroy, on_lock_surface_destroy);
 }

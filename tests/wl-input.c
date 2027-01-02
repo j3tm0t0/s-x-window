@@ -57,7 +57,8 @@ static int code(const char *s)
     static const struct { const char *n; int c; } k[] = {
         {"alt", KEY_LEFTALT}, {"ctrl", KEY_LEFTCTRL}, {"shift", KEY_LEFTSHIFT}, {"super", KEY_LEFTMETA}, {"tab", KEY_TAB},
         {"esc", KEY_ESC}, {"enter", KEY_ENTER}, {"space", KEY_SPACE}, {"left", KEY_LEFT}, {"right", KEY_RIGHT}, {"up", KEY_UP},
-        {"down", KEY_DOWN}, {"backspace", KEY_BACKSPACE}, {"slash", KEY_SLASH}, {"dot", KEY_DOT}, {"minus", KEY_MINUS}};
+        {"down", KEY_DOWN}, {"backspace", KEY_BACKSPACE}, {"slash", KEY_SLASH}, {"dot", KEY_DOT}, {"minus", KEY_MINUS},
+        {"power", KEY_POWER}};
     for (size_t i = 0; i < sizeof k / sizeof *k; i++) if (!strcmp(k[i].n, s)) return k[i].c;
     if (*s == 'F' && s[1]) { const int n = atoi(s + 1); return n <= 10 ? KEY_F1 + n - 1 : KEY_F11 + n - 11; }
     struct xkb_keymap *m = xkb_state_get_keymap(st);

@@ -62,6 +62,7 @@ typedef struct {
     struct wlr_scene_output *scene;
     struct wlr_box full, usable;      /* 画面全体と、パネルを除いた範囲 */
     struct wl_listener frame, state, destroy;
+    bool off;                         /* wayland_blank で消した */
 } Output;
 
 typedef struct {
@@ -153,6 +154,7 @@ int sv_loop_fd(void);
 bool sv_surface_at(struct wlr_surface *s, int *x, int *y);
 void sv_layer_clicked(struct wlr_surface *s);
 struct wlr_surface *sv_lock_surface(void);
+bool sv_wake(bool moved);             /* wayland_blank で消した画面を点ける。点けたら true */
 
 /* ---- input.c ---- */
 

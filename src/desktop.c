@@ -312,7 +312,7 @@ static void build_menus(void)
     menu_add(&menu_logo, "再起動", ACT_RESTART, NULL);
     menu_add(&menu_logo, "終了", ACT_QUIT, NULL);
 
-    menu_add(&menu_quit, "スリープ", ACT_SUSPEND, NULL);
+    if (power_can_suspend()) menu_add(&menu_quit, "スリープ", ACT_SUSPEND, NULL);
     menu_add(&menu_quit, "ログアウト", ACT_LOGOUT, NULL);
     menu_add(&menu_quit, "パソコンを再起動", ACT_END, "exec systemctl reboot");
     menu_add(&menu_quit, "電源を切る", ACT_END, "exec systemctl poweroff");
