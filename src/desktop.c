@@ -282,6 +282,9 @@ static void add_own(Menu *m, const char *label, const char *name)
 
 static void add_default_apps(void)
 {
+#ifdef SXW_WAYLAND
+    add_app("端末", CMDS("foot", "x-terminal-emulator"));
+#endif
     add_own(&menu_machine, "文書編集", "edit");
     add_own(&menu_machine, "コンソール", "console");
     add_own(&menu_machine, "文字選択", "chars");

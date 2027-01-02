@@ -23,6 +23,11 @@ SHARP X68000 の GUI「SX-Window」の見た目と操作を再現する、X11 �
 startx /etc/X11/Xsession s\-x\-window
 .EE
 .RE
+.PP
+.B s\-x\-window\-wayland
+は、同じ見た目と操作の Wayland コンポジタ。オプションと設定ファイルは共通で、
+.BR foot (1)
+などの Wayland のアプリにも枠を付ける。付属アプリと X のアプリは Xwayland で動く。
 .SH オプション
 .TP
 .BI \-display " 名前"
@@ -173,6 +178,10 @@ XSETTINGS と
 .B Xft.dpi
 で、アプリに倍率を知らせる。既定は
 .BR yes 。
+.TP
+.BI app\-scale " same | 倍率"
+Wayland 版だけが使う。枠、メニュー、アイコン、付属アプリの倍率は変えずに、アプリだけの倍率 (1\(en8) を決める。既定は
+.BR same 。
 .SH ファイル
 .TP
 .I $XDG_CONFIG_HOME/s\-x\-window/config

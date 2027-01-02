@@ -1,0 +1,4 @@
+ここにある XML は、次のプロジェクトのもの。ライセンスは各ファイルの中にある。
+
+  wlr-*.xml                         wlr-protocols   https://gitlab.freedesktop.org/wlroots/wlr-protocols
+  virtual-keyboard-unstable-v1.xml  wlroots         https://gitlab.freedesktop.org/wlroots/wlroots

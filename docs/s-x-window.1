@@ -25,6 +25,12 @@ Choose \(lqS-X-Window\(rq on the login screen, or run it from a console:
 startx /etc/X11/Xsession s\-x\-window
 .EE
 .RE
+.PP
+.B s\-x\-window\-wayland
+is the same window manager as a Wayland compositor. It takes the same options
+and configuration file, and gives its frames to Wayland clients such as
+.BR foot (1).
+Bundled applications and other X11 clients run under Xwayland.
 .SH OPTIONS
 .TP
 .BI \-display " name"
@@ -173,6 +179,11 @@ Tell applications the scale through XSETTINGS and
 .BR Xft.dpi .
 The default is
 .BR yes .
+.TP
+.BI app\-scale " same | N"
+Wayland only. Scale applications by N (1\(en8) while frames, menus, icons and
+the bundled applications keep the scale above. The default is
+.BR same .
 .SH FILES
 .TP
 .I $XDG_CONFIG_HOME/s\-x\-window/config
